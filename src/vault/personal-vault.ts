@@ -19,7 +19,13 @@ type Mounted = Awaited<ReturnType<typeof mountPersonalVault>>;
 type Hooks = VaultHooks & VaultReceipts;
 type Current = Pick<
   Mounted,
-  "openOwnerMcp" | "cloudDownloads" | "cloudAccount" | "githubDecision" | "githubCurrent"
+  | "openOwnerMcp"
+  | "cloudDownloads"
+  | "cloudReads"
+  | "readCloudRepository"
+  | "cloudAccount"
+  | "githubDecision"
+  | "githubCurrent"
 >;
 
 function configuredMount({ stateDir, endpoint, adminToken, pageOrigin, fetch }: Config) {

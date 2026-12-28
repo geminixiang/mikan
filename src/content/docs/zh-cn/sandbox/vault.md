@@ -13,4 +13,6 @@ description: 在私信中管理个人 OpenConnector 账户。
 
 个人 vault 首次启用时会生成签名密钥。请随 `~/.mikan/personal-vault/` 一起安全备份。密钥丢失后，mikan 会隔离旧授权并生成新密钥；请在私信中重新运行 `/login`。
 
+在 Slack 私信中使用 `/pi-login google_cloud` 关联并确认帐号后，可以问「`projects/acme-lab/locations/us-central1/repositories/tools` 是 npm 还是 Python 仓库？」请换成实际资源全名。只查询名称和格式，不会让沙箱中的 gcloud 登录或授权安装。需要 Google IAM 权限，且管理员须[单独启用查询](/sandbox/vault/#artifact-registry-in-slack-dms)。
+
 参阅[配置](/zh-cn/configuration/#mcp-servers)和 [2.0 升级指南](/upgrade-2.0.0/)。

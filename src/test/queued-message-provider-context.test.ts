@@ -22,7 +22,7 @@ import { createIdentity } from "../identity/index.js";
 import type { Cause, VerifiedInteraction } from "../identity/types.js";
 import { storedOfficeRecords } from "../office/scope.js";
 import type { OfficeAddress } from "../office/types.js";
-import { admittedWorkTools, admittedOwnerWork } from "../runtime/live-receipts.js";
+import { admittedWorkTools, admittedOwnerWork, cloudReadTools } from "../runtime/live-receipts.js";
 import { startTurnJournal } from "../runtime/turn-journal.js";
 import {
   installSessionStorage,
@@ -1062,5 +1062,74 @@ test("native install approval: Pi tasks, crossed taps, replay and a reopened jou
     expect(commits).toHaveLength(0);
   } finally {
     reopened.close();
+  }
+});
+
+test("Pi limits repository lookup to the connected Slack DM turn", async () => {
+  const { models, faux } = createFauxModels();
+  const stateDir = join(workingDir, "state");
+  const workspace = createWorkspace({ root: workingDir, stateDir });
+  workspace.office(createOfficeAddress("slack", "D1")).ensure();
+  const slack = await approvalSlack();
+  const journal = startTurnJournal(
+    join(stateDir, "lookup.sqlite"),
+    storedOfficeRecords(stateDir, installSessionStorage, workspace),
+    slack.source.evidence,
+  );
+  const engine = personalToolInvocations();
+  const commits: (() => Promise<void>)[] = [];
+  let linked = true;
+  const name = "projects/acme-lab/locations/us-central1/repositories/tools";
+  const readCloudRepository = vi.fn(
+    async (_work: object, resource: string, _signal: AbortSignal, current: () => boolean) => {
+      if (!current() || resource !== name) throw Error("Invalid read");
+      return { name, format: "PYTHON" } as const;
+    },
+  );
+  const runtime = createConversationRuntime<VerifiedInteraction, Cause>(
+    {
+      ...runtimeServices(stateDir),
+      models,
+      runnerFactory: localRunnerFactory(workspace, models),
+      personalTools: (run) =>
+        cloudReadTools(run, journal, engine, {
+          cloudReads: true,
+          cloudAccount: () => (linked ? { generation: "one" } : undefined),
+          readCloudRepository,
+        }),
+    },
+    (install) =>
+      install({
+        source: slack.source,
+        journal,
+        ...createIdentity({
+          evidence: slack.source.evidence,
+          hostRecords: journal.facts,
+          clock: Date.now,
+        }),
+        queue: (fn) => commits.push(fn),
+      }),
+  );
+  const tool = "describe_gar_repository";
+  const answers: string[] = [];
+  const ask = fauxAssistantMessage(fauxToolCall(tool, { name }), { stopReason: "toolUse" });
+  function answer({ messages }: Context) {
+    const reply = messages.findLast((m) => m.role === "toolResult");
+    if (reply?.role === "toolResult")
+      answers.push(reply.isError ? "unavailable" : contentText(reply.content, "\n"));
+    return fauxAssistantMessage("Done.");
+  }
+  try {
+    faux.setResponses([ask, answer, ask, answer]);
+    await slack.message("100.1");
+    await commits.shift()!();
+    linked = false;
+    await slack.message("100.2");
+    await commits.shift()!();
+    expect(readCloudRepository).toHaveBeenCalledOnce();
+    expect(answers).toEqual([JSON.stringify({ name, format: "PYTHON" }), "unavailable"]);
+  } finally {
+    await runtime.shutdown();
+    journal.close();
   }
 });

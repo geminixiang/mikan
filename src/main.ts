@@ -84,6 +84,7 @@ import { githubEgressInstallation } from "./sandbox/github-installation.js";
 import {
   admittedOwnerWork,
   admittedWorkTools,
+  cloudReadTools,
   verifiedComputerAdmission,
 } from "./runtime/live-receipts.js";
 import { interruptedTranscripts, personalToolInvocations } from "./sessions/session-store.js";
@@ -437,9 +438,10 @@ const native = ingress.bind({
     vault.current?.githubCurrent(installation, user, office, version),
 });
 const { enrollment } = native;
+const personalEngine = personalToolInvocations();
 const localWorkTools = admittedWorkTools(
   journal,
-  personalToolInvocations(),
+  personalEngine,
   provisioner.projectedJobs.bind(provisioner),
   vault.requestGitHubLogin,
   (source) => slackMessagingBot?.handoffs?.reporter(source),
@@ -507,7 +509,8 @@ const handler: ConversationRuntime = createConversationRuntime(
       finish: journal.finishPublicJob,
       delivery: createRegistrationSource(connectNotices),
     }),
-    personalTools: localWorkTools,
+    personalTools: (run) =>
+      localWorkTools(run).concat(cloudReadTools(run, journal, personalEngine, vault.current)),
     openOwnerMcp: async (run) => {
       const lease = await vault.current?.openOwnerMcp(run);
       return lease && connectOwnerMcp(lease);

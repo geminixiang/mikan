@@ -16,7 +16,7 @@ setDefaultGuardedFetchDnsLookup(async () => [{ address: "93.184.216.34", family:
 const artifacts = JSON.parse(readFileSync(join(root, "artifacts.json"), "utf8"));
 const admin = randomBytes(24).toString("hex");
 const account = { sub: "100000000000000000001", email: "owner@example.invalid" };
-const stats = { upstream: 0, unexpected: 0, cancelled: 0, tokens: 0 };
+const stats = { upstream: 0, reads: 0, unexpected: 0, cancelled: 0, tokens: 0 };
 let access = "";
 let mode = "ok";
 let release = () => undefined;
@@ -73,6 +73,23 @@ globalThis.fetch = async (input, init) => {
   if (url.href === "https://openidconnect.googleapis.com/v1/userinfo")
     return Response.json({ ...account, email_verified: true });
   if (url.href === "https://oauth2.googleapis.com/revoke") return new Response(null);
+  if (
+    url.origin === "https://artifactregistry.googleapis.com" &&
+    /^\/v1\/projects\/acme-lab-1234\/locations\/us-central1\/repositories\/(internal|metadata)$/.test(
+      url.pathname,
+    ) &&
+    !url.search &&
+    request.method === "GET" &&
+    request.headers.get("authorization") === "Bearer " + access &&
+    !request.headers.has("cookie")
+  ) {
+    stats.reads++;
+    return Response.json({
+      name: url.pathname.slice("/v1/".length),
+      format: "NPM",
+      description: "Fixture metadata that should not reach the tool",
+    });
+  }
   const reply = artifact(url, request);
   if (reply) return reply;
   stats.unexpected++;

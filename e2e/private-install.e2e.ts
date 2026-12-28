@@ -23,7 +23,11 @@ import {
   readInstallInputs,
   sweepInstallStages,
 } from "../src/office/install-stage.js";
-import { admittedOwnerWork, admittedWorkTools } from "../src/runtime/live-receipts.js";
+import {
+  admittedOwnerWork,
+  admittedWorkTools,
+  cloudReadTools,
+} from "../src/runtime/live-receipts.js";
 import { installAdmission, privateInstalls } from "../src/runtime/private-install.js";
 import { enrollmentNoticeDelivery } from "../src/runtime/reply-outbox.js";
 import { DockerContainerManager } from "../src/sandbox/provisioner.js";
@@ -35,6 +39,7 @@ import { runTestTool } from "../src/test/tool-api.js";
 import { createWorkspace } from "../src/test/workspace-fixture.js";
 import { isRecord } from "../src/unknown-values.js";
 import { mountPersonalVault } from "../src/vault/personal-kernel.js";
+import { nativeGcloudDescribe } from "./native-gcloud-describe.js";
 
 const runEngine = promisify(execFile);
 const image = process.env.MIKAN_TEST_SANDBOX_IMAGE ?? "mikan-sandbox:local-arm64";
@@ -54,11 +59,14 @@ type Fixture = Awaited<ReturnType<typeof privateReceiptFixture>>;
 function isStats(value: unknown): value is Stats {
   return (
     isRecord(value) &&
-    ["upstream", "unexpected", "cancelled", "tokens"].every((key) => typeof value[key] === "number")
+    ["upstream", "reads", "unexpected", "cancelled", "tokens"].every(
+      (key) => typeof value[key] === "number",
+    )
   );
 }
 interface Stats {
   upstream: number;
+  reads: number;
   unexpected: number;
   cancelled: number;
   tokens: number;
@@ -208,7 +216,10 @@ async function issuer(checkout: string, root: string) {
     body: JSON.stringify({
       clientId: "fixture",
       clientSecret: randomUUID(),
-      extra: { garRepositories: `${npmSource}\n${pySource}` },
+      extra: {
+        garRepositories: `${npmSource}\n${pySource}`,
+        garReadRepositories: `https://${npmHost}/acme-lab-1234/metadata`,
+      },
     }),
   });
   expect(configured.ok).toBe(true);
@@ -237,17 +248,19 @@ async function issuer(checkout: string, root: string) {
     },
   };
 }
-async function proposal(fx: Fixture, input: Record<string, string>) {
-  const run = fx.actual;
+function fixtureEngine(run: Fixture["actual"]) {
   expect(run.attachEngine("fixture", 1)).toBe(true);
   const invocations = personalToolInvocations();
-  const tools = admittedWorkTools(fx.journal, {
+  return {
     ...invocations,
     proof: async () => {
       const occurrence = invocations.currentOccurrence();
       return occurrence && { occurrence, workId: run.workId, instance: "fixture", conversation: 1 };
     },
-  })(run);
+  };
+}
+async function proposal(fx: Fixture, input: Record<string, string>) {
+  const tools = admittedWorkTools(fx.journal, fixtureEngine(fx.actual))(fx.actual);
   const tool = tools.find((candidate) => candidate.name === "propose_install");
   if (!tool) throw Error("propose_install is not registered");
   return runTestTool(tool, input, { taskId: 1 });
@@ -278,12 +291,14 @@ function tap(fx: Fixture) {
 }
 
 test(
-  "an approved private install reaches the DM computer only through a disposable installer",
+  "a verified DM can describe an allowed Cloud repository without widening approved private installs",
   { timeout: 1_200_000 },
   async () => {
     const checkout = process.env.MIKAN_TEST_CLOUD_OC_CHECKOUT;
     if (!checkout)
-      throw Error("Set MIKAN_TEST_CLOUD_OC_CHECKOUT to the download-capable OC checkout");
+      throw Error(
+        "Set MIKAN_TEST_CLOUD_OC_CHECKOUT to the Cloud read and download-capable OC checkout",
+      );
     const root = mkdtempSync(
       join(
         realpathSync(process.env.MIKAN_TEST_FIXTURE_ROOT ?? process.cwd()),
@@ -415,6 +430,7 @@ test(
     onTestFinished(() => mounted.close());
     r.github.connect(mounted);
     expect(mounted.cloudDownloads).toBe(true);
+    expect(mounted.cloudReads).toBe(true);
 
     async function login() {
       const before = r.messages.length;
@@ -478,8 +494,51 @@ test(
     await expect(
       proposal(unlinked, { manager: "npm", directory: "apps/web", source: npmSource }),
     ).rejects.toThrow("No confirmed Google Cloud account");
+    expect(
+      cloudReadTools(unlinked.actual, r.journal, fixtureEngine(unlinked.actual), mounted),
+    ).toEqual([]);
     await unlinked.close();
     await login();
+
+    const reading = await scenario("Describe the metadata Artifact Registry repository");
+    const [describe] = cloudReadTools(
+      reading.actual,
+      r.journal,
+      fixtureEngine(reading.actual),
+      mounted,
+    );
+    if (describe?.name !== "describe_gar_repository")
+      throw Error("The linked DM has no Cloud read tool");
+    const name = "projects/acme-lab-1234/locations/us-central1/repositories/metadata";
+    const summary = { name, format: "NPM" };
+    const invokeDescribe = async (requested: string) => {
+      const reply = await runTestTool(describe, { name: requested });
+      const [item] = reply.content;
+      if (reply.content.length !== 1 || item?.type !== "text")
+        throw Error("Expected one text result");
+      return item.text;
+    };
+    expect(JSON.parse(await invokeDescribe(name))).toEqual(summary);
+    expect(await oc.tokens()).toBe(0);
+    await expect(
+      invokeDescribe("projects/acme-lab-1234/locations/us-central1/repositories/internal"),
+    ).rejects.toThrow();
+    expect(await oc.tokens()).toBe(0);
+    expect((await oc.stats()).reads).toBe(1);
+    expect(
+      await nativeGcloudDescribe({
+        image,
+        name,
+        async read(requested) {
+          const reply = await invokeDescribe(requested);
+          expect(JSON.parse(reply)).toEqual(summary);
+          return reply;
+        },
+      }),
+    ).toEqual(summary);
+    expect(await oc.tokens()).toBe(0);
+    expect(await oc.stats()).toMatchObject({ reads: 2, upstream: 0, unexpected: 0 });
+    await reading.close();
 
     await oc.mode("hold");
     const first = await proposed("apps/web", "npm");
@@ -655,6 +714,9 @@ test(
     await expect(
       proposal(afterForget, { manager: "npm", directory: "apps/six", source: npmSource }),
     ).rejects.toThrow("No confirmed Google Cloud account");
+    expect(
+      cloudReadTools(afterForget.actual, r.journal, fixtureEngine(afterForget.actual), mounted),
+    ).toEqual([]);
     await afterForget.close();
 
     await oc.mode("ok");

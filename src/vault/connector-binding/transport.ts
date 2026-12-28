@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { isGarRepositoryName } from "../../gar-repository.js";
 import { mediaType } from "../../media-type.js";
 import { createParser } from "eventsource-parser";
 import { githubGitRoute, gitRename } from "../../github-smart-http.js";
@@ -110,8 +111,8 @@ function connectorEndpoint(options: ConnectorEndpoint) {
     url: url.href,
     admin,
     safeOwnerReply: safeOwnerReply.bind(null, adminToken),
-    runtime(path: string, init: RequestInit) {
-      return request(new URL(path, origin), init, "GitHub forwarding", "manual");
+    runtime(path: string, init: RequestInit, operation = "GitHub forwarding") {
+      return request(new URL(path, origin), init, operation, "manual");
     },
     async checkAuthentication(signal?: AbortSignal) {
       const stop = deadline(signal);
@@ -129,9 +130,14 @@ const schemaField = (value: unknown, key: string) => (isRecord(value) ? value[ke
 export function connectorData(reply: unknown) {
   return isRecord(reply) && reply.success === true && isRecord(reply.data) ? reply.data : undefined;
 }
+function responseSchema(paths: unknown, path: string, method: string, type: string) {
+  return [path, method, "responses", "200", "content", type, "schema"].reduce<unknown>(
+    schemaField,
+    paths,
+  );
+}
 function advertisesBinary(paths: unknown, path: string, method: string, type: string) {
-  const schema = [path, method, "responses", "200", "content", type, "schema", "format"];
-  return schema.reduce<unknown>(schemaField, paths) === "binary";
+  return schemaField(responseSchema(paths, path, method, type), "format") === "binary";
 }
 async function detectContracts(endpoint: Endpoint) {
   try {
@@ -149,7 +155,13 @@ async function detectContracts(endpoint: Endpoint) {
       "get",
       binary,
     );
-    return { git, downloads };
+    const readSchema = responseSchema(
+      paths,
+      "/v1/read/{service}/{connection}/{path}",
+      "get",
+      "application/json",
+    );
+    return { git, downloads, reads: schemaField(readSchema, "type") === "object" };
   } catch {
     return;
   }
@@ -345,9 +357,15 @@ async function reconcileMints(endpoint: Endpoint, journal: Journal): Promise<voi
   if (unresolved) throw new Error("OpenConnector has an unresolved mint intent");
 }
 
+type CloudGrantKind = "download" | "read";
+interface CloudGetOptions {
+  kind: CloudGrantKind;
+  signal: AbortSignal;
+  principal?: string;
+}
 type MintAction =
   | { kind: "git"; connection: string; repository: string; access: "read" | "write" }
-  | { kind: "download"; connection: string }
+  | { kind: CloudGrantKind; connection: string }
   | { kind: "team"; connection: string; action: string }
   | { kind: "github"; connection: string; access: "api" | "git" | "git-push" }
   | { kind: "discover" }
@@ -362,7 +380,8 @@ function mintPolicy(action: MintAction, scope: string, name: string) {
     allowedConnections = owner ? action.connections : [];
   } else allowedConnections = [action.connection];
   const allowedProxies: string[] = [];
-  if (action.kind === "download") allowedProxies.push(`download:${googleCloudService}`);
+  if (action.kind === "download" || action.kind === "read")
+    allowedProxies.push(`${action.kind}:${googleCloudService}`);
   if (action.kind === "github") {
     allowedProxies.push("github");
     if (action.access !== "api") allowedProxies.push("github-git");
@@ -499,12 +518,18 @@ async function mintScopedToken(
       ownerPost: ownerPost(endpoint, token),
       discover: () => discoverApps(endpoint, token, ownerScope),
       revoke: () => revoke(id, token),
-      download: (path: string, requestSignal: AbortSignal) =>
-        endpoint.runtime(path, {
-          method: "GET",
-          signal: requestSignal,
-          headers: { Authorization: `Bearer ${token}`, "Accept-Encoding": "identity" },
-        }),
+      cloudGet(path: string, { kind, signal: requestSignal, principal }: CloudGetOptions) {
+        const headers = new Headers({
+          Authorization: `Bearer ${token}`,
+          "Accept-Encoding": "identity",
+        });
+        if (principal !== undefined) headers.set("X-OO-Connector-Expected-Account", principal);
+        return endpoint.runtime(
+          path,
+          { method: "GET", signal: requestSignal, headers },
+          kind === "read" ? "Cloud read" : undefined,
+        );
+      },
       github: (options: GithubSnapshot) => githubRequest(endpoint, token, options),
     };
   } catch (error) {
@@ -642,6 +667,7 @@ function publicDeployment(
     },
     githubSmartHttp: contracts?.git !== undefined,
     cloudDownloads: contracts?.downloads === true,
+    cloudReads: contracts?.reads === true,
     readTeamGitHub(request: TeamGitHubRead) {
       return runTeamAction(request, "GitHub", 30000, (app) => teamAction(request, app));
     },
@@ -682,7 +708,8 @@ async function startDeployment(options: PrepareOpenConnectorOptions) {
       const access = operation ? (push ? "git-push" : "git") : "api";
       return mint({ kind: "github", connection: connection.id, access }, connection.scope);
     },
-    mintDownload: (id: string, scope: string) => mint({ kind: "download", connection: id }, scope),
+    mintCloudGrant: (kind: CloudGrantKind, id: string, scope: string) =>
+      mint({ kind, connection: id }, scope),
     mintOwner: (ids: readonly string[], scope: string) =>
       mint({ kind: "owner", connections: ids }, scope),
   };
@@ -985,16 +1012,32 @@ export async function prepareOpenConnector(
   return runtime.deployment;
 }
 
-interface CloudDownload {
-  maxBytes: number;
+interface CloudRequest {
   deployment: ConnectorDeployment;
-  connection: { service: typeof googleCloudService; id: string; scope: string };
-  segments: readonly string[];
+  connection: { service: typeof googleCloudService; id: string; scope: string; principal?: string };
   verify(scope: string, id: string): Promise<boolean>;
   current(): boolean;
   signal: AbortSignal;
   trackRevoke(revoke: () => Promise<void>): () => void;
+}
+interface CloudDownload extends CloudRequest {
+  maxBytes: number;
+  segments: readonly string[];
   write(chunk: Uint8Array, signal: AbortSignal): Promise<void>;
+}
+interface CloudRead extends CloudRequest {
+  connection: CloudRequest["connection"] & { principal: string };
+  name: string;
+}
+interface CloudLifetime {
+  signal: AbortSignal;
+  check(): void;
+  progress(): void;
+}
+interface CloudOperation<T> {
+  kind: CloudGrantKind;
+  path: string;
+  deliver(reply: Response, lifetime: CloudLifetime): Promise<T>;
 }
 function validDownloadPart(part: string, i: number, parts: string[]): boolean {
   if (typeof part !== "string") return false;
@@ -1007,94 +1050,146 @@ function validDownloadPart(part: string, i: number, parts: string[]): boolean {
     /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(parts[i - 1] ?? "")
   );
 }
-export async function forwardCloudDownload(options: CloudDownload): Promise<void> {
+async function withCloudGrant<T>(options: CloudRequest, operation: CloudOperation<T>): Promise<T> {
+  const { kind } = operation;
   const runtime = deployments.get(options.deployment);
-  const { id, scope, service } = options.connection;
-  const { maxBytes } = options;
-  const parts = [...options.segments];
+  const { id, scope, service, principal } = options.connection;
   if (
-    !runtime?.deployment.cloudDownloads ||
-    !Number.isSafeInteger(maxBytes) ||
-    maxBytes < 1 ||
+    principal === undefined
+      ? kind === "read"
+      : typeof principal !== "string" || !/^[!-~]{1,255}$/.test(principal)
+  )
+    throw Error("Invalid expected Cloud account");
+  if (
+    !runtime ||
+    !(kind === "read" ? runtime.deployment.cloudReads : runtime.deployment.cloudDownloads) ||
     service !== googleCloudService ||
     !/^p2:[a-f0-9]{64}$/.test(scope) ||
-    !isTokenId(id) ||
-    !parts.length ||
-    !parts.every(validDownloadPart)
+    !isTokenId(id)
   )
-    throw Error("Unavailable download");
-  const path = `/v1/download/${googleCloudService}/${id}/${parts.join("/")}`;
+    throw Error(`Unavailable ${kind}`);
+  const path = `/v1/${kind}/${googleCloudService}/${id}/${operation.path}`;
   const stop = new AbortController();
   const signal = AbortSignal.any([options.signal, stop.signal]);
   const idle = setTimeout(() => stop.abort(), 120_000);
+  const retired = kind === "read" ? "Cloud read retired" : "Download retired";
   function check() {
     signal.throwIfAborted();
-    if (!options.current()) throw Error("Download retired");
+    if (!options.current()) throw Error(retired);
   }
   async function verify() {
     check();
     if (!(await waitForInspection(options.verify(scope, id), signal)))
-      throw Error("Unverified download");
+      throw Error(`Unverified ${kind}`);
     check();
   }
-  try {
-    await verify();
-  } catch (error) {
-    clearTimeout(idle);
-    throw error;
-  }
-  const mint = Promise.resolve().then(() => {
-    if (signal.aborted || !options.current()) return undefined;
-    return runtime.mintDownload(id, scope);
-  });
-  let retiring: Promise<void> | undefined;
-  const revoke = () => {
-    stop.abort();
-    return (retiring ??= mint.then((grant) => grant?.revoke()));
-  };
   let untrack: (() => void) | undefined;
   try {
-    untrack = options.trackRevoke(revoke);
-    const grant = await mint;
-    if (!grant) throw Error("Download retired");
     await verify();
-    check();
-    const reply = await grant.download(path, signal);
-    await deliver(reply);
+    const mint = Promise.resolve().then(() => {
+      if (signal.aborted || !options.current()) return undefined;
+      return runtime.mintCloudGrant(kind, id, scope);
+    });
+    let retiring: Promise<void> | undefined;
+    const release = () => (retiring ??= mint.then((grant) => grant?.revoke()));
+    const retire = () => {
+      stop.abort();
+      return release();
+    };
+    let result: T;
+    try {
+      untrack = options.trackRevoke(retire);
+      const grant = await mint;
+      if (!grant) throw Error(retired);
+      await verify();
+      check();
+      const reply = await grant.cloudGet(path, { kind, signal, principal });
+      result = await operation.deliver(reply, { signal, check, progress: () => idle.refresh() });
+    } finally {
+      if (kind === "download") {
+        clearTimeout(idle);
+        await retire();
+      } else {
+        await release();
+      }
+    }
+    if (kind === "read") {
+      await verify();
+      check();
+    }
+    return result;
   } finally {
     clearTimeout(idle);
-    try {
-      await revoke();
-    } finally {
-      untrack?.();
-    }
+    untrack?.();
   }
-  async function deliver(reply: Response) {
-    const { reader, expected, limit } = openDownload(reply, maxBytes, parts.at(-1) ?? "");
-    let bytes = 0;
-
-    try {
-      for (;;) {
-        check();
-        const chunk = await waitForInspection(reader.read(), signal);
-        check();
-        if (chunk.done) {
-          if (expected !== undefined && bytes !== expected) throw Error("Incomplete download");
-          return;
+}
+export async function forwardCloudDownload(options: CloudDownload): Promise<void> {
+  const { maxBytes } = options;
+  const parts = [...options.segments];
+  if (
+    !Number.isSafeInteger(maxBytes) ||
+    maxBytes < 1 ||
+    !parts.length ||
+    !parts.every(validDownloadPart)
+  )
+    throw Error("Unavailable download");
+  return withCloudGrant(options, {
+    kind: "download",
+    path: parts.join("/"),
+    async deliver(reply, { signal, check, progress }) {
+      const { reader, expected, limit } = openDownload(reply, maxBytes, parts.at(-1) ?? "");
+      let bytes = 0;
+      try {
+        for (;;) {
+          check();
+          const chunk = await waitForInspection(reader.read(), signal);
+          check();
+          if (chunk.done) {
+            if (expected !== undefined && bytes !== expected) throw Error("Incomplete download");
+            return;
+          }
+          if (!chunk.value.byteLength) continue;
+          bytes += chunk.value.byteLength;
+          if (bytes > limit) throw Error("Oversized download");
+          progress();
+          await waitForInspection(options.write(chunk.value, signal), signal);
+          check();
+          progress();
         }
-        if (!chunk.value.byteLength) continue;
-        bytes += chunk.value.byteLength;
-        if (bytes > limit) throw Error("Oversized download");
-        idle.refresh();
-        await waitForInspection(options.write(chunk.value, signal), signal);
-        check();
-        idle.refresh();
+      } finally {
+        void reader.cancel().catch(() => undefined);
+        reader.releaseLock();
       }
-    } finally {
-      void reader.cancel().catch(() => undefined);
-      reader.releaseLock();
-    }
-  }
+    },
+  });
+}
+export async function forwardCloudRead(
+  options: CloudRead,
+): Promise<{ name: string; format: "NPM" | "PYTHON" }> {
+  const { name } = options;
+  if (!isGarRepositoryName(name)) throw Error("Invalid GAR repository name");
+  return withCloudGrant(options, {
+    kind: "read",
+    path: name,
+    async deliver(reply, { signal }) {
+      if (
+        reply.status !== 200 ||
+        mediaType(reply.headers.get("content-type"))?.essence !== "application/json"
+      ) {
+        void reply.body?.cancel().catch(() => undefined);
+        throw Error("OpenConnector Cloud read failed");
+      }
+      const data = await json(reply, "Cloud read", signal, 4096);
+      if (
+        !isRecord(data) ||
+        Object.keys(data).length !== 2 ||
+        data.name !== name ||
+        (data.format !== "NPM" && data.format !== "PYTHON")
+      )
+        throw Error("Invalid OpenConnector Cloud read reply");
+      return { name, format: data.format };
+    },
+  });
 }
 const binary = "application/octet-stream";
 const artifactTypes = [

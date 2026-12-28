@@ -13,4 +13,6 @@ DM の連携トークンはファイルや環境変数で sandbox に渡され�
 
 有効な personal vault の初回起動時に署名鍵が作られます。`~/.mikan/personal-vault/` と一緒に安全にバックアップしてください。鍵を失うと古い grant が隔離され、新しい鍵が作られます。DM の `/login` で再接続してください。
 
+Slack の DM で `/pi-login google_cloud` を実行し、アカウントを確認後、「`projects/acme-lab/locations/us-central1/repositories/tools` は npm と Python のどちらですか？」と実際のリソース名で尋ねます。取得するのは名前と形式だけで、サンドボックスの gcloud へのログインやインストールの承認は行いません。Google IAM の権限と[管理者による個別の設定](/sandbox/vault/#artifact-registry-in-slack-dms)が必要です。
+
 [設定](/ja/configuration/#mcp-servers) と [2.0 アップグレードガイド](/upgrade-2.0.0/) を参照してください。

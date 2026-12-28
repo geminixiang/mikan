@@ -13,4 +13,6 @@ description: 在 DM 管理個人的 OpenConnector 帳號。
 
 個人 vault 首次啟用時會建立簽章 key。請和 `~/.mikan/personal-vault/` 一起備份並限制存取。key 遺失時，mikan 會隔離舊授權並產生新 key；使用者可以在 DM 重新執行 `/login`。
 
+在 Slack 私訊用 `/pi-login google_cloud` 連結並確認帳號後，可問「`projects/acme-lab/locations/us-central1/repositories/tools` 是 npm 還是 Python 套件庫？」請換成實際資源全名。只會查名稱與格式，不會登入 sandbox 的 gcloud 或授權安裝。須有 Google IAM 權限，並由管理員[另行開放查詢](/sandbox/vault/#artifact-registry-in-slack-dms)。
+
 參考 [2.0 個人工作空間與常見問題](/zh-tw/personal-space/)、[設定](/zh-tw/configuration/#mcp-servers) 和 [2.0 升級指南](/upgrade-2.0.0/)。

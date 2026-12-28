@@ -1,3 +1,4 @@
+import { isGarRepositoryName } from "../gar-repository.js";
 import { isRetiredNewCommand } from "../adapters/commands/manifest.js";
 import { deliveryOrder, privateDeliveryRoute } from "./delivery-order.js";
 import { textToolResult } from "../harness/tools/host-fn-tool.js";
@@ -343,6 +344,74 @@ function installProposal(
     }),
   ];
 }
+interface RepositoryReader {
+  cloudReads: boolean;
+  cloudAccount(person: Person, office: string): { generation: string } | undefined;
+  readCloudRepository(
+    work: object,
+    name: string,
+    signal: AbortSignal,
+    current: () => boolean,
+  ): Promise<{ name: string; format: "NPM" | "PYTHON" }>;
+}
+const repositorySchema = Type.Object(
+  { name: Type.String({ maxLength: 180 }) },
+  { additionalProperties: false },
+);
+
+export function cloudReadTools(
+  run: ReceiptRun,
+  journal: Journal,
+  engine: PersonalInvocation,
+  vault?: RepositoryReader,
+): ToolRegistration[] {
+  const receipt = issued.get(run);
+  if (
+    !vault?.cloudReads ||
+    receipt?.journal !== journal ||
+    !receipt.liveOffice ||
+    !receipt.computer ||
+    run.platform !== "slack" ||
+    run.recovered ||
+    !receipt.current()
+  )
+    return [];
+  const { computer, liveOffice, retired } = receipt;
+  const verify = () => computer.verify().catch(() => false);
+  const generation = () => vault.cloudAccount(run.owner, liveOffice)?.generation;
+  const initial = generation();
+  if (!initial) return [];
+  return [
+    engine.wrap({
+      name: "describe_gar_repository",
+      description:
+        "Read the name and format of one operator-approved npm or Python repository in Google Artifact Registry using the linked account in this DM. Supply its resource name, e.g. projects/acme-lab/locations/us-central1/repositories/tools. This does not grant package access.",
+      parameters: repositorySchema,
+      async execute(args, _api, context) {
+        if (!Value.Check(repositorySchema, args) || !isGarRepositoryName(args.name))
+          throw Error("Expected projects/PROJECT/locations/LOCATION/repositories/REPOSITORY");
+        const { name } = args;
+        const signal = context.abortSignal
+          ? AbortSignal.any([retired, context.abortSignal])
+          : retired;
+        const active = await verifyWorkInvocation(engine, run);
+        const current = () => !signal.aborted && !!active?.();
+        const available = () => current() && generation() === initial;
+        if (!current() || !(await verify()) || !available())
+          throw Error("The original DM or Google Cloud account is no longer active.");
+        const result = await vault.readCloudRepository(run, name, signal, current).catch(() => {
+          throw Error(
+            "Could not read the repository. Check the resource name, operator approval and Google IAM access.",
+          );
+        });
+        if (!current() || !(await verify()) || !available())
+          throw Error("The original DM or Google Cloud account is no longer active.");
+        return textToolResult(JSON.stringify(result));
+      },
+    }),
+  ];
+}
+
 export function admittedWorkTools(
   journal: Journal,
   engine: PersonalInvocation,

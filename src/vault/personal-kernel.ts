@@ -4,6 +4,7 @@ import { githubComputerBindings, type ComputerAdmission } from "./github-compute
 import {
   bindOwnerMcp,
   forwardCloudDownload,
+  forwardCloudRead,
   googleCloudService,
   validConnectorId,
   prepareOpenConnector,
@@ -57,6 +58,7 @@ export interface InstallAdmission extends OwnerOffice {
 }
 interface OwnerAdmission {
   person: Owner;
+  liveOffice?: string;
   reconnect?: { office: string; send(service: string, valid: () => boolean): Promise<void> };
   githubPrompt?: LoginTarget & {
     work: string;
@@ -192,7 +194,7 @@ function grantStore(options: Options) {
   });
 }
 interface VaultLease {
-  kind: "computer" | "owner-mcp" | "download";
+  kind: "computer" | "owner-mcp" | "download" | "cloud-read";
   revoke(waitForSiblings?: true): Promise<void>;
 }
 interface Kernel {
@@ -235,7 +237,7 @@ async function invalidateKey(leases: Kernel["leases"], id: string) {
       set.delete(lease);
     }),
   );
-  if (!set.size) leases.delete(id);
+  if (!set.size && leases.get(id) === set) leases.delete(id);
 }
 type Connection = NonNullable<Awaited<ReturnType<Kernel["intents"]["connection"]>>>;
 async function requestOwnerConfirmation(
@@ -895,7 +897,71 @@ function ownerRecord(store: Kernel["store"], { person, office }: OwnerOffice, se
     connection: { id, alias, scope: ownerScope, principal, service },
   };
 }
-function cloudDownloads({ options, store, intents, leases, signal, deployment }: Kernel) {
+type CloudGuard = Omit<Parameters<typeof forwardCloudRead>[0], "name">;
+interface CloudLease {
+  admission: Pick<OwnerAdmission, "person" | "current" | "onClose">;
+  found: NonNullable<ReturnType<typeof ownerRecord>>;
+  signal: AbortSignal;
+}
+async function withCloudLease<T>(
+  { store, intents, leases, signal, deployment }: Kernel,
+  request: CloudLease & ({ kind: "download" } | { kind: "cloud-read"; current(): boolean }),
+  forward: (guard: CloudGuard) => Promise<T>,
+) {
+  const service = googleCloudService;
+  const { kind, admission, found } = request;
+  const { scope, version, proof, connection } = found;
+  const { id, alias, scope: ownerScope, principal } = connection;
+  const key = JSON.stringify([scope, service]);
+  const controller = new AbortController();
+  const lifetime = AbortSignal.any([controller.signal, request.signal, signal]);
+  const current = () =>
+    !lifetime.aborted &&
+    admission.current() &&
+    (request.kind === "download" || request.current()) &&
+    store.current() &&
+    !store.consents.pendingFor(admission.person) &&
+    store.scopes.existing(admission.person) === ownerScope &&
+    store.row(scope, service, "confirmed")?.version === version;
+  let revoke: (() => Promise<void>) | undefined;
+  const detach = admission.onClose(async () => {
+    controller.abort();
+    await revoke?.();
+  });
+  try {
+    const result = await forward({
+      deployment,
+      connection: { service, id, scope: ownerScope, principal },
+      signal: lifetime,
+      current,
+      async verify(scopeToCheck, idToCheck) {
+        if (scopeToCheck !== ownerScope || idToCheck !== id || !current()) return false;
+        const detail = await intents.connection(id, service, ownerScope, lifetime);
+        return (
+          current() &&
+          detail?.principal === principal &&
+          detail.alias === alias &&
+          !!detail.identity &&
+          store.marker(scope, service, version, "verified-email", detail.identity) === proof
+        );
+      },
+      trackRevoke(remove) {
+        revoke = remove;
+        const untrack = reserveLease(leases, key)({ kind, revoke: remove });
+        return () => {
+          revoke = undefined;
+          untrack();
+        };
+      },
+    });
+    if (kind === "cloud-read" && !current()) throw Error("Cloud read retired");
+    return result;
+  } finally {
+    detach?.();
+  }
+}
+function cloudAccess(kernel: Kernel) {
+  const { options, store, signal, deployment } = kernel;
   const service = googleCloudService;
   function cloudAccount(person: Owner, office: string) {
     if (signal.aborted || store.consents.pendingFor(person)) return;
@@ -916,65 +982,61 @@ function cloudDownloads({ options, store, intents, leases, signal, deployment }:
     const { person, office } = admission;
     const found = ownerRecord(store, { person, office }, service);
     if (!found) throw Error("Missing Cloud binding");
-    const { scope, version, proof, connection } = found;
-    const { id, alias, scope: ownerScope, principal } = connection;
     const artifact = request.segments.at(-1) ?? "";
     if (
-      id !== admission.account ||
-      version !== admission.generation ||
+      found.connection.id !== admission.account ||
+      found.version !== admission.generation ||
       !(artifact.endsWith(".tgz") || artifact.endsWith(".whl")) ||
       !admission.allows(request.segments)
     )
       throw Error("Unapproved download");
-    const key = JSON.stringify([scope, service]);
-    const controller = new AbortController();
-    const lifetime = AbortSignal.any([controller.signal, request.signal, signal]);
-    const current = () =>
-      !lifetime.aborted &&
-      admission.current() &&
-      store.current() &&
-      !store.consents.pendingFor(person) &&
-      store.scopes.existing(person) === ownerScope &&
-      store.row(scope, service, "confirmed")?.version === version;
-    let revoke: (() => Promise<void>) | undefined;
-    const detach = admission.onClose(async () => {
-      controller.abort();
-      await revoke?.();
-    });
-    try {
-      await forwardCloudDownload({
-        deployment,
-        connection: { service, id, scope: ownerScope },
-        segments: request.segments,
-        maxBytes: request.maxBytes,
-        write: request.write,
-        signal: lifetime,
-        current,
-        async verify() {
-          if (!current()) return false;
-          const detail = await intents.connection(id, service, ownerScope, lifetime);
-          return (
-            current() &&
-            detail?.principal === principal &&
-            detail.alias === alias &&
-            !!detail.identity &&
-            store.marker(scope, service, version, "verified-email", detail.identity) === proof
-          );
-        },
-        trackRevoke(remove) {
-          revoke = remove;
-          const untrack = reserveLease(leases, key)({ kind: "download", revoke: remove });
-          return () => {
-            revoke = undefined;
-            untrack();
-          };
-        },
-      });
-    } finally {
-      detach();
-    }
+    return withCloudLease(
+      kernel,
+      { kind: "download", admission, found, signal: request.signal },
+      (guard) =>
+        forwardCloudDownload({
+          ...guard,
+          segments: request.segments,
+          maxBytes: request.maxBytes,
+          write: request.write,
+        }),
+    );
   }
-  return { cloudDownloads: deployment.cloudDownloads, cloudAccount, downloadCloud };
+  async function readCloudRepository(
+    work: object,
+    name: string,
+    caller: AbortSignal,
+    current: () => boolean,
+  ) {
+    const admission = options.ownerAdmission?.(work);
+    if (
+      !admission?.liveOffice ||
+      admission.person.platform !== "slack" ||
+      signal.aborted ||
+      caller.aborted ||
+      !admission.current() ||
+      !current()
+    )
+      throw Error("No Cloud read admission");
+    const found = ownerRecord(
+      store,
+      { person: admission.person, office: admission.liveOffice },
+      service,
+    );
+    if (!found) throw Error("Missing Cloud binding");
+    return withCloudLease(
+      kernel,
+      { kind: "cloud-read", admission, found, signal: caller, current },
+      (guard) => forwardCloudRead({ ...guard, name }),
+    );
+  }
+  return {
+    cloudDownloads: deployment.cloudDownloads,
+    cloudReads: deployment.cloudReads,
+    cloudAccount,
+    downloadCloud,
+    readCloudRepository,
+  };
 }
 function mountComputerBindings({ options, intents, store, deployment, leases }: Kernel) {
   return githubComputerBindings({
@@ -1066,7 +1128,7 @@ export async function mountPersonalVault(options: Options) {
       readTeamGitHub: team.read,
       callTeamMetabase: team.metabase,
       openOwnerMcp: mountOwnerMcp(kernel),
-      ...cloudDownloads(kernel),
+      ...cloudAccess(kernel),
       githubOwnerFor: computers.ownerFor,
       handlePage: pages.handle,
       poll: pollEnrollments(kernel),
@@ -1093,7 +1155,7 @@ export async function mountPersonalVault(options: Options) {
           if (results[index]?.status === "rejected") failedKinds.add(lease.kind);
         }
         const failures: Error[] = [];
-        for (const kind of ["computer", "owner-mcp", "download"] as const) {
+        for (const kind of ["computer", "owner-mcp", "download", "cloud-read"] as const) {
           if (failedKinds.has(kind))
             failures.push(new Error(`Personal vault ${kind} lease revocation failed`));
         }

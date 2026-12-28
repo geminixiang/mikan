@@ -69,6 +69,12 @@ These scopes let `git` and `gh` work on the private repositories each person can
 2. Send `/pi-login github` or `/login github`. Open your personal link, choose **Connect my account**, check the GitHub account and permissions, then authorize. If GitHub rejects the callback, compare the registered callback with the saved redirect URI.
 3. Return to the same DM and thread. Check the provider-verified account identifier. Send the exact confirmation command shown there only if it matches. Otherwise use the forget command below. After confirmation, ask “Which GitHub account am I signed in as?”
 
+## Artifact Registry in Slack DMs
+
+In your Slack DM, run `/pi-login google_cloud`, check the account and confirm it. Then ask “Is `projects/acme-lab/locations/us-central1/repositories/tools` an npm or Python repository?” Replace the example with the full resource name using a standard project ID, not a project number or domain-scoped ID. Mikan can return only that repository's name and format. This doesn't sign the sandbox into gcloud, enable ADC, or authorize an install.
+
+Operators: use an authenticated OpenConnector build with verified Google Cloud identities and the scoped read route. On the dedicated `google_cloud` OAuth client, set `extra.garReadRepositories` to one exact HTTPS root per line, without a trailing slash, for example `https://us-central1-npm.pkg.dev/acme-lab/tools`. Leave the list empty to deny all lookups. This is separate from `garRepositories` for downloads. The user needs `artifactregistry.repositories.get` on the resource. Restart Mikan after upgrading the connector.
+
 ## Link or disconnect in your DM
 
 In your DM, use `/pi-login` on Slack or `/login` on Discord and Telegram. Add `<service>` to connect. Use `/pi-login forget <service>` on Slack or `/login forget <service>` on Discord and Telegram to stop Mikan using that service for you. The connection stays in your team’s OpenConnector; ask the operator if you want it removed. The enrollment link is personal, short-lived, and single-use. Never open someone else’s link. Never paste credentials or login links into chat.
