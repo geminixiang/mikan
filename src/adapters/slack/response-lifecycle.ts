@@ -5,7 +5,6 @@ import * as log from "../../log.js";
 import { createProgressiveRenderer } from "../progressive-renderer.js";
 import { codePointEnd, responseContext, splitText } from "../shared.js";
 import type { HandleTooLongInput } from "../types.js";
-import { slackDiagnosticContent } from "./bot.js";
 import type {
   SlackAdapterOptions,
   SlackEvent,
@@ -13,7 +12,7 @@ import type {
   SlackResponderBot,
 } from "./types.js";
 import { SLACK_ACTION_TS_PREFIX } from "./session.js";
-import { needsSlackCanonicalRender } from "./blocks.js";
+import { needsSlackCanonicalRender, slackDiagnosticContent } from "./blocks.js";
 import { normalizeSlackCurrencyBold } from "./markdown.js";
 import { errorMessage } from "../../unknown-values.js";
 

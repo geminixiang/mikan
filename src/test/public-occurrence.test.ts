@@ -106,7 +106,7 @@ test("a channel turn carries no personal authority and a foreign installation is
     () => launch,
     async ({ context }) => {
       expect(context.message).not.toHaveProperty("personal");
-      expect(publicAdmission(context.message)?.job).toBe(launch);
+      expect(publicAdmission(context.message)?.tools[0]).toBe(launch);
     },
   );
   await owner.receipt("C-src", "1")();
@@ -166,7 +166,7 @@ test("admitted channel launches once on its credentialless projection and delive
     "slack",
     tools,
     async ({ context }) => {
-      const tool = publicAdmission(context.message)!.job!;
+      const tool = publicAdmission(context.message)!.tools[0]!;
       retained = tool;
       await expect(runTestTool(tool, { command: "echo hello" })).rejects.toThrow();
       expect(engine).not.toHaveBeenCalled();

@@ -21,9 +21,10 @@ import type {
   UnsafeScheduleFile,
 } from "./types.js";
 import type { GithubConversationRef, Office, Workspace } from "./types.js";
+import { bindOfficeFiles, type OfficeFiles } from "./office-files.js";
 import { JOB_JOURNAL_FILENAME, registeredJobJournals } from "./job-recovery.js";
 import { bindOwnedFiles } from "../infrastructure/owned-files.js";
-import type { OwnedFileAppend, OwnedFileRead, OwnedFileWrite } from "../infrastructure/types.js";
+import type { OwnedFileRead, OwnedFileWrite } from "../infrastructure/types.js";
 import { errorCode, isRecord } from "../unknown-values.js";
 
 export const OFFICE_LOG_FILENAME = "log.jsonl";
@@ -184,16 +185,14 @@ export const RESERVED_WORKSPACE_NAMES: ReadonlySet<string> = Object.freeze(
   new Set(["skills", "events", "agents", "MEMORY.md"]),
 );
 
-type OfficeStateFiles = OwnedFileRead & OwnedFileWrite & OwnedFileAppend;
-
 export interface WorkspaceFiles {
   redactHistory(line: string): string;
   readonly eventRecords: ReturnType<typeof pinEventRecordRoot>["bind"];
   readonly registry: OwnedFileRead & OwnedFileWrite;
   readonly globalSettings: OwnedFileRead & OwnedFileWrite;
-  officeState(key: string): OfficeStateFiles;
-  officeAttachments(key: string): OwnedFileWrite;
-  slackBlockKit(key: string): OfficeStateFiles;
+  officeState(key: string): OfficeFiles["state"];
+  officeAttachments(key: string): OfficeFiles["attachments"];
+  slackBlockKit(key: string): OfficeFiles["slackBlockKit"];
 }
 interface CreateWorkspaceOptions {
   root: string;
@@ -201,10 +200,6 @@ interface CreateWorkspaceOptions {
   files: WorkspaceFiles;
 }
 const boundFiles = new WeakMap<Workspace, WorkspaceFiles>();
-const officeStorage = new WeakMap<
-  Office,
-  { state: OfficeStateFiles; attachments: OwnedFileWrite; slackBlockKit: OfficeStateFiles }
->();
 function bound(workspace: Workspace) {
   const files = boundFiles.get(workspace);
   if (!files) throw new Error("Workspace storage is not bound");
@@ -220,11 +215,6 @@ export function writeHistoryLine(
   write: (line: string) => void,
 ) {
   write(bound(workspace).redactHistory(line));
-}
-export function officeFiles(office: Office) {
-  const files = officeStorage.get(office);
-  if (!files) throw new Error("Office storage is not bound");
-  return files;
 }
 export const officeStateSubRoot = (key: string) => [OFFICE_STATE_DIRNAME, key].join("/");
 export const SLACK_BLOCKKIT_DIRNAME = "slack-blockkit";
@@ -279,7 +269,7 @@ export function createWorkspace(options: CreateWorkspaceOptions): Workspace {
           return dir;
         },
       });
-      officeStorage.set(office, {
+      bindOfficeFiles(office, {
         state: files.officeState(key),
         attachments: files.officeAttachments(key),
         slackBlockKit: files.slackBlockKit(key),
@@ -447,7 +437,7 @@ export class OfficeRegistry {
     }
   }
 }
-export function readOfficeRecords(directory: string) {
+function readOfficeRecords(directory: string) {
   const registryPath = join(directory, REGISTRY_FILENAME);
   const raw = disk.withReaderIfPresent(
     registryPath,
@@ -618,9 +608,14 @@ export function registeredSlackAddresses<T extends { sessionKey: string }>(
 }
 
 export function bindJobRecovery(workspace: Workspace) {
-  return registeredJobJournals(workspace.stateDir, (key, content) =>
-    bound(workspace).officeState(key).writeAtomic(JOB_JOURNAL_FILENAME, Buffer.from(content)),
-  );
+  return registeredJobJournals({
+    stateDir: workspace.stateDir,
+    readOfficeRecords,
+    officeKey,
+    replaceJournal(key, content) {
+      bound(workspace).officeState(key).writeAtomic(JOB_JOURNAL_FILENAME, Buffer.from(content));
+    },
+  });
 }
 
 import type { pinEventRecordRoot } from "./registered-file.js";

@@ -1,4 +1,11 @@
-import type { PersonalInvocation, TeamWork } from "./types.js";
+import type { ToolRegistration } from "@earendil-works/pi-durable";
+import type { ChannelTurn, PersonalInvocation, TeamWork } from "./types.js";
+
+type Offer = (turn: ChannelTurn) => ToolRegistration | readonly ToolRegistration[] | undefined;
+
+export function liveTeamTools(...offers: Offer[]) {
+  return (turn: ChannelTurn) => offers.flatMap<ToolRegistration>((offer) => offer(turn) ?? []);
+}
 
 interface GuardedTeamCall {
   engine: PersonalInvocation;

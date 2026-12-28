@@ -1,3 +1,4 @@
+import type { AdmittedTools } from "../harness/types.js";
 import { logWarning } from "../log.js";
 import {
   assertSessionKeyBelongsToConversation,
@@ -9,7 +10,7 @@ import type { BoundSessionStorage, PlatformName } from "../office/types.js";
 import type {
   BindNoticeTarget,
   ConnectNotices,
-  ConversationMessage,
+  ExecuteNotice,
   Deliver,
   Notice,
   TurnJournal,
@@ -69,7 +70,7 @@ type Installations = ReturnType<typeof officeInstallations>;
 interface ScheduledRunFacts extends ScheduledTurn {
   sessionStorage(): BoundSessionStorage;
 }
-type ScheduledTools = (run: ScheduledRunFacts) => ConversationMessage["teamMetabase"];
+type ScheduledTools = (run: ScheduledRunFacts) => AdmittedTools | undefined;
 function noticeTransports(journal: NoticeJournal) {
   const readyPlatforms = new Set<PlatformName>();
   type Receivers = Map<string, Set<(outcome: QueueOutcome) => void>>;
@@ -128,7 +129,7 @@ function noticeTransports(journal: NoticeJournal) {
 interface NoticeExecution {
   actual: RegisteredDestination;
   facts: NoticeRegistration;
-  execute: (message: ConversationMessage) => Promise<string | undefined>;
+  execute: ExecuteNotice;
   scheduledTools?: ScheduledTools;
 }
 type EnterOffice = ReturnType<typeof connectOfficeRecords<RegisteredDestination>>;
@@ -157,25 +158,26 @@ async function executeAdmitted(
   let live = true;
   try {
     return await enter(actual, (scope) =>
-      execute({
-        projection: scope.workspaceProjection(),
-        ...request,
-        id: occurrence,
-        threadTs: thread,
-        conversationKind: target.kind,
-        userId: kind === "scheduled" ? "EVENT" : "JOB",
-        teamMetabase:
-          kind === "scheduled"
-            ? scheduledTools?.({
-                ...request,
-                kind: target.kind,
-                installation: target.installation,
-                occurrence,
-                current: () => live,
-                sessionStorage: () => scope.sessionStorage(),
-              })
-            : undefined,
-      }),
+      execute(
+        {
+          projection: scope.workspaceProjection(),
+          ...request,
+          id: occurrence,
+          threadTs: thread,
+          conversationKind: target.kind,
+          userId: kind === "scheduled" ? "EVENT" : "JOB",
+        },
+        kind === "scheduled"
+          ? scheduledTools?.({
+              ...request,
+              kind: target.kind,
+              installation: target.installation,
+              occurrence,
+              current: () => live,
+              sessionStorage: () => scope.sessionStorage(),
+            })
+          : undefined,
+      ),
     );
   } finally {
     live = false;

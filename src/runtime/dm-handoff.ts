@@ -2,13 +2,8 @@ import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 import { repositoryName } from "../vault/connector-binding/team-github.js";
 import { guardedTeamCall } from "./team-guard.js";
-import type { TeamRoute, TeamVerification } from "./types.js";
+import type { ChannelTurn, TeamVerification } from "./types.js";
 
-interface ChannelTurn extends TeamRoute {
-  text: string;
-  thread: string | undefined;
-  occurrence: string;
-}
 export type HandoffRequest = ChannelTurn & Static<typeof parameters>;
 interface Ports extends TeamVerification {
   available(): boolean;

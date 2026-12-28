@@ -20,10 +20,11 @@ import type { CompactionPolicy, ToolRegistration } from "@earendil-works/pi-dura
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import type { TextContent } from "@earendil-works/pi-ai";
 import type { MikanModels } from "./models.js";
+import type { TaskFence } from "../sessions/types.js";
 import type { SessionStore } from "../sessions/session-store.js";
 import type { ConversationMessage, PlatformTrustModel } from "../runtime/types.js";
 import type { createEventTool } from "./tools/event.js";
-import type { PlatformToolPackFactory } from "./tools/types.js";
+import type { PlatformToolPackFactory, PlatformToolScope } from "./tools/types.js";
 import type { PlatformName } from "../office/types.js";
 import type { LogContext } from "../log.js";
 
@@ -338,7 +339,13 @@ export interface PiTurnExecution {
     abortSignal: AbortSignal,
   ): Promise<void>;
 }
-export interface TurnSubmission {
+export type AdmittedTools = readonly ToolRegistration[];
+export interface TurnBindings {
+  readonly taskFence?: TaskFence;
+  readonly admittedTools?: AdmittedTools;
+  readonly platformScope?: PlatformToolScope;
+}
+export interface TurnSubmission extends TurnBindings {
   emit: RunEventListener;
   dispatch: (prepared: PiTurnExecution) => Promise<void>;
 }

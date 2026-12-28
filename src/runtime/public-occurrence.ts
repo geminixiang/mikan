@@ -1,3 +1,5 @@
+import type { PlatformToolScope } from "../harness/tools/types.js";
+import type { AdmittedTools } from "../harness/types.js";
 import { githubPresentation } from "./github-presentation.js";
 import { SessionStore } from "../sessions/session-store.js";
 import { isRetiredNewCommand } from "../adapters/commands/manifest.js";
@@ -32,10 +34,7 @@ export type MountPublicRun = (
     failure?: PublicFailure,
   ) => (actual: H) => () => Promise<void>,
 ) => void;
-interface PublicOffice extends Pick<
-  ConversationRuntimeOptions,
-  "bindGithubIssue" | "teamGitHub" | "teamMetabase" | "continueInDm"
-> {
+interface PublicOffice extends Pick<ConversationRuntimeOptions, "bindGithubIssue" | "teamTools"> {
   instruction?(facts: PublicFacts): SettingsInstruction | undefined;
   jobs?: ConversationRuntimeOptions["publicJobs"];
   connect: ConnectPublicOffice;
@@ -49,20 +48,18 @@ function presentation(facts: PublicFacts, capabilities?: ReadonlySet<string>) {
     : info;
 }
 type Message = RunSessionOptions["context"]["message"];
-interface PublicAdmission extends Pick<
-  Message,
-  "githubIssue" | "blockKit" | "teamGitHub" | "teamMetabase" | "continueInDm"
-> {
+interface PublicAdmission {
+  readonly platformScope: PlatformToolScope;
   readonly slackDelivery?: string;
   readonly stagedAttachments: boolean;
   readonly fileOnly: boolean;
   admitsLinkCommand(options: RunSessionOptions): boolean;
   projection: NonNullable<Message["projection"]>;
-  job?: Message["publicJob"];
+  readonly tools: AdmittedTools;
   viewer?: Pick<Message, "address" | "sessionKey" | "userId" | "userName">;
 }
 type CheckSettings = (turn: RunSessionOptions) => NativeCommandSettings | undefined;
-const commands = new WeakMap<Message, CheckSettings>();
+
 function matchesCommand(
   { event, context }: RunSessionOptions,
   origin: RunSessionOptions["event"],
@@ -86,8 +83,10 @@ function linkCommandAdmission(facts: PublicFacts, origin: RunSessionOptions["eve
 }
 export function consumeSettingsOccurrence(turn: RunSessionOptions) {
   const { message } = turn.context;
-  const settings = commands.get(message)?.(turn);
-  if (settings) commands.delete(message);
+  const admission = activeAdmissions.get(message);
+  if (!admission) return;
+  const settings = admission.settings?.(turn);
+  if (settings) admission.settings = undefined;
   return settings;
 }
 interface HistoryReader extends Pick<ReceiptOffice, "sessionStorage"> {
@@ -96,13 +95,16 @@ interface HistoryReader extends Pick<ReceiptOffice, "sessionStorage"> {
   platform: PlatformName;
   sessionKey: string;
 }
-const chatReaders = new WeakMap<Message, HistoryReader>();
+const activeAdmissions = new WeakMap<
+  Message,
+  { admission: PublicAdmission; history: HistoryReader; settings?: CheckSettings }
+>();
 export function admittedSessionHistory(
   message: Message,
   address: Message["address"],
   sessionKey: string,
 ) {
-  const bound = chatReaders.get(message);
+  const bound = activeAdmissions.get(message)?.history;
   if (!bound) return undefined;
   if (
     bound.address !== address.conversationId ||
@@ -112,9 +114,8 @@ export function admittedSessionHistory(
     throw new Error("Foreign session history");
   return bound;
 }
-const admissions = new WeakMap<Message, PublicAdmission>();
 export function publicAdmission(message: Message) {
-  return admissions.get(message);
+  return activeAdmissions.get(message)?.admission;
 }
 interface DispatchAdmission {
   actual: unknown;
@@ -214,15 +215,15 @@ async function dispatchAdmitted(admission: DispatchAdmission) {
   try {
     return await enter(actual, async (scope) => {
       const shared = kind === "shared" && !viewer;
-      const surfaces = {
-        projection: scope.workspaceProjection(),
+      const projection = scope.workspaceProjection();
+      const platformScope = {
         githubIssue:
           address.platform === "github" && shared
             ? officeAccess.bindGithubIssue?.(scope.officeView().address.conversationId, () => live)
             : undefined,
         blockKit: address.platform === "slack" && !viewer ? scope.slackBlockKitStore() : undefined,
       };
-      const message = { ...turn.context.message, ...surfaces };
+      const message = { ...turn.context.message, projection };
       const jobs = shared
         ? officeAccess.jobs?.({
             address,
@@ -236,33 +237,36 @@ async function dispatchAdmitted(admission: DispatchAdmission) {
       const team = liveTeamTurn(admission, scope, () => live);
       const settings = instruction ? scope.commandSettings?.() : undefined;
       const origin = turn.event;
+      let checkSettings: CheckSettings | undefined;
       if (settings) {
         const { text, platform, conversation, actor, kind: commandKind, responder } = facts;
         const snapshot = { text, platform, conversation, actor, responder };
-        commands.set(message, (input) =>
+        checkSettings = (input) =>
           matchesCommand(input, origin, snapshot) && input.event.conversationKind === commandKind
             ? settings
-            : undefined,
-        );
+            : undefined;
       }
-      chatReaders.set(message, {
+      const history = {
         address: facts.conversation,
         platform: facts.platform,
         sessionKey,
         chat: Object.freeze({ read: scope.chat.read }),
         sessionStorage: scope.sessionStorage,
-      });
-      admissions.set(message, {
-        stagedAttachments,
-        fileOnly: facts.verifiedSlackFileShare === true,
-        slackDelivery: nativeSlack(facts) ? deliveryKey(facts) : undefined,
-        admitsLinkCommand: linkCommandAdmission(facts, origin),
-        ...surfaces,
-        job: jobs,
-        teamGitHub: team && officeAccess.teamGitHub?.(team),
-        teamMetabase: team && officeAccess.teamMetabase?.live(team),
-        continueInDm: team && officeAccess.continueInDm?.(team),
-        viewer: admittedViewer(facts, address, sessionKey),
+      };
+      const tools = team ? (officeAccess.teamTools?.(team) ?? []) : [];
+      activeAdmissions.set(message, {
+        history,
+        settings: checkSettings,
+        admission: {
+          stagedAttachments,
+          fileOnly: facts.verifiedSlackFileShare === true,
+          slackDelivery: nativeSlack(facts) ? deliveryKey(facts) : undefined,
+          admitsLinkCommand: linkCommandAdmission(facts, origin),
+          projection,
+          platformScope,
+          tools: Object.freeze(jobs ? [jobs, ...tools] : [...tools]),
+          viewer: admittedViewer(facts, address, sessionKey),
+        },
       });
       try {
         return await dispatch(
@@ -270,9 +274,7 @@ async function dispatchAdmitted(admission: DispatchAdmission) {
           fileTarget(facts),
         );
       } finally {
-        chatReaders.delete(message);
-        commands.delete(message);
-        admissions.delete(message);
+        activeAdmissions.delete(message);
       }
     });
   } finally {

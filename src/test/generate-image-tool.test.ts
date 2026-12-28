@@ -8,7 +8,6 @@ import { callableTool } from "./tool-api.js";
 
 const dirs: string[] = [];
 afterEach(async () => {
-  vi.unstubAllGlobals();
   await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
 });
 
@@ -30,12 +29,12 @@ describe("generate_image tool", () => {
           headers: { "Content-Type": "application/json" },
         }),
     );
-    vi.stubGlobal("fetch", fetchMock);
     const upload = vi.fn<(image: Uint8Array, filename: string, task: number) => Promise<void>>(
       async () => {},
     );
     const { tool, setUploadFunction } = createGenerateImageTool({
       model,
+      fetch: fetchMock,
       getApiKey: async () => "test-token",
       outputDir,
     });
@@ -77,18 +76,16 @@ describe("generate_image tool", () => {
   test("reports the HTTP status when a failing provider returns a non-JSON body", async () => {
     const outputDir = await mkdtemp(join(tmpdir(), "mikan-image-test-"));
     dirs.push(outputDir);
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(
-        async () =>
-          new Response("<html>Bad Gateway</html>", {
-            status: 502,
-            headers: { "Content-Type": "text/html" },
-          }),
-      ),
+    const fetchMock = vi.fn<typeof fetch>(
+      async () =>
+        new Response("<html>Bad Gateway</html>", {
+          status: 502,
+          headers: { "Content-Type": "text/html" },
+        }),
     );
     const { tool, setUploadFunction } = createGenerateImageTool({
       model,
+      fetch: fetchMock,
       getApiKey: async () => "test-token",
       outputDir,
     });
@@ -114,9 +111,9 @@ describe("generate_image tool", () => {
           { status: 503, headers: { "Content-Type": "application/json" } },
         ),
     );
-    vi.stubGlobal("fetch", fetchMock);
     const { tool, setUploadFunction } = createGenerateImageTool({
       model,
+      fetch: fetchMock,
       getApiKey: async () => "test-token",
       outputDir,
     });

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import type { Office, IncomingAttachment, SavedAttachments } from "./types.js";
-import { officeFiles } from "./index.js";
+import { officeFiles } from "./office-files.js";
 
 export async function saveIncomingAttachments(
   office: Office,

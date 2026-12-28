@@ -1,8 +1,7 @@
 import * as disk from "../infrastructure/directory-descriptor.js";
 import { fstatSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { OfficeAddress, OfficeKey } from "./types.js";
-import { officeKey, readOfficeRecords } from "./index.js";
+import type { OfficeAddress, OfficeKey, OfficeRecord } from "./types.js";
 
 function pinnedDirectory<T>(path: string, use: (directory: string, identity: string) => T): T {
   return disk.withDirectory(path, (fd, stat) => {
@@ -31,14 +30,21 @@ interface RegisteredJobJournal {
   replace(content: string): void;
 }
 
+interface JobRecoveryOptions {
+  readonly stateDir: string;
+  readOfficeRecords(directory: string): readonly OfficeRecord[];
+  officeKey(address: OfficeAddress): OfficeKey;
+  replaceJournal(key: OfficeKey, content: string): void;
+}
+
 export function registeredJobJournals(
-  state: string,
-  replaceJournal: (key: OfficeKey, content: string) => void,
+  options: JobRecoveryOptions,
 ): () => readonly RegisteredJobJournal[] {
-  mkdirSync(state, { recursive: true, mode: 0o700 });
-  const installation = pinnedDirectory(state, (_, id) => id);
+  const { stateDir, readOfficeRecords, officeKey, replaceJournal } = options;
+  mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+  const installation = pinnedDirectory(stateDir, (_, id) => id);
   function underInstallation<T>(read: (root: string) => T) {
-    return pinnedDirectory(state, (root, id) => {
+    return pinnedDirectory(stateDir, (root, id) => {
       if (id !== installation) throw new Error("Job recovery installation changed");
       return read(root);
     });

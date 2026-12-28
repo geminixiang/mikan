@@ -37,7 +37,8 @@ import { createOfficeAddress, officeKey } from "../office/index.js";
 import type { Workspace } from "../office/types.js";
 
 const C123_OFFICE = officeKey(createOfficeAddress("slack", "C123"));
-import { italicizeLines, SlackMessagingBot } from "../adapters/slack/bot.js";
+import { italicizeLines } from "../adapters/slack/blocks.js";
+import { SlackMessagingBot } from "../adapters/slack/bot.js";
 import type {
   SlackSocketConnection,
   SlackSocketEventArgs,

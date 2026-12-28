@@ -52,7 +52,7 @@ export function createMikanTools(
       createSubagentTool(toolContext),
       ...platform.packs.flatMap((pack) => pack.tools),
     ].map(withSecretRedaction),
-    bindRun: ({ message, responder, platformName, runtimeWorkspaceRoot }) => {
+    bindRun: ({ message, responder, platformName, platformScope, runtimeWorkspaceRoot }) => {
       const { address, userId } = message;
       setEventContext({
         platform: platformName,
@@ -60,15 +60,18 @@ export function createMikanTools(
         conversationKind: message.conversationKind,
         userId,
       });
-      setUploadFunction(async (filePath, title, task) => {
+      setUploadFunction(async (filePath, title, task, context) => {
+        const { abortSignal } = context;
         let runtimePath: string, bytes: Uint8Array;
         try {
           runtimePath = normalizeAttachRuntimePath(filePath, runtimeWorkspaceRoot);
-          bytes = await readRuntimeFile(toolContext.env(), runtimePath);
+          bytes = await readRuntimeFile(toolContext.env(), runtimePath, context);
         } catch (error) {
+          abortSignal?.throwIfAborted();
           responder.attachmentRefused?.();
           throw error;
         }
+        abortSignal?.throwIfAborted();
         await responder.attachBytes(bytes, posix.basename(runtimePath), title, task);
       });
       imageTool?.setUploadFunction((content, name, task) =>
@@ -76,9 +79,9 @@ export function createMikanTools(
       );
       setReactFunction(responder.react ? (emoji) => responder.react!(emoji) : null);
       platform.activate({
-        githubIssue: message.githubIssue,
+        githubIssue: platformScope?.githubIssue,
         platformName,
-        blockKit: message.blockKit,
+        blockKit: platformScope?.blockKit,
       });
     },
   };

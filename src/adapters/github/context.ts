@@ -3,9 +3,10 @@ import type { ConversationResponder } from "../../runtime/types.js";
 import { parseGithubConversationId } from "../../office/index.js";
 import { createProgressiveRenderer } from "../progressive-renderer.js";
 import { persistentTopLevelSessionKey, responseContext } from "../shared.js";
-import { formatGithubContinuation } from "./bot.js";
 import { GITHUB_MAX_COMMENT_LENGTH } from "./client.js";
 import type { GithubConversationBot, GithubEvent, GithubReplyPost } from "./types.js";
+
+export const formatGithubContinuation = (partNum: number): string => `*(continued ${partNum})*`;
 
 export function createGithubResponder(
   event: GithubEvent,

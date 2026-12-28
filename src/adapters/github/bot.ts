@@ -11,7 +11,7 @@ import { MessagingQueueMap, splitText } from "../shared.js";
 import { matchMagicWord, processMessageIntake } from "../intake.js";
 import { readGithubActivity } from "./activity.js";
 import { GithubClient, GITHUB_MAX_COMMENT_LENGTH, githubRetry } from "./client.js";
-import { createGithubResponder } from "./context.js";
+import { createGithubResponder, formatGithubContinuation } from "./context.js";
 import { GithubOps } from "./github-ops.js";
 import { permissionMeets, repoIsAllowed, userIsAllowed } from "./policy.js";
 import {
@@ -38,8 +38,6 @@ import { errorMessage } from "../../unknown-values.js";
 const PERMISSION_CACHE_TTL_MS = 5 * 60 * 1000;
 
 const BODY_TRIGGER_WINDOW_MS = 10 * 60 * 1000;
-
-export const formatGithubContinuation = (partNum: number): string => `*(continued ${partNum})*`;
 
 const GITHUB_REACTIONS: Record<string, GithubReactionContent> = {
   "+1": "+1",

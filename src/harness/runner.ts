@@ -53,7 +53,11 @@ interface RunnerContext extends Pick<CreateRunnerOptions, "sessionKey" | "office
   registrations: readonly ToolRegistration[];
 }
 
-async function prepareRunContext(runner: RunnerContext, input: RunInput) {
+async function prepareRunContext(
+  runner: RunnerContext,
+  input: RunInput,
+  platformScope: Submission["platformScope"],
+) {
   const { message, platform, responder } = input;
   const { office, execution, session } = runner;
   const sessionConversation = conversationIdOf(message.sessionKey);
@@ -80,6 +84,7 @@ async function prepareRunContext(runner: RunnerContext, input: RunInput) {
     message,
     responder,
     platformName: platform.name,
+    platformScope,
     runtimeWorkspaceRoot: pathContext.runtimeWorkspaceRoot,
   });
 
@@ -106,12 +111,12 @@ async function dispatchPreparedTurn(
   runner: RunnerContext,
   message: ConversationMessage,
   prepared: BoundTurn,
-  { emit, dispatch }: Submission,
+  { emit, dispatch, taskFence }: Submission,
   signal: AbortSignal,
 ): Promise<void> {
   const { session, runState } = runner;
   const { boundTools } = prepared;
-  const { taskFence, transcriptPin, requestId } = message;
+  const { transcriptPin, requestId } = message;
   const budget = isEventRunId(message.id) ? DEFAULT_EVENT_BUDGET : undefined;
   const resume = taskFence?.resume || transcriptPin !== undefined;
   const images = Object.freeze(
@@ -180,11 +185,6 @@ function bindSubmissionTools(registrations: readonly ToolRegistration[], current
   );
 }
 
-function admittedTools(m: ConversationMessage) {
-  const tools = [m.publicJob, m.teamGitHub, m.continueInDm, ...(m.teamMetabase ?? [])];
-  return tools.filter((tool) => tool !== undefined);
-}
-
 async function presentTurn(
   runner: RunnerContext,
   input: RunInput,
@@ -197,7 +197,7 @@ async function presentTurn(
   let presentation: RunPresentation | undefined;
   let live = true;
   try {
-    const prepared = await prepareRunContext(runner, input);
+    const prepared = await prepareRunContext(runner, input, submission.platformScope);
     if (signal?.aborted) return { stopReason: "aborted" };
     const { sessionConversation, triggerAttribution } = prepared;
     presentation = activateRunPresentation(runState, {
@@ -208,9 +208,9 @@ async function presentTurn(
       triggerAttribution,
       signal,
     });
-    const registrations = message.taskFence
+    const registrations = submission.taskFence
       ? runner.registrations
-      : [...runner.registrations, ...admittedTools(message)];
+      : [...runner.registrations, ...(submission.admittedTools ?? [])];
     const history = withSecretRedaction(
       createHistoryTool({ office, sessionKey, chat: message.chat }),
     );
@@ -274,7 +274,9 @@ function createRunnerInterface(runner: RunnerContext): PiAgentWrapper {
     captureSessionViewer: () => store.captureSessionViewer(),
     compact: (instructions) => session.compact(instructions),
     syncChatHistory: (apply) => apply(writer),
-    async run(message, responder, platform, { emit, dispatch }, signal) {
+    async run(message, responder, platform, submission, signal) {
+      const { emit, dispatch, admittedTools, platformScope, taskFence } = submission;
+      const bound = { emit, dispatch, admittedTools, platformScope, taskFence };
       if (
         message.sessionKey !== sessionKey ||
         message.address.platform !== office.address.platform ||
@@ -292,12 +294,7 @@ function createRunnerInterface(runner: RunnerContext): PiAgentWrapper {
           text: message.text,
         });
         try {
-          return await presentTurn(
-            runner,
-            { message, responder, platform },
-            { emit, dispatch },
-            signal,
-          );
+          return await presentTurn(runner, { message, responder, platform }, bound, signal);
         } finally {
           emit?.({ type: "run_ended" });
         }

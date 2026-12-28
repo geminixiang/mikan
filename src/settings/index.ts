@@ -5,7 +5,8 @@ import { join } from "node:path";
 import { realpathSync } from "node:fs";
 import { bindOwnedFiles } from "../infrastructure/owned-files.js";
 import { optionalFields, parseJsonSchemaValue } from "../file-guards.js";
-import { officeFiles, workspaceFiles } from "../office/index.js";
+import { officeFiles } from "../office/office-files.js";
+import { workspaceFiles } from "../office/index.js";
 
 export const SETTINGS_FILENAME = "settings.json";
 

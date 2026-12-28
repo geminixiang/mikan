@@ -97,11 +97,11 @@ test("queued notices cannot redirect input, session, or reply; Run constructs th
       m.userId,
       m.text,
       "personal" in m,
-      m.taskFence,
+      "taskFence" in m,
     ]),
   ).toEqual([
-    ["C2", "C2", "EVENT", "two", false, undefined],
-    ["C1", "C1", "EVENT", "one", false, undefined],
+    ["C2", "C2", "EVENT", "two", false, false],
+    ["C1", "C1", "EVENT", "one", false, false],
   ]);
   expect(h.messages[0]?.requestId).toBeTruthy();
   expect(h.messages[0]?.requestId).not.toBe(h.messages[1]?.requestId);

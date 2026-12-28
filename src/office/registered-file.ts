@@ -10,12 +10,12 @@ import {
   unlinkSync,
 } from "node:fs";
 import { copyStableSqlite } from "../infrastructure/sqlite-snapshot.js";
+import { officeFiles } from "./office-files.js";
 import {
   officeStateSubRoot,
   OFFICE_LOG_FILENAME,
   OFFICE_SESSIONS_FILENAME,
   isOfficeKey,
-  officeFiles,
   sameOffice,
 } from "./index.js";
 import type { Office, OfficeAddress, OfficeScheduleScan, OfficeKey, Workspace } from "./types.js";

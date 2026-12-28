@@ -1,6 +1,6 @@
 import { describe, expect, test, vi } from "vitest";
 import { createAttachTool } from "../harness/tools/attach.js";
-import { callableTool } from "./tool-api.js";
+import { callableTool, TEST_CONTEXT } from "./tool-api.js";
 
 describe("attach tool", () => {
   test("passes relative paths through for runtime workspace resolution", async () => {
@@ -15,7 +15,7 @@ describe("attach tool", () => {
       undefined,
     );
 
-    expect(upload).toHaveBeenCalledWith("gpt-5-mini.md", "gpt-5-mini.md", 1);
+    expect(upload).toHaveBeenCalledWith("gpt-5-mini.md", "gpt-5-mini.md", 1, TEST_CONTEXT);
   });
 
   test("appends the file extension to a custom title that lacks it", async () => {
@@ -30,7 +30,7 @@ describe("attach tool", () => {
       undefined,
     );
 
-    expect(upload).toHaveBeenCalledWith("reports/summary.pdf", "Q3 Report.pdf", 1);
+    expect(upload).toHaveBeenCalledWith("reports/summary.pdf", "Q3 Report.pdf", 1, TEST_CONTEXT);
   });
 
   test("keeps a custom title that already carries the extension", async () => {
@@ -45,7 +45,7 @@ describe("attach tool", () => {
       undefined,
     );
 
-    expect(upload).toHaveBeenCalledWith("summary.pdf", "Q3.pdf", 1);
+    expect(upload).toHaveBeenCalledWith("summary.pdf", "Q3.pdf", 1, TEST_CONTEXT);
   });
 
   test("throws when no upload function is configured", async () => {

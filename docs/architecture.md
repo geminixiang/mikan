@@ -22,6 +22,16 @@ OpenConnector tools. [`src/main.ts`](../src/main.ts) wires the daemon together.
 3. The runtime sends output back to the original conversation or thread. Jobs
    and schedules resume from stored work rather than from the latest sender.
 
+## Where a tool belongs
+
+A message is not proof that a tool is allowed. The host builds the [turn submission](../src/harness/types.ts) separately. It carries platform handles and either admitted tools or a private work fence. The runner binds those tools for one turn; cancellation or retirement ends their use. Message fields cannot add tools.
+
+- **Live channel:** add a function to `liveTeamTools` in [main](../src/main.ts). It receives an admitted Slack channel turn and returns zero, one or several registrations. It owns its provider policy. Keep the per-call checks in [guardedTeamCall](../src/runtime/team-guard.ts) when using a team account. The [fixture-only Jira read](../src/test/team-tools.test.ts) demonstrates the extension point, not a shipped provider.
+- **Schedule:** [registered notices](../src/runtime/registered-notice.ts) supply only tools approved for that schedule. They do not inherit live channel tools. Public jobs have separate eligibility.
+- **DM:** the verified receipt supplies a task fence. Owner tools and MCP leases remain tied to that work, never to a shared tool list.
+
+[Public admission](../src/runtime/public-occurrence.ts) binds history, settings and capabilities to the exact message until dispatch returns. A successful settings lookup consumes only that permission. Copying a message does not copy its admission.
+
 ## State and recovery
 
 | Question                                   | Owner                                                                                           | What must survive a restart?                                                                                                                    |

@@ -27,7 +27,6 @@ import { assertConversationId, createOfficeAddress } from "../../office/index.js
 import { enrollmentCommandOf } from "../enrollment-commands.js";
 import { COMMAND_MANIFEST, isPersonalCommand, isRetiredNewCommand } from "../commands/manifest.js";
 import { evaluateWithJev, JevNotConfiguredError } from "../../harness/jev.js";
-import type { EventScheduler } from "../../events/scheduler.js";
 import * as log from "../../log.js";
 import { SlackSocketAgent } from "./socket-agent.js";
 import { DmHandoffs } from "./dm-handoff.js";
@@ -65,7 +64,7 @@ import {
 } from "./session.js";
 import { reportUserFacingError } from "../../observability/index.js";
 import { recordSlackUpdate } from "./update-diagnostics.js";
-import { renderSlackBlocks, resolveSlackMentions } from "./blocks.js";
+import { renderSlackBlocks, resolveSlackMentions, slackDiagnosticContent } from "./blocks.js";
 import {
   suggestedReplyOf,
   withTappedSuggestedReply,
@@ -154,30 +153,6 @@ function buildSlackAppMessageText({ text, blocks, attachments }: SlackRawMessage
   const parts: string[] = [];
   collectSlackText([text, blocks, attachments], parts);
   return unescapeSlackText([...new Set(parts)].join("\n"));
-}
-
-export function italicizeLines(text: string): string {
-  return text
-    .split("\n")
-    .map((line) => (line.trim() ? `_${line}_` : line))
-    .join("\n");
-}
-
-const MRKDWN_CONTEXT_TEXT_LIMIT = 3000;
-
-function buildMrkdwnContextBlock(text: string): object {
-  const blockText =
-    text.length > MRKDWN_CONTEXT_TEXT_LIMIT
-      ? text.substring(0, MRKDWN_CONTEXT_TEXT_LIMIT - 20) + "\n_(truncated)_"
-      : text;
-  return { type: "context", elements: [{ type: "mrkdwn", text: blockText }] };
-}
-
-export function slackDiagnosticContent(text: string, style?: "muted" | "error") {
-  return {
-    text: style === "error" ? italicizeLines(text) : text,
-    blocks: style === "muted" ? [buildMrkdwnContextBlock(text)] : undefined,
-  };
 }
 
 function withLoggedAck(event: string, payload: SlackSocketEventArgs): SlackSocketEventArgs {
@@ -289,7 +264,6 @@ export class SlackMessagingBot implements MessagingBot {
   private readonly channelStreams: SlackMessagingBotOptions["channelStreams"];
   private readonly receiptsByChannel = new Map<string, SlackReceipts>();
   private readonly joinReads = new Map<string, Promise<void>>();
-  private eventScheduler: EventScheduler | null = null;
 
   readonly #replyHistory: SlackReplyHistory;
   readonly #bindIntake: ReturnType<typeof bindSlackIntake>;
@@ -357,10 +331,6 @@ export class SlackMessagingBot implements MessagingBot {
     this.singleAttemptClient = config.webApi
       ? undefined
       : new WebClient(config.botToken, singleAttempt);
-  }
-
-  setEventScheduler(scheduler: EventScheduler): void {
-    this.eventScheduler = scheduler;
   }
 
   async start(): Promise<void> {

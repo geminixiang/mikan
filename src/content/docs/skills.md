@@ -9,8 +9,8 @@ description: Load locations, sandbox paths, and tool structure for workspace-lev
 | Conversation-level (local skills) | Tools for one conversation / channel / DM only             | `<workspace>/<office-key>/skills/<skill-name>/` | `/workspace/skills/<skill-name>/` |
 
 The office key is the `v1-<platform>-<readable-id>-<hash>` directory name mikan derives for each
-conversation; you do not construct it by hand. The admin portal's skills view lists both levels,
-including nested skill directories, can create a skill in either, and turns skills on and off.
+conversation; you do not construct it by hand. The admin portal lists skills in the current office,
+including nested directories. It can create and toggle local skills. It does not list or edit the workspace's shared files.
 
 :::note
 mikan loads workspace-level skills first, then conversation-level skills. If both sides define the same `name`, the conversation-level skill overrides the workspace-level skill.
@@ -58,7 +58,8 @@ Conversation-level skills are good for local tools: a specific channel workflow,
 
 ## Turning skills off
 
-Every skill is listed in the system prompt by default. `skills` in the global or conversation
-settings excludes skills with Pi's resource rules, and the admin portal's Skills pages toggle them
-per workspace and per conversation; see [Configuration](/configuration/#skills). An excluded skill is
-only left out of the prompt; its files stay readable in the sandbox.
+The admin portal can turn local skills on and off. To override an inherited skill, use the
+conversation's [skill rules](/configuration/#skills) on the host. For example, adding
+`-weekly-report` to one conversation's `skills` array hides that directory from its prompt
+without changing other conversations. Remove just that entry to inherit the workspace setting again.
+Excluding a skill does not revoke file access.

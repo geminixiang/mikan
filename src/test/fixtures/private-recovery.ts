@@ -66,9 +66,9 @@ export async function checkPrivateRecovery(
           dispose: async () => {},
           syncChatHistory: async () => {},
           compact: async () => ({ compacted: false }),
-          run: async (message) => {
+          run: async (_message, _reply, _platform, submission) => {
             if (!freshEffect) return runModel();
-            const fence = message.taskFence;
+            const fence = submission.taskFence;
             if (!fence || fence.claim(1, "fixture action") !== "claimed")
               throw new Error("Missing fresh action admission");
             dispatch();

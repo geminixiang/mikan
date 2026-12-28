@@ -4,10 +4,15 @@ import type { TSchema } from "typebox";
 import type { TurnResponder } from "../types.js";
 import type { ConversationMessage } from "../../runtime/types.js";
 
-export interface PlatformInvocation {
+import type { SlackBlockKitScope } from "../../office/types.js";
+
+export interface PlatformToolScope {
   readonly githubIssue?: object;
+  readonly blockKit?: SlackBlockKitScope;
+}
+
+export interface PlatformInvocation extends PlatformToolScope {
   readonly platformName: string;
-  readonly blockKit?: ConversationMessage["blockKit"];
 }
 
 export interface PlatformToolPack {
@@ -23,14 +28,9 @@ export type PlatformToolPackFactory = (
 export interface MikanToolRunContext {
   message: Pick<
     ConversationMessage,
-    | "address"
-    | "sessionKey"
-    | "conversationKind"
-    | "userId"
-    | "threadTs"
-    | "blockKit"
-    | "githubIssue"
+    "address" | "sessionKey" | "conversationKind" | "userId" | "threadTs"
   >;
+  platformScope?: PlatformToolScope;
   responder: TurnResponder;
   platformName: string;
   runtimeWorkspaceRoot: string;

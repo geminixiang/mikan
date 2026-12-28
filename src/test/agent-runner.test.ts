@@ -130,6 +130,7 @@ async function createTestRunner(
         display: Parameters<PiAgentWrapper["run"]>[2],
         emit: RunEventListener = () => {},
         signal = new AbortController().signal,
+        platformScope?: Parameters<PiAgentWrapper["run"]>[3]["platformScope"],
       ) =>
         binding.run(
           message,
@@ -137,6 +138,7 @@ async function createTestRunner(
           display,
           {
             emit,
+            platformScope,
             dispatch: ({ turn, boundTools, execute }) => execute(turn, boundTools, emit, signal),
           },
           signal,
@@ -870,10 +872,14 @@ describe("PiAgentWrapper.run", () => {
         fauxAssistantMessage("unfinished answer", { stopReason: "error", errorMessage }),
       ]);
       const responder = makeResponder();
-      const result = await runner.run({ ...makeMessage(), blockKit }, responder, {
-        ...platform,
-        name: "slack",
-      });
+      const result = await runner.run(
+        makeMessage(),
+        responder,
+        { ...platform, name: "slack" },
+        undefined,
+        undefined,
+        { blockKit },
+      );
       expect(result.stopReason).toBe("error");
       expect(postBlocks.mock.calls.length).toBe(2);
       expect(confirmed.mock.calls).toEqual([["first-card"]]);
@@ -883,6 +889,21 @@ describe("PiAgentWrapper.run", () => {
       expect(responder.respondDiagnostic.mock.calls).toEqual([]);
     },
   );
+
+  test("a message cannot select a platform tool destination", async () => {
+    const observe = vi.fn();
+    const { runner, faux } = await createTestRunner({
+      platformToolPackFactories: [(current) => ({ tools: [], bindRun: () => observe(current()) })],
+    });
+    const forged = { ...makeMessage(), githubIssue: {}, blockKit: {} };
+    faux.setResponses([fauxAssistantMessage("done")]);
+    await runner.run(forged, makeResponder(), { ...platform, name: "slack" });
+    expect(observe).toHaveBeenCalledWith({
+      platformName: "slack",
+      githubIssue: undefined,
+      blockKit: undefined,
+    });
+  });
 
   test("a successful Slack Block Kit call owns the final visible response", async () => {
     const postBlocks = vi.fn(async () => ({ ts: "block-message" }));
@@ -919,7 +940,14 @@ describe("PiAgentWrapper.run", () => {
       confirmed: vi.fn(),
       owns: vi.fn(() => false),
     };
-    await runner.run({ ...makeMessage(), blockKit }, responder, { ...platform, name: "slack" });
+    await runner.run(
+      makeMessage(),
+      responder,
+      { ...platform, name: "slack" },
+      undefined,
+      undefined,
+      { blockKit },
+    );
 
     expect(postBlocks).toHaveBeenCalledOnce();
     expect(blockKit.confirmed).toHaveBeenCalledWith("block-message");

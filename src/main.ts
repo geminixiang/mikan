@@ -111,6 +111,7 @@ import {
 } from "./office/index.js";
 import type { Office, PlatformName } from "./office/types.js";
 import { createRunner } from "./harness/runner.js";
+import { liveTeamTools } from "./runtime/team-guard.js";
 import { teamGitHubTool } from "./runtime/team-github.js";
 import { continueInDmTool } from "./runtime/dm-handoff.js";
 import { teamMetabaseTools } from "./runtime/team-metabase.js";
@@ -483,19 +484,21 @@ const handler: ConversationRuntime = createConversationRuntime(
     slackStartup: hasSlack ? native.slackStartup : undefined,
     notices: native.notices,
     attachBytes: journal.attachBytes,
-    teamGitHub: teamGitHubTool({
-      engine: personalToolInvocations(),
-      policy: vault.teamPolicy(slackGitHubBinding.bind(null, settingsStore)),
-      verify: verifySlackTeamChannel,
-      read: async (request) => vault.require().readTeamGitHub(request),
-    }),
-    teamMetabase,
-    continueInDm: continueInDmTool({
-      engine: personalToolInvocations(),
-      available: vault.available,
-      verify: verifySlackTeamChannel,
-      send: async (request) => (await slackMessagingBot?.handoffs?.send(request)) ?? "failed",
-    }),
+    teamTools: liveTeamTools(
+      teamGitHubTool({
+        engine: personalToolInvocations(),
+        policy: vault.teamPolicy(slackGitHubBinding.bind(null, settingsStore)),
+        verify: verifySlackTeamChannel,
+        read: async (request) => vault.require().readTeamGitHub(request),
+      }),
+      continueInDmTool({
+        engine: personalToolInvocations(),
+        available: vault.available,
+        verify: verifySlackTeamChannel,
+        send: async (request) => (await slackMessagingBot?.handoffs?.send(request)) ?? "failed",
+      }),
+      teamMetabase.live,
+    ),
     publicJobs: publicOfficeJobs({
       engine: personalToolInvocations(),
       open: provisioner.projectedJobs.bind(provisioner),
@@ -719,7 +722,6 @@ async function stopConversationIntake(): Promise<void> {
 
 eventScheduler = new EventScheduler(recoverSchedules, connectNotices);
 const slackMessagingBot = botsByPlatform.slack;
-slackMessagingBot?.setEventScheduler(eventScheduler);
 startup(() => stateFence.assertUnchanged());
 eventScheduler.start();
 

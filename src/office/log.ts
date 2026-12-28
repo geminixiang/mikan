@@ -1,5 +1,6 @@
 import { parseJsonValue } from "../file-guards.js";
-import { OFFICE_LOG_FILENAME, officeFiles, writeHistoryLine } from "./index.js";
+import { officeFiles } from "./office-files.js";
+import { OFFICE_LOG_FILENAME, writeHistoryLine } from "./index.js";
 import * as log from "../log.js";
 import type { ConversationLogMessage, PlatformName, RunAnswer } from "./types.js";
 import { errorMessage, isRecord } from "../unknown-values.js";

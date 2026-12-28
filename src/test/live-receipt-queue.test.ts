@@ -106,8 +106,9 @@ test("queued DM receipts cannot exchange text, attachments, or reply destination
 
         dispose: async () => {},
         syncChatHistory: async () => {},
-        run: async (message, responder) => {
-          expect(message.taskFence?.openOwnerMcp).toBeUndefined();
+        run: async (message, responder, _platform, submission) => {
+          expect(message).not.toHaveProperty("taskFence");
+          expect(submission.taskFence?.openOwnerMcp).toBeUndefined();
           expect(message.projection).toBeDefined();
           expect(verifiedComputerAdmission(journal, message.projection!)).toBeUndefined();
           inputs.push(message.text);

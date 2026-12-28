@@ -1,3 +1,6 @@
+import type { openBlockKitStore } from "./blockkit-store.js";
+export type SlackBlockKitScope = ReturnType<typeof openBlockKitStore>;
+
 declare const sessionStorageBrand: unique symbol;
 export type BoundSessionStorage = Readonly<{ [sessionStorageBrand]: true }>;
 

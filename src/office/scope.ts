@@ -16,9 +16,13 @@ type InstallStorage = <T>(
   forkPoint?: () => Readonly<{ parentInstance: string; entryId: string }> | undefined,
 ) => T;
 
-import type { WorkspaceProjection, AdmittedFacts, SettingsInstruction } from "./types.js";
+import type {
+  WorkspaceProjection,
+  AdmittedFacts,
+  SettingsInstruction,
+  SlackBlockKitScope,
+} from "./types.js";
 export type OfficeView = Readonly<{ address: Readonly<OfficeAddress>; kind: ConversationKind }>;
-export type SlackBlockKitScope = ReturnType<typeof openBlockKitStore>;
 export interface OfficeScope {
   commandSettings?(): ReturnType<typeof boundCommandSettings> | undefined;
   slackBlockKitStore(): SlackBlockKitScope;

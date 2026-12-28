@@ -382,7 +382,7 @@ test.each([
         threadTs: "1.000001",
       });
       expect(messages[0]).not.toHaveProperty("personal");
-      expect(messages[0]?.taskFence).toBeUndefined();
+      expect(messages[0]).not.toHaveProperty("taskFence");
       expect(replies).toEqual(
         scenario === "accepted"
           ? [key + ":Restarted; continuing", key + ":answer"]

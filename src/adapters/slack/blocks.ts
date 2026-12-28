@@ -2,7 +2,7 @@ import MarkdownIt from "markdown-it";
 import { codePointEnd } from "../shared.js";
 import { normalizeSlackMarkdown } from "./markdown.js";
 import type Token from "markdown-it/lib/token.mjs";
-import type { KnownBlock, TableBlock, RichTextElement } from "@slack/types";
+import type { ContextBlock, KnownBlock, TableBlock, RichTextElement } from "@slack/types";
 import { mapMarkdownTables, inlinePlainText, normalizeMarkdownTables } from "../markdown-tables.js";
 
 const markdown = new MarkdownIt({ html: false });
@@ -12,11 +12,34 @@ const MAX_TABLE_COLUMNS = 20;
 const MARKDOWN_TEXT_LIMIT = 12000;
 const FIELD_TEXT_LIMIT = 2000;
 const NOTIFICATION_TEXT_BYTE_LIMIT = 4000;
+const MRKDWN_CONTEXT_TEXT_LIMIT = 3000;
 const ELLIPSIS = "…";
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
 const SLACK_USER_ID_PATTERN = /^[UW][A-Z0-9]{2,}$/;
 const MENTION_PATTERN = /<@([^<>\n]+)>/g;
+
+export function italicizeLines(text: string): string {
+  return text
+    .split("\n")
+    .map((line) => (line.trim() ? `_${line}_` : line))
+    .join("\n");
+}
+
+function buildMrkdwnContextBlock(text: string): ContextBlock {
+  const blockText =
+    text.length > MRKDWN_CONTEXT_TEXT_LIMIT
+      ? text.substring(0, MRKDWN_CONTEXT_TEXT_LIMIT - 20) + "\n_(truncated)_"
+      : text;
+  return { type: "context", elements: [{ type: "mrkdwn", text: blockText }] };
+}
+
+export function slackDiagnosticContent(text: string, style?: "muted" | "error") {
+  return {
+    text: style === "error" ? italicizeLines(text) : text,
+    blocks: style === "muted" ? [buildMrkdwnContextBlock(text)] : undefined,
+  };
+}
 
 export function resolveSlackMentions(
   source: string,

@@ -23,6 +23,7 @@ import * as log from "../log.js";
 import { listenSlackReceipts } from "../adapters/slack/live-receipts.js";
 import type { SlackSocketEventArgs } from "../adapters/slack/types.js";
 import type { VerifiedInteraction } from "../identity/types.js";
+import { liveTeamTools } from "../runtime/team-guard.js";
 import { continueInDmTool } from "../runtime/dm-handoff.js";
 import { githubPullTitle } from "../sandbox/github-provisioning.js";
 import { isRecord } from "../unknown-values.js";
@@ -577,12 +578,14 @@ test("a live channel message can call the tool; a viewer of the same channel can
       models,
       ...runtimeServices(stateDir),
       runnerFactory: localRunnerFactory(workspace, models),
-      continueInDm: continueInDmTool({
-        engine: personalToolInvocations(),
-        available: () => true,
-        verify: async () => true,
-        send,
-      }),
+      teamTools: liveTeamTools(
+        continueInDmTool({
+          engine: personalToolInvocations(),
+          available: () => true,
+          verify: async () => true,
+          send,
+        }),
+      ),
     },
     {
       start: async () => {},

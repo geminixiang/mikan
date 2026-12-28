@@ -26,10 +26,6 @@ const fixedSleepBudget: Record<string, Budget> = {
 };
 
 const globalReplacementBudget: Record<string, Budget> = {
-  "src/test/generate-image-tool.test.ts": {
-    count: 3,
-    reason: "the tool calls global fetch and takes no client",
-  },
   "src/test/harness-http.test.ts": {
     count: 2,
     reason: "the subject is configureHttpDispatcher, which installs global fetch",

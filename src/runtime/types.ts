@@ -1,10 +1,7 @@
 import type { bindChat } from "../office/bound-chat.js";
 import type { NativeDelivery, NativeRecovery } from "../adapters/types.js";
-import type { OfficeView, SlackBlockKitScope } from "../office/scope.js";
+import type { OfficeView } from "../office/scope.js";
 import type { AdminCommandReply } from "./admin-command-reply.js";
-import type { teamGitHubTool } from "./team-github.js";
-import type { teamMetabaseTools } from "./team-metabase.js";
-import type { continueInDmTool } from "./dm-handoff.js";
 import type { publicOfficeJobs } from "./public-job.js";
 import type { ToolRegistration } from "@earendil-works/pi-durable";
 import type { TaskFence } from "../sessions/types.js";
@@ -16,6 +13,7 @@ import type {
   SessionControls,
   TurnReply,
   TurnSubmission,
+  AdmittedTools,
 } from "../harness/types.js";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { CommandServices } from "../adapters/commands/types.js";
@@ -24,6 +22,7 @@ import type {
   PlatformName,
   DirectFacts,
   BoundSessionStorage,
+  SlackBlockKitScope,
   WorkspaceProjection,
   ConversationKind,
   PublishedAttachment,
@@ -137,6 +136,11 @@ export interface TeamRoute extends TeamWork {
   installation: string;
   channel: string;
   actor: string;
+}
+export interface ChannelTurn extends TeamRoute {
+  text: string;
+  thread: string | undefined;
+  occurrence: string;
 }
 export interface TeamVerification {
   engine: PersonalInvocation;
@@ -283,6 +287,11 @@ export interface SessionStateOptions extends SessionIdentity {
 }
 
 export type NativeCommandSettings = NonNullable<CommandServices["settings"]>;
+export type ExecuteNotice = (
+  message: ConversationMessage,
+  tools?: AdmittedTools,
+) => Promise<string | undefined>;
+
 export interface ConversationRuntimeOptions extends Omit<
   CommandServices,
   "runtime" | "openDesktop" | "settings" | "issueSessionLink"
@@ -323,15 +332,10 @@ export interface ConversationRuntimeOptions extends Omit<
     admit(id: string, offer: () => QueueOutcome): QueueOutcome;
   };
   notices?: {
-    connect(
-      lookup: NoticeLookup,
-      execute: (message: ConversationMessage) => Promise<string | undefined>,
-    ): ReturnType<ConnectNotices>;
+    connect(lookup: NoticeLookup, execute: ExecuteNotice): ReturnType<ConnectNotices>;
     install(connect: ConnectNotices): void;
   };
-  teamGitHub?: ReturnType<typeof teamGitHubTool>;
-  teamMetabase?: Pick<ReturnType<typeof teamMetabaseTools>, "live">;
-  continueInDm?: ReturnType<typeof continueInDmTool>;
+  teamTools?(turn: ChannelTurn): AdmittedTools;
   publicJobs?: ReturnType<typeof publicOfficeJobs>;
   attachBytes?: TurnJournal["attachBytes"];
   openOwnerMcp?(run: ReceiptRun): ReturnType<NonNullable<TaskFence["openOwnerMcp"]>>;
@@ -416,19 +420,12 @@ interface ConversationInput {
 
 export interface ConversationMessage extends ConversationInput {
   chat?: Pick<ReceiptRun["chat"], "read">;
-  githubIssue?: object;
-  publicJob?: ToolRegistration;
-  teamGitHub?: ToolRegistration;
-  teamMetabase?: readonly ToolRegistration[];
-  continueInDm?: ToolRegistration;
   projection?: WorkspaceProjection;
-  blockKit?: SlackBlockKitScope;
   id: string;
   sessionKey: string;
   userId: string;
   userName?: string;
   threadTs?: string;
-  taskFence?: TaskFence;
   transcriptPin?: object;
   turnEntry?: TurnEntry;
 }

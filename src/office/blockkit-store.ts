@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { AdmittedFacts, Workspace } from "./types.js";
-import { officeFiles } from "./index.js";
+import { officeFiles } from "./office-files.js";
 
 import { registerSlackReplyTarget } from "./slack-reply.js";
 export function openBlockKitStore(

@@ -31,6 +31,8 @@ import type {
   PiTurnExecution,
   RunEventListener,
   RunResult,
+  AdmittedTools,
+  TurnBindings,
 } from "../harness/types.js";
 import {
   isCommandText,
@@ -168,7 +170,7 @@ async function postAbortNotice(
   else await bot.postMessage(conversationId, text);
 }
 
-interface RunnerPresentation {
+interface TurnPorts extends TurnBindings {
   viewLink?: () => string;
   attachBytes?: ReceiptRun["attachBytes"];
 }
@@ -302,9 +304,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
               },
               bindGithubIssue: options.bindGithubIssue,
               jobs: options.publicJobs,
-              teamGitHub: options.teamGitHub,
-              teamMetabase: options.teamMetabase,
-              continueInDm: options.continueInDm,
+              teamTools: options.teamTools,
             }
           : undefined,
         { githubCapabilities: options.githubCapabilities, failure },
@@ -321,29 +321,32 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     this.commandHandlers = defaultCommandHandlers(options.models);
     if (options.notices) {
       const { install, connect } = options.notices;
-      install((lookup) => connect(lookup, (message) => this.#registeredReply(message)));
+      install((lookup) => connect(lookup, this.#registeredReply.bind(this)));
     }
     if (options.slackStartup && options.startupTranscripts)
       installSlackStartup(
         options.startupTranscripts,
         options.slackStartup,
         async (message, current) => {
-          const { result } = await this.#runNotice(message, current);
+          const { result } = await this.#runNotice(message, { current });
           return result?.stopReason === "aborted" ? undefined : result?.response;
         },
       );
     mount?.((input, actual) => this.consumeLiveReceipt(input, actual));
   }
 
-  async #registeredReply(message: ConversationMessage) {
-    const { result, stoppedByRequest } = await this.#runNotice(message);
+  async #registeredReply(message: ConversationMessage, tools?: AdmittedTools) {
+    const { result, stoppedByRequest } = await this.#runNotice(message, { admittedTools: tools });
     if (stoppedByRequest) return undefined;
     if (result?.stopReason === "aborted" && (result.hadProgress || result.response !== undefined))
       throw new Error("Registered notice interrupted");
     return result?.response;
   }
 
-  async #runNotice(message: ConversationMessage, current?: () => Promise<boolean>) {
+  async #runNotice(
+    message: ConversationMessage,
+    { current, admittedTools }: { current?: () => Promise<boolean>; admittedTools?: AdmittedTools },
+  ) {
     let result: Awaited<ReturnType<typeof collectedReply>> | undefined;
     let stoppedByRequest = false;
     const { address, sessionKey } = message;
@@ -363,8 +366,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
           let live = true;
           try {
             if (current && !(await current())) return;
-            const turn = {
-              ...message,
+            const platformScope = {
               githubIssue:
                 address.platform === "github"
                   ? this.options.bindGithubIssue?.(
@@ -373,12 +375,14 @@ class ConversationRuntimeImpl implements ConversationRuntime {
                     )
                   : undefined,
             };
-            const info = plainText(turn.address.platform);
+            const info = plainText(message.address.platform);
             result = await collectedReply(async (reply) => {
               const viewer = this.options.portalBaseUrl
                 ? await state.controls.captureSessionViewer?.()
                 : undefined;
-              return this.executeRunner(state, turn, reply, info, {
+              return this.executeRunner(state, message, reply, info, {
+                platformScope,
+                admittedTools,
                 viewLink: this.sessionLink(message, viewer, () => live),
               });
             });
@@ -399,6 +403,36 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     if (!matchCommand(text, slashForms("admin"), { stripMention: true })) return undefined;
     if (!this.options.portalBaseUrl) return "Admin portal is not configured.";
     return new AdminCommandReply(actual, this.options.portalBaseUrl, this.options.adminTokenStore);
+  }
+
+  private receiptBindings(
+    actual: ReceiptRun,
+    engine: ReturnType<typeof bindReceiptEngine>,
+    onRecoveryRefused: () => void,
+  ): TurnBindings {
+    const platformScope = {
+      blockKit: actual.platform === "slack" ? actual.slackBlockKitStore() : undefined,
+    };
+    if (!engine) return { platformScope };
+    return {
+      platformScope,
+      taskFence: {
+        workId: actual.workId,
+        otherTool: actual.otherTool,
+        instance: engine.instance,
+        resume: actual.recovered,
+        onRecoveryRefused,
+        openOwnerMcp:
+          actual.fileInputOnly || !this.options.openOwnerMcp
+            ? undefined
+            : () => this.options.openOwnerMcp!(actual),
+        personalTools: actual.fileInputOnly ? undefined : this.options.personalTools?.(actual),
+        conversation: engine.conversation,
+        current: actual.current,
+        claim: actual.claim,
+        acknowledge: actual.acknowledge,
+      },
+    };
   }
 
   private async consumeLiveReceipt(input: ReceiptInput, actual: ReceiptRun): Promise<PrivateReply> {
@@ -436,33 +470,14 @@ class ConversationRuntimeImpl implements ConversationRuntime {
         );
         if (actual.recovered && !engine) return;
         let refused = false;
+        const projection = actual.workspaceProjection();
+        const bindings = this.receiptBindings(actual, engine, () => {
+          refused = true;
+        });
         const message: ConversationMessage = {
           chat: { read: actual.chat.read },
-          projection: actual.workspaceProjection(),
-          blockKit: actual.platform === "slack" ? actual.slackBlockKitStore() : undefined,
+          projection,
           id: actual.occurrence,
-          taskFence: engine
-            ? {
-                workId,
-                otherTool: actual.otherTool,
-                instance: engine.instance,
-                resume: actual.recovered,
-                onRecoveryRefused: () => {
-                  refused = true;
-                },
-                openOwnerMcp:
-                  actual.fileInputOnly || !this.options.openOwnerMcp
-                    ? undefined
-                    : () => this.options.openOwnerMcp!(actual),
-                personalTools: actual.fileInputOnly
-                  ? undefined
-                  : this.options.personalTools?.(actual),
-                conversation: engine.conversation,
-                current: actual.current,
-                claim: actual.claim,
-                acknowledge: actual.acknowledge,
-              }
-            : undefined,
           requestId: workId,
           address,
           sessionKey,
@@ -475,7 +490,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
         lease.state.retireActiveWork = actual.retire;
         lease.state.detachOnShutdown = true;
         await this.sessions.settle(lease.state, async () => {
-          response = await this.runReceiptReply(lease.state, message, actual);
+          response = await this.runReceiptReply(lease.state, message, actual, bindings);
           if (refused) response = recoveryRefused;
         });
       } finally {
@@ -505,6 +520,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     state: ConversationState,
     message: ConversationMessage,
     actual: ReceiptRun,
+    bindings: TurnBindings,
   ) {
     return executeTurnOutput(
       actual.current,
@@ -548,6 +564,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
           },
           info ?? plainText(message.address.platform),
           {
+            ...bindings,
             attachBytes: async (...args) => {
               try {
                 await actual.attachBytes(...args);
@@ -827,18 +844,14 @@ class ConversationRuntimeImpl implements ConversationRuntime {
               })),
               chat: admittedSessionHistory(input, state.address, state.sessionKey)?.chat,
               projection: admission?.projection,
-              githubIssue: admission?.githubIssue,
-              blockKit: admission?.blockKit,
-              publicJob: admission?.job,
-              teamGitHub: admission?.teamGitHub,
-              teamMetabase: admission?.teamMetabase,
-              continueInDm: admission?.continueInDm,
               turnEntry: {
                 type: RUN_CAUSE_CUSTOM_TYPE,
                 data: { messageId: context.message.id, userId: context.message.userId },
               },
             };
             return await this.executeRunner(state, message, context.responder, context.platform, {
+              admittedTools: admission?.tools,
+              platformScope: admission?.platformScope,
               viewLink: await this.admittedSessionLink(input, state.address, state.sessionKey),
               attachBytes: publicFileReceipt(this, input)
                 ? this.options.attachBytes?.bind(undefined, input)
@@ -1071,7 +1084,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     message: ConversationMessage,
     responder: ReplyPort,
     platform: MessagingInfo,
-    { viewLink, attachBytes }: RunnerPresentation = {},
+    { viewLink, attachBytes, admittedTools, platformScope, taskFence }: TurnPorts = {},
   ) {
     let live = true;
     const duringTurn =
@@ -1128,6 +1141,9 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     const bind = this.options.withRunPublisher;
     const run = (emit: RunEventListener) => {
       const submission = {
+        platformScope,
+        taskFence,
+        admittedTools: taskFence ? undefined : admittedTools,
         emit,
         dispatch: ({ execute, turn, boundTools }: PiTurnExecution) => {
           if (!live || state.stopRequested || signal.aborted)

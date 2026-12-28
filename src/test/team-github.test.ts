@@ -13,6 +13,7 @@ import {
 import { MikanModels } from "../harness/models.js";
 import { personalToolInvocations } from "../sessions/session-store.js";
 import { slackGitHubBinding } from "../settings/index.js";
+import { liveTeamTools } from "../runtime/team-guard.js";
 import { teamGitHubTool } from "../runtime/team-github.js";
 import { teamAction } from "../vault/connector-binding/team-github.js";
 import { prepareOpenConnector } from "../vault/connector-binding/transport.js";
@@ -186,12 +187,14 @@ test("real Pi tool invocation is bound to an admitted Slack channel, not the vie
       models,
       ...runtimeServices(stateDir),
       runnerFactory: localRunnerFactory(workspace, models),
-      teamGitHub: teamGitHubTool({
-        engine: personalToolInvocations(),
-        policy: (team, ch) => slackGitHubBinding(store, team, ch),
-        verify,
-        read,
-      }),
+      teamTools: liveTeamTools(
+        teamGitHubTool({
+          engine: personalToolInvocations(),
+          policy: (team, ch) => slackGitHubBinding(store, team, ch),
+          verify,
+          read,
+        }),
+      ),
     },
     {
       start: async () => {},

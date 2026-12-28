@@ -189,7 +189,7 @@ async function interactiveSession(turn?: Promise<void>) {
         bindPublicRun(
           lookup,
           async ({ event, context }) => {
-            expect(context.message.taskFence).toBeUndefined();
+            expect(context.message).not.toHaveProperty("taskFence");
             const launch = await new ActorExecutionResolver(undefined).resolve(context.message);
             expect(launch.projection.readableConversationIds).toEqual(["C1"]);
             dispatched.push(event);

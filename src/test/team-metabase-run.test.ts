@@ -19,6 +19,7 @@ import { readOfficeSchedules } from "../office/registered-file.js";
 import { storedOfficeRecords } from "../office/scope.js";
 import { createConversationRuntime } from "../runtime/conversation-runtime.js";
 import { noticeTransportRegistry } from "../runtime/registered-notice.js";
+import { liveTeamTools } from "../runtime/team-guard.js";
 import { teamGitHubTool } from "../runtime/team-github.js";
 import { teamMetabaseTools } from "../runtime/team-metabase.js";
 import { startTurnJournal } from "../runtime/turn-journal.js";
@@ -154,7 +155,7 @@ function scheduledRuns(schedules: { file: string; sha256: string }[]) {
     ...runtimeServices(stateDir),
     models,
     runnerFactory: localRunnerFactory(workspace, models),
-    teamGitHub: fixture.github,
+    teamTools: liveTeamTools(fixture.github),
     notices: {
       connect: ports.connect,
       install: (fn) => {
@@ -284,7 +285,7 @@ test("a live member's turn reads Metabase in the bound channel only, never a vie
       models,
       ...runtimeServices(stateDir),
       runnerFactory: localRunnerFactory(workspace, models),
-      teamMetabase: metabase,
+      teamTools: liveTeamTools(metabase.live),
     },
     {
       start: async () => {},

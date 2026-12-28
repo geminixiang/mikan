@@ -13,9 +13,13 @@ change in a minor release.
 
 ### Changed
 
+- Team tools are selected per admitted turn rather than carried on chat messages. Scheduled and private work keep independent tool policies.
+
 - Platform registration, personal account startup and CLI file handling now live with the modules that own their resources. No new configuration or data migration is required.
 
 ### Fixed
+
+- A cancelled attachment or image tool no longer starts delivery if the Pi deadline expires during file I/O. A transfer already started is not retried or recalled.
 
 - First-time history import registers a session and its messages together. Competing opens no longer replace the winning session, duplicate history or leave orphaned threads. A queued subagent retains its place when a slot is released.
 - Session View preserves drafts edited while submitting, reuses the submission ID for an unchanged manual retry and syncs the timeline on reconnect. Admin points people to their own DM for account setup instead of a retired setup link.

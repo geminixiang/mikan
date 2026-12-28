@@ -1,3 +1,4 @@
+import type { TurnSubmission } from "../harness/types.js";
 import { registeredSlackAddresses } from "../office/index.js";
 import type { BindNoticeTarget } from "../runtime/types.js";
 import { interruptedTranscripts } from "../sessions/session-store.js";
@@ -1019,6 +1020,7 @@ test.each([
       const pending: Promise<void>[] = [];
       let tick: (() => void) | undefined;
       const messages: ConversationMessage[] = [];
+      const submissions: TurnSubmission[] = [];
       let connectLive!: ConnectNativeSource;
       const run = createConversationRuntime<VerifiedInteraction, Cause>(
         {
@@ -1045,6 +1047,7 @@ test.each([
             const call = agent.run.bind(agent);
             agent.run = (message, ...args) => {
               messages.push(message);
+              submissions.push(args[2]);
               if (!restarted && fault === "file-registered")
                 return held.promise.then(() => {
                   throw new Error("process closed");
@@ -1122,6 +1125,7 @@ test.each([
         listener,
         transport,
         messages,
+        submissions,
         journal,
         reply,
         web,
@@ -1168,7 +1172,7 @@ test.each([
         expect(queued).toHaveLength(1);
         expect(first.messages).toHaveLength(0);
       } else {
-        await vi.waitFor(() => expect(first.messages[0]?.taskFence?.current()).toBe(true));
+        await vi.waitFor(() => expect(first.submissions[0]?.taskFence?.current()).toBe(true));
       }
       first.journal.close();
       held.resolve();
@@ -1238,6 +1242,7 @@ test.each([
     await vi.waitFor(() => expect(invocations).toEqual(["first"]));
     const original = first.messages[0]!;
     expect(original).not.toHaveProperty("personal");
+    expect(original).not.toHaveProperty("taskFence");
     const evidence = new DatabaseSync(path, { readOnly: true });
     try {
       expect(
@@ -1248,7 +1253,7 @@ test.each([
     } finally {
       evidence.close();
     }
-    expect(original.taskFence?.current()).toBe(true);
+    expect(first.submissions[0]?.taskFence?.current()).toBe(true);
     if (file) {
       expect(original.attachments).toHaveLength(1);
       const ref = original.attachments![0]!.workspaceFile;
@@ -1262,7 +1267,7 @@ test.each([
     first.journal.close();
     await (await open.mock.results.at(-1)!.value).close();
     await first.close();
-    expect(original.taskFence?.current()).toBe(false);
+    expect(first.submissions[0]?.taskFence?.current()).toBe(false);
     if (fault !== "matching" && fault !== "refused-resume" && !file) {
       const db = new DatabaseSync(path);
       try {
@@ -1314,7 +1319,7 @@ test.each([
       expect(second.messages).toHaveLength(1);
       expect(second.messages[0]?.requestId).toBe(original.requestId);
       expect(second.messages[0]).not.toHaveProperty("personal");
-      expect(second.messages[0]?.taskFence?.current()).toBe(false);
+      expect(second.submissions[0]?.taskFence?.current()).toBe(false);
       expect(second.reply).toHaveBeenCalledTimes(1);
     } finally {
       await second.close();

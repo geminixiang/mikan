@@ -33,6 +33,7 @@ interface CreateGenerateImageToolOptions {
   model: Model<Api>;
   getApiKey: () => Promise<string | undefined>;
   outputDir: string;
+  fetch?: typeof fetch;
 }
 
 type UploadImage = (content: Uint8Array, name: string, task: number) => Promise<void>;
@@ -52,7 +53,7 @@ export function createGenerateImageTool(options: CreateGenerateImageToolOptions)
       const apiKey = await options.getApiKey();
       if (!apiKey) throw new Error(`No API key configured for ${options.model.provider}`);
 
-      const response = await fetch(
+      const response = await (options.fetch ?? fetch)(
         `${options.model.baseUrl.replace(/\/$/, "")}/images/generations`,
         {
           method: "POST",
@@ -85,6 +86,7 @@ export function createGenerateImageTool(options: CreateGenerateImageToolOptions)
       const filePath = join(options.outputDir, fileName);
       const image = Buffer.from(encoded, "base64");
       await writeFile(filePath, image, { flag: "wx", mode: 0o600 });
+      signal?.throwIfAborted();
       await send(image, fileName, api.taskId);
 
       return textToolResult(`Generated and attached image: ${fileName}`, { fileName });
