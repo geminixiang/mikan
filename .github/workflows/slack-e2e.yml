@@ -2,6 +2,13 @@ name: Slack E2E
 
 on:
   workflow_dispatch:
+    inputs:
+      node-version:
+        description: Node.js version for the Mikan host
+        type: choice
+        required: true
+        default: "24"
+        options: ["24", "26"]
 
 jobs:
   slack-e2e:
@@ -14,7 +21,7 @@ jobs:
 
       - uses: actions/setup-node@v5
         with:
-          node-version: 24
+          node-version: ${{ inputs.node-version }}
           cache: npm
 
       - name: Install dependencies

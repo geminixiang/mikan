@@ -4,7 +4,7 @@ This is the one page of working rules. A rule a check can hold is a test instead
 
 ## Development setup
 
-Requires Node.js >= 24.15.0.
+Requires Node.js >= 24.15.0. CI builds and tests the host on 24.15.0 and the latest 24.x and 26.x releases. Both major versions run the Docker, Podman and nerdctl checks. The Slack E2E workflow takes one host version per manual run.
 
 ```bash
 git clone https://github.com/geminixiang/mikan.git
