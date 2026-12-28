@@ -3,12 +3,10 @@ export interface TokenRecord {
   expiresAt: number;
 }
 
-export interface StatusPageOptions extends Omit<PortalShellOptions, "body"> {
+export interface PortalErrorOptions extends Omit<PortalShellOptions, "body"> {
   eyebrow: string;
   title: string;
   message: string;
-  tone: "ok" | "err";
-  closeNote?: boolean;
 }
 
 type PortalView = "admin" | "session" | "vault";
@@ -20,14 +18,8 @@ export interface PortalShellOptions {
     primary: string;
     secondary?: string;
   };
-  conversationSwitcher?: {
-    currentId: string;
-    options?: Array<{ id: string; label: string; running?: boolean }>;
-  };
-  navLinks?: Partial<Record<PortalView, string>>;
   body: string;
   extraStyles?: string;
   inlineScript?: string;
-  extraHead?: string;
   bodyAttributes?: Record<string, string>;
 }

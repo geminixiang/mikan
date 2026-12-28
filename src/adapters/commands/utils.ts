@@ -2,45 +2,30 @@ import type { ConversationKind } from "../../office/types.js";
 import type { CommandContext } from "./types.js";
 
 async function replyDiagnosticWithContext(
-  responder: CommandContext["responder"],
+  { responder }: CommandContext,
   text: string,
-  options?: { style?: "muted" | "error" },
+  options?: DiagnosticOptions,
 ): Promise<void> {
   await responder.setTyping(false);
   await responder.setWorking(false);
   await responder.respondDiagnostic(text, options);
 }
 
-interface ReplyPrivatelyWithContextOptions {
-  style?: "muted" | "error";
-}
+type DiagnosticOptions = Parameters<CommandContext["responder"]["respondDiagnostic"]>[1];
 
 export async function replyPrivatelyWithContext(
   context: CommandContext,
   text: string,
-  options?: ReplyPrivatelyWithContextOptions,
+  options?: DiagnosticOptions,
 ): Promise<void> {
-  if (context.privateConversation) {
-    await replyDiagnosticWithContext(context.responder, text, options);
-    return;
+  const { bot, conversationId, platformUserId } = context;
+  if (!context.privateConversation && bot.postPrivateDiagnostic) {
+    await bot.postPrivateDiagnostic(conversationId, platformUserId, text, options);
+  } else if (!context.privateConversation && bot.postPrivate) {
+    await bot.postPrivate(conversationId, platformUserId, text);
+  } else {
+    await replyDiagnosticWithContext(context, text, options);
   }
-
-  if (context.bot.postPrivateDiagnostic) {
-    await context.bot.postPrivateDiagnostic(
-      context.conversationId,
-      context.platformUserId,
-      text,
-      options,
-    );
-    return;
-  }
-
-  if (context.bot.postPrivate) {
-    await context.bot.postPrivate(context.conversationId, context.platformUserId, text);
-    return;
-  }
-
-  await replyDiagnosticWithContext(context.responder, text, options);
 }
 
 export function portalNotConfiguredLines(feature: string): string[] {
@@ -50,23 +35,14 @@ export function portalNotConfiguredLines(feature: string): string[] {
   ];
 }
 
-export async function replySummary(
-  context: CommandContext,
-  title: string,
-  lines: string[],
-): Promise<void> {
-  await replyDiagnosticWithContext(context.responder, formatCommandSummary(title, lines), {
-    style: "muted",
-  });
+function summaryReply(send: typeof replyDiagnosticWithContext) {
+  return async (context: CommandContext, title: string, lines: string[]) => {
+    await send(context, formatCommandSummary(title, lines), { style: "muted" });
+  };
 }
 
-export async function replySummaryPrivately(
-  context: CommandContext,
-  title: string,
-  lines: string[],
-): Promise<void> {
-  await replyPrivatelyWithContext(context, formatCommandSummary(title, lines), { style: "muted" });
-}
+export const replySummary = summaryReply(replyDiagnosticWithContext);
+export const replySummaryPrivately = summaryReply(replyPrivatelyWithContext);
 
 export function formatCommandSummary(title: string, lines: string[]): string {
   const nonEmpty = lines.filter((line) => line.trim().length > 0);

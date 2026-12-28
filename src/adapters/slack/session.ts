@@ -1,18 +1,19 @@
-import { resolveChatSessionKey } from "../../sessions/session-key.js";
 import {
+  assertSessionConversationId,
   conversationIdOf,
   makeThreadSessionKey,
   threadSuffixOf,
 } from "../../sessions/session-key.js";
-import type { ConversationKind, OfficeAddress } from "../../office/types.js";
-import type { SlackAdapterSessionPlan, SlackEventAnchorRunPlan, SlackSessionRef } from "./types.js";
+import type { ConversationKind } from "../../office/types.js";
+import type {
+  SlackEvent,
+  SlackAdapterOptions,
+  SlackAdapterSessionPlan,
+  SlackEventAnchorRunPlan,
+  SlackSessionRef,
+} from "./types.js";
 
-interface SlackSessionEventLike {
-  address: OfficeAddress;
-  ts: string;
-  thread_ts?: string;
-  sessionKey?: string;
-}
+type SlackSessionEventLike = Pick<SlackEvent, "address" | "ts" | "thread_ts" | "sessionKey">;
 
 export function formatSlackSessionKey(ref: SlackSessionRef): string {
   return ref.kind === "channel" ? ref.channelId : makeThreadSessionKey(ref.channelId, ref.threadTs);
@@ -33,16 +34,12 @@ export function slackConversationKind(channelId: string): ConversationKind {
 }
 
 export function resolveSlackSessionKey(channelId: string, threadTs?: string): string {
-  const sessionKey = resolveChatSessionKey({
-    conversationId: channelId,
-    conversationKind: slackConversationKind(channelId),
-    threadTs,
-    scopeDirectThreads: true,
-  });
-  return formatSlackSessionKey(parseSlackSessionKey(sessionKey));
+  return threadTs
+    ? makeThreadSessionKey(channelId, threadTs)
+    : assertSessionConversationId(channelId);
 }
 
-function isSlackMessageTs(ts: string | undefined): ts is string {
+export function isSlackMessageTs(ts: unknown): ts is string {
   return typeof ts === "string" && /^\d+\.\d+$/.test(ts);
 }
 
@@ -52,21 +49,17 @@ export function resolveSlackResponseRootTs(
   return event.thread_ts ?? (isSlackMessageTs(event.ts) ? event.ts : undefined);
 }
 
-interface PlanSlackAdapterSessionOptions {
-  initialMessageTs?: string;
-}
-
 export function planSlackAdapterSession(
   event: SlackSessionEventLike,
-  options: PlanSlackAdapterSessionOptions = {},
+  { initialMessageTs }: Pick<SlackAdapterOptions, "initialMessageTs"> = {},
 ): SlackAdapterSessionPlan {
   const sessionKey =
     event.sessionKey ?? resolveSlackSessionKey(event.address.conversationId, event.thread_ts);
 
   return {
     sessionKey,
-    rootTs: options.initialMessageTs ?? resolveSlackResponseRootTs(event),
-    initialMessageTs: options.initialMessageTs,
+    rootTs: initialMessageTs ?? resolveSlackResponseRootTs(event),
+    initialMessageTs,
     isThreaded: !!event.thread_ts,
   };
 }
@@ -75,15 +68,7 @@ export function planSlackEventAnchorRun<T extends SlackSessionEventLike>(
   event: T,
   anchorTs?: string,
 ): SlackEventAnchorRunPlan<T & { sessionKey?: string }> {
-  if (!anchorTs || event.thread_ts) {
-    return { event };
-  }
-
-  return {
-    event: {
-      ...event,
-      sessionKey: resolveSlackSessionKey(event.address.conversationId, anchorTs),
-    },
-    initialMessageTs: anchorTs,
-  };
+  if (!anchorTs || event.thread_ts) return { event };
+  const sessionKey = resolveSlackSessionKey(event.address.conversationId, anchorTs);
+  return { event: { ...event, sessionKey }, initialMessageTs: anchorTs };
 }

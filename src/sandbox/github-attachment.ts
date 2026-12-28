@@ -1,3 +1,4 @@
+import { isInstanceId } from "./oci.js";
 import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -183,7 +184,7 @@ export function githubComputerListener(
   leaf: Parameters<typeof githubTunnel>[1],
 ): GithubEgressInstallation["listen"] {
   return async (instance, computer) => {
-    if (!/^[a-f0-9]{64}$/.test(instance)) throw new Error("Expected immutable engine instance");
+    if (!isInstanceId(instance)) throw new Error("Expected immutable engine instance");
     computer.signal.throwIfAborted();
     const dir = mkdtempSync(join(tmpdir(), "mge-"));
     const path = join(dir, "relay");

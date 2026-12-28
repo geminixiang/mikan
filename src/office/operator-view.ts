@@ -6,13 +6,7 @@ import { REGISTRY_FILENAME } from "./registry-file.js";
 import type { pinOperatorInstallation } from "../env-manifest.js";
 import { basename, join } from "node:path";
 import { globalSettingsPath } from "../settings/index.js";
-import {
-  OfficeRegistry,
-  officeKey,
-  officeStateDir,
-  parseRegistryState,
-  registryWriter,
-} from "./index.js";
+import { OfficeRegistry, officeKey, officeStateSubRoot, parseOfficeRecords } from "./index.js";
 import type { WorkspaceFiles } from "./index.js";
 import type { OfficeAddress, OfficeKey } from "./types.js";
 
@@ -39,9 +33,7 @@ export function openGithubOperator(
     close: root.close,
     prepare: (account: { id: number; login: string }) => {
       check();
-      return new OfficeRegistry(stateDir, {
-        write: registryWriter(registry),
-      }).prepareGithub(account, check);
+      return OfficeRegistry.writable(stateDir, registry).prepareGithub(account, check);
     },
   };
 }
@@ -57,16 +49,13 @@ export function operatorOffices(stateDir: string, pin: typeof pinOperatorInstall
     try {
       const raw = root.readRegistry();
       const identity = root.identity();
-      const rows =
-        raw === undefined
-          ? []
-          : parseRegistryState(JSON.parse(raw), REGISTRY_FILENAME).offices.map(
-              ({ platform, conversationId }) => ({
-                platform,
-                conversationId,
-                key: officeKey({ platform, conversationId }),
-              }),
-            );
+      const records =
+        raw === undefined ? [] : parseOfficeRecords(JSON.parse(raw), REGISTRY_FILENAME);
+      const rows = records.map((office) => ({
+        platform: office.platform,
+        conversationId: office.conversationId,
+        key: officeKey(office),
+      }));
       const result = await read(rows, identity);
       if (root.readRegistry() !== raw)
         throw Error("Office registry changed during inspection; run again");
@@ -84,7 +73,7 @@ export function operatorOffices(stateDir: string, pin: typeof pinOperatorInstall
         select(rows, key).map((office) => ({
           office: office.key,
           schedules: periodicDefinitions(
-            scheduleDirectory(join(officeStateDir(stateDir, office), "events"), identity),
+            scheduleDirectory(join(stateDir, officeStateSubRoot(office.key), "events"), identity),
           ),
         })),
       ),

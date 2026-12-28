@@ -2,19 +2,12 @@ import type { TeamGitHubRead } from "../vault/connector-binding/types.js";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 import { repositoryName } from "../vault/connector-binding/team-github.js";
-import type { PersonalInvocation, TeamWork } from "./types.js";
+import type { TeamRoute, TeamVerification } from "./types.js";
 import { guardedTeamCall } from "./team-guard.js";
 import { LABEL_PARAMETER } from "../harness/tools/host-fn-tool.js";
 
-interface TeamRoute extends TeamWork {
-  installation: string;
-  channel: string;
-  actor: string;
-}
-interface Ports {
-  engine: PersonalInvocation;
+interface Ports extends TeamVerification {
   policy(team: string, channel: string): { connection: string; repos: string[] } | undefined;
-  verify(team: string, channel: string, user: string): Promise<boolean>;
   read(request: TeamGitHubRead): Promise<string>;
 }
 const parameters = Type.Object(

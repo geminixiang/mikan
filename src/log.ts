@@ -1,3 +1,4 @@
+import type { Usage } from "@earendil-works/pi-ai";
 import chalk from "chalk";
 
 function timestamp(): string {
@@ -18,18 +19,22 @@ function formatContext(ctx: LogContext): string {
   return `[${conversation.startsWith("#") ? conversation : `#${conversation}`}:${user}${session}]`;
 }
 
+function logConversationActivity(ctx: LogContext, message: string): void {
+  console.log(chalk.yellow(`${timestamp()} ${formatContext(ctx)} ${message}`));
+}
+
 export function logToolStart(ctx: LogContext, toolName: string): void {
-  console.log(chalk.yellow(`${timestamp()} ${formatContext(ctx)} ↳ ${toolName}`));
+  logConversationActivity(ctx, `↳ ${toolName}`);
 }
 
 export function logToolSuccess(ctx: LogContext, toolName: string, durationMs: number): void {
   const duration = (durationMs / 1000).toFixed(1);
-  console.log(chalk.yellow(`${timestamp()} ${formatContext(ctx)} ✓ ${toolName} (${duration}s)`));
+  logConversationActivity(ctx, `✓ ${toolName} (${duration}s)`);
 }
 
 export function logToolError(ctx: LogContext, toolName: string, durationMs: number): void {
   const duration = (durationMs / 1000).toFixed(1);
-  console.log(chalk.yellow(`${timestamp()} ${formatContext(ctx)} ✗ ${toolName} (${duration}s)`));
+  logConversationActivity(ctx, `✗ ${toolName} (${duration}s)`);
 }
 
 export function logAgentRunStart(
@@ -47,15 +52,15 @@ export function logAgentRunStart(
 }
 
 export function logResponseStart(ctx: LogContext): void {
-  console.log(chalk.yellow(`${timestamp()} ${formatContext(ctx)} → Streaming response...`));
+  logConversationActivity(ctx, "→ Streaming response...");
 }
 
 export function logThinking(ctx: LogContext, length: number): void {
-  console.log(chalk.yellow(`${timestamp()} ${formatContext(ctx)} 💭 Thinking (${length} chars)`));
+  logConversationActivity(ctx, `💭 Thinking (${length} chars)`);
 }
 
 export function logResponse(ctx: LogContext, length: number): void {
-  console.log(chalk.yellow(`${timestamp()} ${formatContext(ctx)} 💬 Response (${length} chars)`));
+  logConversationActivity(ctx, `💬 Response (${length} chars)`);
 }
 
 export function logInfo(message: string): void {
@@ -80,20 +85,17 @@ function formatTokenCount(count: number): string {
   return `${(count / 1000000).toFixed(1)}M`;
 }
 
+type UsageSummary = Pick<Usage, "input" | "output" | "cacheRead" | "cacheWrite"> & {
+  cost: Pick<Usage["cost"], "input" | "output" | "cacheRead" | "total">;
+};
+
 export function logUsageSummary(
   ctx: LogContext,
-  usage: {
-    input: number;
-    output: number;
-    cacheRead: number;
-    cacheWrite: number;
-    cost: { input: number; output: number; cacheRead: number; cacheWrite: number; total: number };
-  },
+  usage: UsageSummary,
   contextTokens?: number,
   contextWindow?: number,
 ): string {
-  const lines: string[] = [];
-  lines.push("_Usage Summary_");
+  const lines = ["_Usage Summary_"];
   const cacheHitBase = usage.input + usage.cacheRead + usage.cacheWrite;
   const cacheHitPct =
     cacheHitBase > 0 ? ((usage.cacheRead / cacheHitBase) * 100).toFixed(1) : "0.0";
@@ -114,9 +116,7 @@ export function logUsageSummary(
   ];
   lines.push(`Cost: ` + costParts.join(" + ") + ` = *\$${usage.cost.total.toFixed(4)}*`);
 
-  const summary = lines.join("\n");
-
-  console.log(chalk.yellow(`${timestamp()} ${formatContext(ctx)} 💰 Usage`));
+  logConversationActivity(ctx, "💰 Usage");
   const cached = usage.cacheRead > 0 ? ` (+${usage.cacheRead.toLocaleString()} cached)` : "";
   console.log(
     chalk.dim(
@@ -124,7 +124,7 @@ export function logUsageSummary(
     ),
   );
 
-  return summary;
+  return lines.join("\n");
 }
 
 export function logStartup(workingDir: string, sandbox: string): void {
@@ -139,20 +139,16 @@ export function logConnected(platform: string): void {
 }
 
 export function logBackfillStart(channelCount: number): void {
-  console.log(chalk.blue(`${timestamp()} [system] Backfilling ${channelCount} channels...`));
+  logInfo(`Backfilling ${channelCount} channels...`);
 }
 
 export function logBackfillChannel(channelName: string, messageCount: number): void {
-  console.log(chalk.blue(`${timestamp()} [system]   #${channelName}: ${messageCount} messages`));
+  logInfo(`  #${channelName}: ${messageCount} messages`);
 }
 
 export function logBackfillComplete(totalMessages: number, durationMs: number): void {
   const duration = (durationMs / 1000).toFixed(1);
-  console.log(
-    chalk.blue(
-      `${timestamp()} [system] Backfill complete: ${totalMessages} messages in ${duration}s`,
-    ),
-  );
+  logInfo(`Backfill complete: ${totalMessages} messages in ${duration}s`);
 }
 
 export interface LogContext {

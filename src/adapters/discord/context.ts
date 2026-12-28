@@ -2,7 +2,7 @@ import { isEventRunId } from "../../events/index.js";
 import { isJobRunId } from "../../events/jobs.js";
 import type { ConversationResponder } from "../../runtime/types.js";
 import { createProgressiveRenderer } from "../progressive-renderer.js";
-import { persistentTopLevelSessionKey } from "../shared.js";
+import { persistentTopLevelSessionKey, responseContext } from "../shared.js";
 import { responseParts, discordTypingRefreshMs } from "../response-parts.js";
 import { formatDiscordMarkdown } from "./format.js";
 import type { DiscordEvent, DiscordResponseBot, DiscordReceiptOffice } from "./types.js";
@@ -16,21 +16,21 @@ export function createDiscordResponder(
   bot: DiscordResponseBot,
   office: DiscordReceiptOffice | undefined,
 ): ConversationResponder {
-  const conversationId = event.address.conversationId;
-  const channelId = conversationId;
+  const channelId = event.address.conversationId;
   const threadTargetId = isDiscordMessageReference(event.thread_ts) ? event.thread_ts : undefined;
   const replyTargetId =
     event.parentMessageId ?? (isDiscordMessageReference(event.ts) ? event.ts : undefined);
 
   const sessionKey = persistentTopLevelSessionKey(event);
 
-  function postFirst(text: string): Promise<string> {
+  function post(text: string, responseId: string | null = null): Promise<string> {
     if (threadTargetId) return bot.postInThread(channelId, threadTargetId, text);
     if (replyTargetId) return bot.postReply(channelId, replyTargetId, text);
+    if (responseId !== null) return bot.postReply(channelId, responseId, text);
     return bot.postMessage(channelId, text);
   }
 
-  const { responder } = createProgressiveRenderer({
+  return createProgressiveRenderer({
     label: "Discord",
     ...responseParts.discord,
     errorPrefix: "*Error:* ",
@@ -42,25 +42,15 @@ export function createDiscordResponder(
       stopOnSend: true,
     },
     prepareSource: (text) => formatDiscordMarkdown(text),
-    responseErrorContext: (responseId) => ({
-      platform: "discord",
-      conversationId,
+    responseErrorContext: (id) => ({
+      ...responseContext(event, sessionKey, id),
       channelId,
-      messageId: event.ts,
-      sessionKey,
-      responseMessageId: responseId,
       threadTs: threadTargetId,
       replyTargetId,
-      conversationKind: event.conversationKind,
     }),
-    post: postFirst,
+    post,
     update: (id, text) => bot.updateMessageRaw(channelId, id, text),
-    postExtra: async (text, responseId) => {
-      if (threadTargetId) return bot.postInThread(channelId, threadTargetId, text);
-      if (replyTargetId) return bot.postReply(channelId, replyTargetId, text);
-      if (responseId !== null) return bot.postReply(channelId, responseId, text);
-      return bot.postMessage(channelId, text);
-    },
+    postExtra: async (text, responseId) => post(text, responseId),
     delete: (id) => bot.deleteMessageRaw(channelId, id),
     logBotResponse: (text, id) =>
       office?.logResponse({ text, ts: id, answer: { replyTo: event.ts, sessionKey } }),
@@ -68,7 +58,5 @@ export function createDiscordResponder(
     react: isDiscordMessageReference(event.ts)
       ? (emoji) => bot.addReaction(channelId, event.ts, emoji)
       : undefined,
-  });
-
-  return responder;
+  }).responder;
 }

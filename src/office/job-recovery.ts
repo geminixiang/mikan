@@ -1,49 +1,28 @@
-import { closeSync, constants, fstatSync, mkdirSync, openSync, readFileSync } from "node:fs";
+import * as disk from "../infrastructure/directory-descriptor.js";
+import { fstatSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { descriptorDirectory } from "../infrastructure/directory-descriptor.js";
-import type { OfficeAddress, OfficeRecord } from "./types.js";
+import type { OfficeAddress, OfficeKey } from "./types.js";
+import { officeKey, readOfficeRecords } from "./index.js";
 
 function pinnedDirectory<T>(path: string, use: (directory: string, identity: string) => T): T {
-  const fd = openSync(path, constants.O_DIRECTORY | constants.O_NOFOLLOW | constants.O_RDONLY);
-  try {
-    const stat = fstatSync(fd, { bigint: true });
-    if (process.getuid?.() !== Number(stat.uid) || (stat.mode & 0o022n) !== 0n)
-      throw new Error("Unsafe job recovery directory");
-    const identity = `${stat.dev}:${stat.ino}`;
-    return use(descriptorDirectory(fd), identity);
-  } finally {
-    closeSync(fd);
-  }
+  return disk.withDirectory(path, (fd, stat) => {
+    if (!disk.safeStateDirectory(stat)) throw new Error("Unsafe job recovery directory");
+    return use(disk.descriptorDirectory(fd), disk.inodeId(stat));
+  });
 }
 
 function privateRecord(path: string) {
-  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-  try {
+  return disk.withReader(path, (fd) => {
     const stat = fstatSync(fd, { bigint: true });
-    if (
-      !stat.isFile() ||
-      stat.nlink !== 1n ||
-      Number(stat.uid) !== process.getuid?.() ||
-      (stat.mode & 0o022n) !== 0n
-    )
-      throw new Error("Unsafe job recovery record");
+    if (!disk.safeStateFile(stat)) throw new Error("Unsafe job recovery record");
     const content = readFileSync(fd, "utf8");
     if (fstatSync(fd, { bigint: true }).ctimeNs !== stat.ctimeNs)
       throw new Error("Job recovery record changed");
-    return { content, version: `${stat.dev}:${stat.ino}:${stat.ctimeNs}` };
-  } finally {
-    closeSync(fd);
-  }
+    return { content, version: disk.fileVersion(stat) };
+  });
 }
 
 export const JOB_JOURNAL_FILENAME = "jobs.json";
-
-interface JournalStorageOptions {
-  state: string;
-  recoveryRegistry(root: string): readonly OfficeRecord[];
-  officeKey(address: OfficeAddress): string;
-  replaceJournal(officeKey: string, content: string): void;
-}
 
 interface RegisteredJobJournal {
   readonly address: OfficeAddress;
@@ -52,12 +31,10 @@ interface RegisteredJobJournal {
   replace(content: string): void;
 }
 
-export function registeredJobJournals({
-  state,
-  recoveryRegistry,
-  officeKey,
-  replaceJournal,
-}: JournalStorageOptions): () => readonly RegisteredJobJournal[] {
+export function registeredJobJournals(
+  state: string,
+  replaceJournal: (key: OfficeKey, content: string) => void,
+): () => readonly RegisteredJobJournal[] {
   mkdirSync(state, { recursive: true, mode: 0o700 });
   const installation = pinnedDirectory(state, (_, id) => id);
   function underInstallation<T>(read: (root: string) => T) {
@@ -69,12 +46,12 @@ export function registeredJobJournals({
   return function recover() {
     if (arguments.length) throw new Error("Job recovery takes no selector");
     return underInstallation((root) => {
-      return recoveryRegistry(root).flatMap((address) => {
+      return readOfficeRecords(root).flatMap((address) => {
         const key = officeKey(address);
         function withRegistration<T>(consume: (base: string) => T) {
           return underInstallation((base) => {
             if (
-              !recoveryRegistry(base).some(
+              !readOfficeRecords(base).some(
                 (row) =>
                   row.platform === address.platform &&
                   row.conversationId === address.conversationId &&

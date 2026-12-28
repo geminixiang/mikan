@@ -1,19 +1,19 @@
-import type { IncomingMessage, ServerResponse } from "node:http";
-import type { SessionViewItem, SessionViewModel, SessionViewToken } from "./types.js";
-import { InMemoryTokenStore } from "../token-store.js";
 import MarkdownIt from "markdown-it";
+import { errorMessage } from "../../../unknown-values.js";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import type { SessionViewToken, SessionViewInteractiveOptions } from "./types.js";
+import { InMemoryTokenStore } from "../token-store.js";
 import type { ConversationResponder } from "../../../runtime/types.js";
 import type { SessionViewTokenCreateOptions } from "../../../harness/types.js";
 import { createOfficeAddress } from "../../../office/index.js";
 import * as log from "../../../log.js";
 import {
-  escapeHtml,
+  escapeHtml as esc,
   jsonResponse as json,
   readJsonBody,
-  renderPortalShell,
-  renderStatusPage,
+  writePortalPage,
 } from "../portal-shell.js";
-import { PRODUCT_NAME } from "../../messages.js";
+import { renderSessionPage, renderSessionUnavailable } from "./page.js";
 import { reportUserFacingError } from "../../../observability/index.js";
 import { createHash } from "node:crypto";
 import { connectPublicListener } from "../../public-occurrence.js";
@@ -34,30 +34,23 @@ const SessionMessageBodySchema = Type.Object({
 
 const SESSION_VIEW_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
 
+type ViewerOrigin = Pick<SessionViewTokenCreateOptions, "office" | "origin" | "sessionKey">;
+
 export class InMemorySessionViewTokenStore extends InMemoryTokenStore<SessionViewToken> {
   protected override readonly portal = "session view";
-  readonly #origins = new WeakMap<
-    SessionViewToken,
-    Pick<SessionViewTokenCreateOptions, "office" | "origin" | "sessionKey">
-  >();
+  readonly #origins = new WeakMap<SessionViewToken, ViewerOrigin>();
   readonly #bind;
   constructor(
     issueLinkToken: () => string,
     connect: (
-      verify: (
-        actual: SessionViewToken,
-      ) => Pick<SessionViewTokenCreateOptions, "office" | "origin" | "sessionKey"> | undefined,
-    ) => (actual: SessionViewToken) => {
-      current(): Promise<boolean>;
-      inspectSession: SessionViewToken["inspectSession"];
-    },
+      verify: (actual: SessionViewToken) => ViewerOrigin | undefined,
+    ) => (actual: SessionViewToken) => Pick<SessionViewToken, "current" | "inspectSession">,
   ) {
     super(issueLinkToken);
-    this.#bind = connect((actual) =>
-      this.tokens.get(actual.token) === actual && Date.now() <= actual.expiresAt
-        ? this.#origins.get(actual)
-        : undefined,
-    );
+    this.#bind = connect((actual) => (this.valid(actual) ? this.#origins.get(actual) : undefined));
+  }
+  private valid(record: SessionViewToken) {
+    return this.tokens.get(record.token) === record && Date.now() <= record.expiresAt;
   }
   create(options: SessionViewTokenCreateOptions): SessionViewToken {
     const { office, sessionKey } = options;
@@ -69,7 +62,6 @@ export class InMemorySessionViewTokenStore extends InMemoryTokenStore<SessionVie
       throw new Error("Session viewer office mismatch");
     assertSessionKeyBelongsToConversation(sessionKey, options.conversationId);
 
-    const valid = () => this.tokens.get(record.token) === record && Date.now() <= record.expiresAt;
     const record: SessionViewToken = this.createRecord(SESSION_VIEW_TOKEN_TTL_MS, {
       platform: options.platform,
       platformUserId: options.platformUserId,
@@ -77,7 +69,7 @@ export class InMemorySessionViewTokenStore extends InMemoryTokenStore<SessionVie
       conversationId: options.conversationId,
       sessionKey: options.sessionKey,
       inspectSession: (...args) => viewer.inspectSession(...args),
-      current: async () => valid() && (await viewer.current()) && valid(),
+      current: async () => this.valid(record) && (await viewer.current()) && this.valid(record),
     });
     this.#origins.set(record, Object.freeze({ office, origin: options.origin, sessionKey }));
     const viewer = this.#bind(record);
@@ -85,61 +77,59 @@ export class InMemorySessionViewTokenStore extends InMemoryTokenStore<SessionVie
   }
 }
 
-const markdown = new MarkdownIt({
-  html: false,
-  linkify: true,
-  breaks: true,
-});
-
-const defaultLinkOpen = markdown.renderer.rules.link_open;
-type LinkOpenRule = NonNullable<typeof defaultLinkOpen>;
-markdown.renderer.rules.link_open = (...args: Parameters<LinkOpenRule>) => {
-  const [tokens, idx, options, env, self] = args;
-  const token = tokens[idx];
-  token?.attrSet("target", "_blank");
-  token?.attrSet("rel", "noreferrer noopener");
-  return defaultLinkOpen
-    ? defaultLinkOpen(tokens, idx, options, env, self)
-    : self.renderToken(tokens, idx, options);
-};
-
 type SessionStreamEvent =
   | { type: "status"; running: boolean }
   | {
-      type: "refresh";
+      type: "snapshot" | "refresh";
       timelineHtml: string;
       entryCount: number;
       running: boolean;
     }
-  | { type: "error"; message: string };
+  | { type: "error"; message: string; running: boolean };
 
-class SessionViewStreamHub {
-  private listeners = new Map<string, Set<(event: SessionStreamEvent) => void>>();
+type Settlement = (sender: SessionSubmissions, error?: string) => void;
+const viewers = new Map<string, Set<Settlement>>();
+class SessionSubmissions {
+  revision = 0;
+  pending = 0;
+  private lastId?: string;
+  constructor(private readonly session: string) {}
 
-  subscribe(key: string, listener: (event: SessionStreamEvent) => void): () => void {
-    const set = this.listeners.get(key) ?? new Set<(event: SessionStreamEvent) => void>();
-    set.add(listener);
-    this.listeners.set(key, set);
+  subscribe(listener: Settlement) {
+    const group = viewers.get(this.session) ?? new Set<Settlement>();
+    viewers.set(this.session, group);
+    group.add(listener);
     return () => {
-      const current = this.listeners.get(key);
-      if (!current) return;
-      current.delete(listener);
-      if (current.size === 0) this.listeners.delete(key);
+      if (group.delete(listener) && !group.size) viewers.delete(this.session);
     };
   }
 
-  publish(key: string, event: SessionStreamEvent): void {
-    const set = this.listeners.get(key);
-    if (!set) return;
-    for (const listener of set) listener(event);
+  start(id: string) {
+    if (id !== this.lastId) {
+      this.lastId = id;
+      this.revision++;
+    }
+    this.pending++;
+    return this.revision;
+  }
+
+  finish(error?: string) {
+    this.pending--;
+    for (const listener of viewers.get(this.session) ?? []) listener(this, error);
   }
 }
 
-const sessionViewStreamHub = new SessionViewStreamHub();
-
-import type { SessionViewInteractiveOptions } from "./types.js";
-import type { RunEventListener } from "../../../harness/types.js";
-import { errorMessage } from "../../../unknown-values.js";
+const submissions = new WeakMap<SessionViewToken, SessionSubmissions>();
+function submissionsFor(entry: SessionViewToken) {
+  let state = submissions.get(entry);
+  if (!state) {
+    state = new SessionSubmissions(
+      JSON.stringify([entry.platform, entry.conversationId, entry.sessionKey]),
+    );
+    submissions.set(entry, state);
+  }
+  return state;
+}
 
 export async function handleSessionViewRequest(
   req: IncomingMessage,
@@ -153,68 +143,52 @@ export async function handleSessionViewRequest(
     return true;
   }
 
-  if (req.method === "GET" && url.pathname === "/session/stream") {
-    await handleSessionStreamRequest(req, res, url, sessionViewTokenStore, interactive);
+  const stream = url.pathname === "/session/stream";
+  if (req.method !== "GET" || (!stream && url.pathname !== "/session")) return false;
+  if (stream && !interactive) {
+    streamError(res, 503, "Session stream is not configured.");
     return true;
   }
-
-  if (req.method !== "GET" || url.pathname !== "/session") {
-    return false;
-  }
-
   const target = await resolveSessionRequestTarget(
     sessionViewTokenStore,
     url.searchParams.get("token"),
     url.searchParams.get("session"),
   );
   if (!target.ok) {
-    res.writeHead(target.status, { "Content-Type": "text/html; charset=utf-8" });
-    res.end(renderSessionStatusPage("Session unavailable", target.message));
+    if (stream) streamError(res, target.status, target.message);
+    else writePortalPage(res, target.status, () => renderSessionUnavailable(target.message));
     return true;
   }
-  const { activeSessionKey, entry } = target;
+  const { entry } = target;
+  if (stream && interactive) {
+    openSessionStream(req, res, entry, interactive);
+    return true;
+  }
 
   try {
     const model = await loadSessionViewModel(entry);
-    const displayedSessionKey = activeSessionKey;
     const isRunning =
       interactive?.handler.isRunning(
         createOfficeAddress(entry.platform, entry.conversationId),
-        displayedSessionKey,
+        entry.sessionKey,
       ) ?? false;
-    res.writeHead(200, {
-      "Content-Type": "text/html; charset=utf-8",
-      "Cache-Control": "no-store",
-    });
-    res.end(
+    writePortalPage(res, 200, () =>
       renderSessionPage({
-        model,
-        token: entry.token,
-        expiresAt: entry.expiresAt,
-        isRunning,
-        displayedSessionKey,
-        conversationId: entry.conversationId,
+        timelineHtml: renderTimelineItems(model.items),
+        entryCount: model.entryCount,
+        entry,
+        isRunning: isRunning || submissionsFor(entry).pending > 0,
       }),
     );
   } catch (error) {
-    log.logWarning(
-      `[${entry.conversationId}] Failed to render session ${activeSessionKey}`,
-      errorMessage(error),
+    reportSessionError(
+      error,
+      entry,
+      "render_session",
+      `Failed to render session ${entry.sessionKey}`,
     );
-    reportUserFacingError(error, {
-      domain: "session_view",
-      surface: "session_view",
-      operation: "render_session",
-      severity: "error",
-      platform: entry.platform,
-      context: {
-        conversationId: entry.conversationId,
-        sessionKey: activeSessionKey,
-      },
-    });
-    res.writeHead(500, { "Content-Type": "text/html; charset=utf-8" });
-    res.end(
-      renderSessionStatusPage("Session unavailable", "The session could not be loaded right now."),
+    writePortalPage(res, 500, () =>
+      renderSessionUnavailable("The session could not be loaded right now."),
     );
   }
 
@@ -222,16 +196,8 @@ export async function handleSessionViewRequest(
 }
 
 type SessionRequestTarget =
-  | {
-      ok: true;
-      entry: SessionViewToken;
-      activeSessionKey: string;
-    }
-  | {
-      ok: false;
-      status: 400 | 500 | 503;
-      message: string;
-    };
+  | { ok: true; entry: SessionViewToken }
+  | { ok: false; status: 400 | 503; message: string };
 
 async function resolveSessionRequestTarget(
   sessionViewTokenStore: InMemorySessionViewTokenStore | undefined,
@@ -260,256 +226,72 @@ async function resolveSessionRequestTarget(
         "This link cannot open the selected session. Send /pi-session again in the original conversation.",
     };
   }
-  return { ok: true, entry, activeSessionKey: requested };
+  return { ok: true, entry };
 }
 
-function sessionStreamKey(entry: {
-  platform: string;
-  conversationId: string;
-  sessionKey: string;
-}): string {
-  return `${entry.platform}:${entry.conversationId}:${entry.sessionKey}`;
+function streamError(res: ServerResponse, status: number, message: string) {
+  res.writeHead(status, { "Content-Type": "text/plain; charset=utf-8" });
+  res.end(message);
 }
 
-function renderTimelineItems(items: SessionViewItem[]): string {
-  return items.length > 0
-    ? items.map(renderItem).join("\n")
-    : `<div class="system-event"><span class="event-dot"></span><span class="event-text">No messages yet — send one to the bot, then refresh.</span></div>`;
-}
-
-function renderSessionPage(options: {
-  model: SessionViewModel;
-  token: string;
-  expiresAt: number;
-  isRunning: boolean;
-  displayedSessionKey: string;
-  conversationId: string;
-}): string {
-  const { model, token, expiresAt, isRunning, displayedSessionKey, conversationId } = options;
-  const items = renderTimelineItems(model.items);
-
-  const body = `<header class="page-head">
-      <div>
-        <p class="eyebrow">Session</p>
-        <h2 class="page-title">${esc(model.title)}</h2>
-        <p class="page-desc">
-          <span><strong data-session-entries>${esc(String(model.entryCount))}</strong> entries</span>
-        </p>
-      </div>
-      <div class="session-side">
-        <span class="session-badge session-badge-status${isRunning ? " is-running" : ""}"><span class="session-badge-dot"></span><strong data-session-status>${esc(isRunning ? "Running" : "Idle")}</strong></span>
-        <span class="session-badge">${esc(displayedSessionKey === conversationId ? "Channel" : "Thread")}</span>
-      </div>
-    </header>
-
-    <div class="session-detail-row">
-      <span class="session-detail"><span class="session-detail-label">Session</span><code>${esc(model.sessionKey)}</code></span>
-      <span class="session-detail"><span class="session-detail-label">Expires</span><span>${esc(formatDate(new Date(expiresAt).toISOString()))}</span></span>
-    </div>
-
-    <div class="timeline-shell">
-      <div class="timeline-list" data-timeline-list>
-        ${items}
-      </div>
-    </div>
-
-    <button class="jump-latest-btn" type="button" hidden data-jump-latest aria-label="Jump to latest" title="Jump to latest">↓</button>
-
-    <section class="composer-card">
-      <form class="composer-form" data-session-composer>
-        <input type="hidden" name="token" value="${esc(token)}">
-        <input type="hidden" name="session" value="${esc(model.sessionKey)}">
-        <input type="hidden" name="sessionKey" value="${esc(displayedSessionKey)}">
-        <textarea name="text" rows="1" placeholder="Ask mikan in this session… (replies stay in Session View)" required></textarea>
-        <div class="composer-actions">
-          <span class="composer-status" data-composer-status></span>
-          <button class="composer-send-btn" type="submit" aria-label="Send" title="Send">↑</button>
-        </div>
-      </form>
-    </section>`;
-
-  return renderHtmlDocument(`${model.title} · Session Viewer`, body, isRunning);
-}
-
-export function parseUserBody(raw: string): {
-  timestamp: string | null;
-  username: string | null;
-  threadTs: string | null;
-  header: string | null;
-  content: string;
-} {
-  let m = raw.match(
-    /^\[([0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}[+-][0-9]{2}:[0-9]{2})\]\s*\[([^\]]+)\](?:\s*\[in-thread:([^\]]+)\])?:\s*([\s\S]*)$/,
-  );
-  if (m) {
-    const header = [`[${m[1]}]`, `[${m[2]}]`, m[3] ? `[in-thread:${m[3]}]` : ""]
-      .filter(Boolean)
-      .join(" ");
-    return {
-      timestamp: m[1] ?? null,
-      username: m[2] ?? null,
-      threadTs: m[3] ?? null,
-      header,
-      content: m[4] ?? "",
-    };
-  }
-  m = raw.match(/^\[([^\]]+)\](?:\s*\[in-thread:([^\]]+)\])?:\s*([\s\S]*)$/);
-  if (m) {
-    const header = [`[${m[1]}]`, m[2] ? `[in-thread:${m[2]}]` : ""].filter(Boolean).join(" ");
-    return {
-      timestamp: null,
-      username: m[1] ?? null,
-      threadTs: m[2] ?? null,
-      header,
-      content: m[3] ?? "",
-    };
-  }
-  return { timestamp: null, username: null, threadTs: null, header: null, content: raw };
-}
-
-type ParsedUserBody = ReturnType<typeof parseUserBody>;
-
-function renderCopyButton(label = "Copy message"): string {
-  return `<div class="msg-actions"><button class="copy-action-btn" type="button" data-copy-button data-copy-label="${esc(label)}" aria-label="${esc(label)}" title="${esc(label)}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2" stroke="currentColor" stroke-width="1.8"></rect><path d="M6 15H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v1" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"></path></svg></button></div>`;
-}
-
-function renderItem(item: SessionViewItem): string {
-  if (item.kind === "system") {
-    const parts = [item.title, item.body].filter((x): x is string => Boolean(x)).map(esc);
-    const time = item.meta
-      ? ` · <time class="event-time">${esc(formatDate(item.meta))}</time>`
-      : "";
-    return `<div class="system-event"><span class="event-dot"></span><span class="event-text">${parts.join(" — ")}</span>${time}</div>`;
-  }
-
-  if (item.kind === "tool") {
-    const toneClass = item.tone === "err" ? " tone-err" : item.tone === "ok" ? " tone-ok" : "";
-    const body = item.body ? `<pre class="tool-output${toneClass}">${esc(item.body)}</pre>` : "";
-    const time = item.meta ? `<time class="tool-time">${esc(formatDate(item.meta))}</time>` : "";
-    return `<div class="tool-block">
-  <div class="tool-header">
-    <span class="tool-icon"><svg width="10" height="10" viewBox="0 0 10 10" fill="none"><path d="M1.5 2L5 5.5 1.5 9" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M6 9h2.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></span>
-    <span class="tool-name">${esc(item.title)}</span>
-    ${time}
-  </div>
-  ${body}
-</div>`;
-  }
-
-  const time = item.meta ? `<time class="msg-time">${esc(formatDate(item.meta))}</time>` : "";
-
-  if (item.kind === "user") {
-    const parsed: ParsedUserBody = item.body
-      ? parseUserBody(item.body)
-      : { timestamp: null, username: null, threadTs: null, header: null, content: "" };
-    const { username, threadTs, header, content } = parsed;
-    const initial = username ? esc(username.slice(0, 2).toUpperCase()) : "U";
-    const rawHeader = header ? `<div class="msg-raw-header">${esc(header)}</div>` : "";
-    const body = content ? renderMarkdownBlock(content, "user") : "";
-    const threadBadge = threadTs
-      ? `<div class="thread-badge" title="Thread ${esc(threadTs)}">Thread · <code>${esc(threadTs)}</code></div>`
-      : "";
-    return `<div class="msg-row msg-user copy-host">
-  <div class="msg-main user-main">
-    <div class="user-bubble">
-      ${rawHeader}
-      ${threadBadge}
-      ${body}
-      ${time}
-    </div>
-    ${renderCopyButton()}
-  </div>
-  <div class="msg-avatar user-avatar" title="${username ? esc(username) : "User"}">${initial}</div>
-</div>`;
-  }
-
-  const body = item.body ? renderMarkdownBlock(item.body, "assistant") : "";
-  return `<div class="msg-row msg-assistant copy-host">
-  <div class="msg-avatar asst-avatar" aria-hidden="true">A</div>
-  <div class="msg-main asst-main">
-    <div class="asst-card">
-      ${body}
-      ${time}
-    </div>
-    ${renderCopyButton()}
-  </div>
-</div>`;
-}
-
-function renderMarkdownBlock(text: string, variant: "user" | "assistant"): string {
-  return `<div class="msg-body markdown-body markdown-${variant}">${markdown.render(text)}</div>`;
-}
-
-async function handleSessionStreamRequest(
+function openSessionStream(
   req: IncomingMessage,
   res: ServerResponse,
-  url: URL,
-  sessionViewTokenStore?: InMemorySessionViewTokenStore,
-  interactive?: SessionViewInteractiveOptions,
-): Promise<void> {
-  if (!interactive) {
-    res.writeHead(503, { "Content-Type": "text/plain; charset=utf-8" });
-    res.end("Session stream is not configured.");
-    return;
-  }
-
-  const target = await resolveSessionRequestTarget(
-    sessionViewTokenStore,
-    url.searchParams.get("token"),
-    url.searchParams.get("session"),
-  );
-  if (!target.ok) {
-    res.writeHead(target.status, { "Content-Type": "text/plain; charset=utf-8" });
-    res.end(target.message);
-    return;
-  }
-  const { activeSessionKey, entry } = target;
-  const streamKey = sessionStreamKey({ ...entry, sessionKey: activeSessionKey });
+  entry: SessionViewToken,
+  interactive: SessionViewInteractiveOptions,
+) {
   res.writeHead(200, {
     "Content-Type": "text/event-stream; charset=utf-8",
     "Cache-Control": "no-store",
     Connection: "keep-alive",
   });
-  res.write(
-    `data: ${JSON.stringify({
-      type: "status",
-      running: interactive.handler.isRunning(
-        createOfficeAddress(entry.platform, entry.conversationId),
-        activeSessionKey,
-      ),
-    })}\n\n`,
-  );
+  const address = createOfficeAddress(entry.platform, entry.conversationId);
+  const state = submissionsFor(entry);
+  const isRunning = () => interactive.handler.isRunning(address, entry.sessionKey);
 
-  let pending = Promise.resolve();
-  const send = (event: SessionStreamEvent) => {
-    pending = pending
+  let writes = Promise.resolve();
+  const send = (event: SessionStreamEvent | Promise<SessionStreamEvent>) => {
+    const { revision, pending } = state;
+    writes = writes
       .then(async () => {
         if (res.destroyed || res.writableEnded) return;
+        const payload = await event;
         if (!(await entry.current())) {
           res.end();
           return;
         }
-        res.write(`data: ${JSON.stringify(event)}\n\n`);
+        const running = pending > 0 || payload.running;
+        res.write(`data: ${JSON.stringify({ ...payload, revision, running })}\n\n`);
       })
       .catch(() => {
         res.end();
       });
   };
-  const unsubscribe = sessionViewStreamHub.subscribe(streamKey, send);
-  const liveRun = createLiveRunProjection(send, async () => {
-    const model = await loadSessionViewModel(entry);
-    return {
-      type: "refresh",
-      timelineHtml: renderTimelineItems(model.items),
-      entryCount: model.entryCount,
-      running: false,
-    };
+  const refresh = (type: "snapshot" | "refresh", active: boolean) =>
+    send(
+      refreshTimeline(entry, type, active).catch(
+        (): SessionStreamEvent => ({
+          type: "error",
+          message: "Session no longer available",
+          running: active,
+        }),
+      ),
+    );
+  const active = isRunning();
+  send({ type: "status", running: active });
+  refresh("snapshot", active);
+  const unsubscribe = state.subscribe((sender, message) => {
+    if (sender !== state && !message) return;
+    send(
+      message
+        ? { type: "error", message, running: isRunning() }
+        : { type: "status", running: isRunning() },
+    );
   });
-  const unsubscribeRun = interactive.runEvents.subscribe(
-    createOfficeAddress(entry.platform, entry.conversationId),
-    activeSessionKey,
-    liveRun,
-  );
+  const unsubscribeRun = interactive.runEvents.subscribe(address, entry.sessionKey, (event) => {
+    if (event.type === "run_started") send({ type: "status", running: true });
+    if (event.type === "run_ended") refresh("refresh", false);
+  });
   const heartbeat = setInterval(() => {
     res.write(": keep-alive\n\n");
   }, 15000);
@@ -527,79 +309,41 @@ async function handleSessionMessageRequest(
   sessionViewTokenStore?: InMemorySessionViewTokenStore,
   interactive?: SessionViewInteractiveOptions,
 ): Promise<void> {
-  if (!interactive) {
-    json(res, 503, { ok: false, error: "Session chat is not configured." });
-    return;
-  }
-
+  const reject = (status: number, error: string) => json(res, status, { ok: false, error });
+  if (!interactive) return reject(503, "Session chat is not configured.");
   const body = await readJsonBody(req, res, 1024 * 1024);
   if (!body) return;
-
-  if (!Value.Check(SessionMessageBodySchema, body)) {
-    json(res, 400, { ok: false, error: "Missing or invalid submission ID." });
-    return;
-  }
-  const submissionId = body.submissionId;
-  const token = body.token?.trim() ?? "";
-  const text = body.text?.trim() ?? "";
-  const requestedSession = body.session?.trim() || null;
-  const requestedSessionKey = body.sessionKey?.trim() ?? "";
-  if (!token || !text) {
-    json(res, 400, { ok: false, error: "Missing token or text." });
-    return;
-  }
-
-  const target = await resolveSessionRequestTarget(sessionViewTokenStore, token, requestedSession);
-  if (!target.ok) {
-    json(res, target.status, { ok: false, error: target.message });
-    return;
-  }
-  const { activeSessionKey, entry } = target;
-  if (
-    activeSessionKey !== entry.sessionKey ||
-    (requestedSessionKey && requestedSessionKey !== activeSessionKey)
-  ) {
-    json(res, 400, { ok: false, error: "Session target mismatch." });
-    return;
-  }
-
-  await dispatchSessionViewMessage({
-    res,
-    interactive,
-    text,
-    activeSessionKey,
-    entry,
-    submissionId,
-  });
-}
-
-interface SessionViewMessageDispatch {
-  submissionId: string;
-  res: ServerResponse;
-  interactive: SessionViewInteractiveOptions;
-  text: string;
-  activeSessionKey: string;
-  entry: SessionViewToken;
-}
-
-async function dispatchSessionViewMessage(input: SessionViewMessageDispatch): Promise<void> {
-  const { res, interactive, text, activeSessionKey, entry } = input;
+  if (!Value.Check(SessionMessageBodySchema, body))
+    return reject(400, "Missing or invalid submission ID.");
+  const token = body.token?.trim();
+  const text = body.text?.trim();
+  if (!token || !text) return reject(400, "Missing token or text.");
+  const target = await resolveSessionRequestTarget(sessionViewTokenStore, token, body.session);
+  if (!target.ok) return reject(target.status, target.message);
+  const { entry } = target;
+  const requested = body.sessionKey?.trim();
+  if (requested && requested !== entry.sessionKey) return reject(400, "Session target mismatch.");
   const bot = interactive.botsByPlatform[entry.platform];
-  if (!bot) {
-    json(res, 503, { ok: false, error: `No bot configured for ${entry.platform}.` });
-    return;
-  }
+  if (!bot) return reject(503, `No bot configured for ${entry.platform}.`);
 
-  const streamKey = sessionStreamKey({ ...entry, sessionKey: activeSessionKey });
   const conversationKind = bot.conversationKindOf(entry.conversationId);
-  const ts = `viewer:${createHash("sha256").update(entry.token).digest("hex")}:${input.submissionId}`;
-  const platformInfo = bot.getMessagingInfo();
+  const ts = `viewer:${createHash("sha256").update(entry.token).digest("hex")}:${body.submissionId}`;
+  const { users } = bot.getMessagingInfo();
+  const actor = entry.platformUserId;
+  const user = entry.platformUserName
+    ? undefined
+    : users.find((candidate) => candidate.id === actor);
   const platformUserName =
-    entry.platformUserName ||
-    platformInfo.users.find((user) => user.id === entry.platformUserId)?.userName ||
-    platformInfo.users.find((user) => user.id === entry.platformUserId)?.displayName ||
-    "unknown";
-  const responder = createSilentResponder();
+    entry.platformUserName || user?.userName || user?.displayName || "unknown";
+  const responder: ConversationResponder = {
+    respond: ignoreResponse,
+    replaceResponse: ignoreResponse,
+    respondDiagnostic: ignoreResponse,
+    setTyping: ignoreResponse,
+    setWorking: ignoreResponse,
+    uploadFile: ignoreResponse,
+    deleteResponse: ignoreResponse,
+  };
   const commit =
     interactive.connectPublic &&
     connectPublicListener(
@@ -613,1085 +357,172 @@ async function dispatchSessionViewMessage(input: SessionViewMessageDispatch): Pr
       type: "session_view",
       occurrence: ts,
       nativeId: ts,
-      actor: entry.platformUserId,
+      actor,
       actorName: platformUserName,
       text,
       materialize: async () => [],
       responder,
       bot,
     });
-  if (!commit) {
-    json(res, 503, { ok: false, error: "Session view messages are unavailable." });
-    return;
-  }
-  void commit().catch((error) => {
-    log.logWarning(`[${entry.conversationId}] Session view message failed`, errorMessage(error));
-    reportUserFacingError(error, {
-      domain: "session_view",
-      surface: "session_view",
-      operation: "interactive_message",
-      severity: "error",
-      platform: entry.platform,
-      context: {
-        conversationId: entry.conversationId,
-        sessionKey: activeSessionKey,
+  if (!commit) return reject(503, "Session view messages are unavailable.");
+  const state = submissionsFor(entry);
+  const revision = state.start(body.submissionId);
+  void commit().then(
+    () => state.finish(),
+    (error) => {
+      state.finish("Session message failed");
+      reportSessionError(error, entry, "interactive_message", "Session view message failed", {
         messageId: ts,
         textLength: text.length,
-      },
-    });
-    sessionViewStreamHub.publish(streamKey, {
-      type: "error",
-      message: "Session message failed",
-    });
-    sessionViewStreamHub.publish(streamKey, { type: "status", running: false });
-  });
+      });
+    },
+  );
 
-  json(res, 202, { ok: true, accepted: true });
+  json(res, 202, { ok: true, accepted: true, revision });
+}
+
+function reportSessionError(
+  error: unknown,
+  entry: SessionViewToken,
+  operation: "render_session" | "interactive_message",
+  message: string,
+  details?: { messageId: string; textLength: number },
+): void {
+  log.logWarning(`[${entry.conversationId}] ${message}`, errorMessage(error));
+  reportUserFacingError(error, {
+    domain: "session_view",
+    surface: "session_view",
+    operation,
+    severity: "error",
+    platform: entry.platform,
+    context: { conversationId: entry.conversationId, sessionKey: entry.sessionKey, ...details },
+  });
 }
 
 async function ignoreResponse(): Promise<void> {}
 
-function createSilentResponder(): ConversationResponder {
-  const ignore = ignoreResponse;
+async function refreshTimeline(
+  entry: SessionViewToken,
+  type: "snapshot" | "refresh",
+  running: boolean,
+): Promise<SessionStreamEvent> {
+  const model = await loadSessionViewModel(entry);
   return {
-    respond: ignore,
-    replaceResponse: ignore,
-    respondDiagnostic: ignore,
-    setTyping: ignore,
-    setWorking: ignore,
-    uploadFile: ignore,
-    deleteResponse: ignore,
+    type,
+    timelineHtml: renderTimelineItems(model.items),
+    entryCount: model.entryCount,
+    running,
   };
 }
 
-function createLiveRunProjection(
-  send: (event: SessionStreamEvent) => void,
-  refresh: () => Promise<SessionStreamEvent>,
-): RunEventListener {
-  return (event) => {
-    if (event.type === "run_started") send({ type: "status", running: true });
-    if (event.type === "run_ended")
-      void refresh()
-        .then(send)
-        .catch(() => send({ type: "error", message: "Session no longer available" }));
+type SessionViewModel = Awaited<ReturnType<typeof loadSessionViewModel>>;
+type SessionViewItem = SessionViewModel["items"][number];
+
+const markdown = new MarkdownIt({
+  html: false,
+  linkify: true,
+  breaks: true,
+});
+
+const defaultLinkOpen = markdown.renderer.rules.link_open;
+markdown.renderer.rules.link_open = (tokens, idx, options, env, self) => {
+  const token = tokens[idx];
+  token?.attrSet("target", "_blank");
+  token?.attrSet("rel", "noreferrer noopener");
+  return defaultLinkOpen
+    ? defaultLinkOpen(tokens, idx, options, env, self)
+    : self.renderToken(tokens, idx, options);
+};
+
+function renderTimelineItems(items: SessionViewItem[]): string {
+  return items.length > 0
+    ? items.map(renderItem).join("\n")
+    : `<div class="system-event"><span class="event-dot"></span><span class="event-text">No messages yet — send one to the bot, then refresh.</span></div>`;
+}
+
+export function parseUserBody(raw: string): {
+  timestamp: string | null;
+  username: string | null;
+  threadTs: string | null;
+  header: string | null;
+  content: string;
+} {
+  const match = raw.match(
+    /^(?:\[([0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}[+-][0-9]{2}:[0-9]{2})\]\s*)?\[([^\]]+)\](?:\s*\[in-thread:([^\]]+)\])?:\s*([\s\S]*)$/,
+  );
+  if (!match)
+    return { timestamp: null, username: null, threadTs: null, header: null, content: raw };
+  const [, timestamp, username, threadTs, content] = match;
+  const header = [
+    timestamp ? `[${timestamp}]` : "",
+    `[${username}]`,
+    threadTs ? `[in-thread:${threadTs}]` : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+  return {
+    timestamp: timestamp ?? null,
+    username: username ?? null,
+    threadTs: threadTs ?? null,
+    header,
+    content: content ?? "",
   };
 }
 
-function renderSessionStatusPage(title: string, message: string): string {
-  return renderStatusPage({
-    activeView: "session",
-    pageTitle: "Session",
-    extraStyles: sessionViewStyles,
-    eyebrow: PRODUCT_NAME,
-    title,
-    message,
-    tone: "err",
-  });
+const copyButton = `<div class="msg-actions"><button class="copy-action-btn" type="button" data-copy-button data-copy-label="Copy message" aria-label="Copy message" title="Copy message"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2" stroke="currentColor" stroke-width="1.8"></rect><path d="M6 15H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v1" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"></path></svg></button></div>`;
+
+function renderItem(item: SessionViewItem): string {
+  if (item.kind === "tool") {
+    const body = item.body ? `<pre class="tool-output">${esc(item.body)}</pre>` : "";
+    return `<div class="tool-block">
+  <div class="tool-header">
+    <span class="tool-icon"><svg width="10" height="10" viewBox="0 0 10 10" fill="none"><path d="M1.5 2L5 5.5 1.5 9" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M6 9h2.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></span>
+    <span class="tool-name">${esc(item.title)}</span>
+  </div>
+  ${body}
+</div>`;
+  }
+
+  if (item.kind === "user") {
+    const { username, threadTs, header, content } = parseUserBody(item.body);
+    const initial = username ? esc(username.slice(0, 2).toUpperCase()) : "U";
+    const rawHeader = header ? `<div class="msg-raw-header">${esc(header)}</div>` : "";
+    const body = content ? renderMarkdownBlock(content, "user") : "";
+    const threadBadge = threadTs
+      ? `<div class="thread-badge" title="Thread ${esc(threadTs)}">Thread · <code>${esc(threadTs)}</code></div>`
+      : "";
+    return `<div class="msg-row msg-user copy-host">
+  <div class="msg-main user-main">
+    <div class="user-bubble">
+      ${rawHeader}
+      ${threadBadge}
+      ${body}
+    </div>
+    ${copyButton}
+  </div>
+  <div class="msg-avatar user-avatar" title="${username ? esc(username) : "User"}">${initial}</div>
+</div>`;
+  }
+
+  const body = item.body ? renderMarkdownBlock(item.body, "assistant") : "";
+  return `<div class="msg-row msg-assistant copy-host">
+  <div class="msg-avatar asst-avatar" aria-hidden="true">A</div>
+  <div class="msg-main asst-main">
+    <div class="asst-card">
+      ${body}
+    </div>
+    ${copyButton}
+  </div>
+</div>`;
 }
 
-function renderHtmlDocument(title: string, shellContent: string, isRunning: boolean): string {
-  return renderPortalShell({
-    activeView: "session",
-    pageTitle: "Session",
-    body: shellContent,
-    extraStyles: sessionViewStyles,
-    bodyAttributes: { "data-session-running": isRunning ? "true" : "false" },
-    inlineScript: sessionViewScript,
-  });
+function renderMarkdownBlock(text: string, variant: "user" | "assistant"): string {
+  return `<div class="msg-body markdown-body markdown-${variant}">${markdown.render(text)}</div>`;
 }
 
-const sessionViewScript = `
-    const form = document.querySelector('[data-session-composer]');
-    const timelineList = document.querySelector('[data-timeline-list]');
-    const jumpLatestBtn = document.querySelector('[data-jump-latest]');
-    const statusEl = document.querySelector('[data-session-status]');
-    const entriesEl = document.querySelector('[data-session-entries]');
-    const composerStatus = form?.querySelector('[data-composer-status]');
-    const textarea = form?.querySelector('textarea[name="text"]');
-    const submitButton = form?.querySelector('button[type="submit"]');
-    let running = document.body.dataset.sessionRunning === 'true';
-
-    const isNearMessagingBottom = () => window.innerHeight + window.scrollY >= document.body.offsetHeight - 120;
-    const scrollToLatest = (behavior = 'smooth') => window.scrollTo({ top: document.body.scrollHeight, behavior });
-    const toggleJumpButton = () => {
-      if (!jumpLatestBtn) return;
-      jumpLatestBtn.hidden = isNearMessagingBottom();
-    };
-    const updateFollowState = () => {
-      if (isNearMessagingBottom()) scrollToLatest('smooth');
-      else toggleJumpButton();
-    };
-    const canSubmit = () => Boolean(textarea && textarea.value.trim()) && !running;
-    const updateSubmitButtonState = () => {
-      if (submitButton) submitButton.disabled = !canSubmit();
-    };
-    const setRunning = (value) => {
-      running = value;
-      document.body.dataset.sessionRunning = value ? 'true' : 'false';
-      if (statusEl) statusEl.textContent = value ? 'Running' : 'Idle';
-      updateSubmitButtonState();
-      if (composerStatus && !value && composerStatus.textContent === 'Thinking…') {
-        composerStatus.textContent = '';
-      }
-    };
-
-    jumpLatestBtn?.addEventListener('click', () => {
-      scrollToLatest('smooth');
-      toggleJumpButton();
-    });
-    document.addEventListener('click', async (event) => {
-      const button = event.target instanceof Element ? event.target.closest('[data-copy-button]') : null;
-      if (!(button instanceof HTMLButtonElement)) return;
-      const label = button.dataset.copyLabel || 'Copy message';
-      const source = button.closest('.msg-actions')?.previousElementSibling;
-      const text = source instanceof HTMLElement ? (source.innerText || source.textContent || '').trim() : '';
-      if (!text) return;
-      const setState = (state, transient) => {
-        button.dataset.copyState = state;
-        button.title = transient;
-        button.setAttribute('aria-label', transient);
-        window.setTimeout(() => {
-          if (!button.isConnected) return;
-          delete button.dataset.copyState;
-          button.title = label;
-          button.setAttribute('aria-label', label);
-        }, 1200);
-      };
-      try {
-        await navigator.clipboard.writeText(text);
-        setState('done', 'Copied');
-      } catch {
-        setState('error', 'Copy failed');
-      }
-    });
-    window.addEventListener('scroll', toggleJumpButton, { passive: true });
-
-    if (textarea) {
-      const resize = () => {
-        textarea.style.height = 'auto';
-        textarea.style.height = Math.min(textarea.scrollHeight, 240) + 'px';
-      };
-      textarea.addEventListener('input', () => {
-        resize();
-        updateSubmitButtonState();
-      });
-      textarea.addEventListener('keydown', (event) => {
-        if (event.key !== 'Enter' || event.shiftKey) return;
-        if (event.isComposing || event.keyCode === 229) return;
-        event.preventDefault();
-        if (!running) form?.requestSubmit();
-      });
-      resize();
-    }
-
-    setRunning(running);
-    updateSubmitButtonState();
-
-    const streamUrl = form
-      ? '/session/stream?token=' + encodeURIComponent(form.token.value) + '&session=' + encodeURIComponent(form.session.value)
-      : null;
-    if (streamUrl) {
-      const source = new EventSource(streamUrl);
-      source.onmessage = (event) => {
-        const payload = JSON.parse(event.data);
-        switch (payload.type) {
-          case 'status':
-            setRunning(Boolean(payload.running));
-            if (payload.running && composerStatus) composerStatus.textContent = 'Thinking…';
-            break;
-          case 'refresh':
-            if (timelineList) timelineList.innerHTML = payload.timelineHtml;
-            if (entriesEl) entriesEl.textContent = String(payload.entryCount);
-            setRunning(Boolean(payload.running));
-            if (composerStatus) composerStatus.textContent = '';
-            updateFollowState();
-            break;
-          case 'error':
-            if (composerStatus) composerStatus.textContent = payload.message || 'Something went wrong';
-            setRunning(false);
-            break;
-        }
-      };
-    }
-
-    form?.addEventListener('submit', async (event) => {
-      event.preventDefault();
-      if (!textarea || !composerStatus) return;
-      const text = textarea.value.trim();
-      if (!text || running) return;
-      composerStatus.textContent = 'Sending…';
-      updateSubmitButtonState();
-      try {
-        const response = await fetch('/session/message', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ submissionId:Array.from(crypto.getRandomValues(new Uint8Array(16)), byte=>byte.toString(16).padStart(2,'0')).join(''), token: form.token.value, session: form.session.value, sessionKey: form.sessionKey.value, text }),
-        });
-        const payload = await response.json();
-        if (!response.ok || !payload.ok) throw new Error(payload.error || 'Request failed');
-        textarea.value = '';
-        textarea.style.height = 'auto';
-        composerStatus.textContent = 'Thinking…';
-        setRunning(true);
-        updateSubmitButtonState();
-        scrollToLatest('smooth');
-      } catch (err) {
-        composerStatus.textContent = err && err.message ? err.message : String(err);
-        submitButton.disabled = false;
-      }
-    });
-
-    toggleJumpButton();
-`;
-
-function formatDate(value: string): string {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  return date.toLocaleString();
-}
-
-const esc = escapeHtml;
-
-const sessionViewStyles = `
-  :root {
-    --user-bg: #18181b;
-    --user-text: #fafafa;
-    --user-time: rgba(250, 250, 250, 0.5);
-
-    --asst-border: #22c55e;
-    --asst-avatar-bg: #f0fdf4;
-    --asst-avatar-text: #16a34a;
-
-    --tool-bg: #0d1117;
-    --tool-header: #161b22;
-    --tool-text: #c9d1d9;
-    --tool-accent: #58a6ff;
-    --tool-ok: #3fb950;
-    --tool-err: #f85149;
-    --tool-time: #484f58;
-  }
-
-  body {
-
-    padding-bottom: calc(140px + env(safe-area-inset-bottom, 0px));
-    overflow-x: hidden;
-  }
-
-
-
-  .session-side {
-    display: flex; flex-direction: column; align-items: flex-end; gap: 8px;
-    flex-shrink: 0;
-  }
-  .session-badge {
-    display: inline-flex; align-items: center; gap: 8px;
-    padding: 6px 11px; border: 1px solid var(--border); border-radius: 999px;
-    background: rgba(255,255,255,0.7); font-size: 0.78rem; color: var(--muted);
-    line-height: 1;
-  }
-  .session-badge strong { color: var(--text); font-weight: 600; }
-  .session-badge-status.is-running {
-    background: #fff7ed; border-color: rgba(217, 119, 6, 0.18); color: #9a3412;
-  }
-  .session-badge-dot {
-    width: 7px; height: 7px; border-radius: 50%;
-    background: #a1a1aa; flex-shrink: 0;
-  }
-  .session-badge-status.is-running .session-badge-dot {
-    background: #d97706; box-shadow: 0 0 0 4px rgba(217, 119, 6, 0.14);
-  }
-
-  .session-detail-row {
-    display: flex; flex-wrap: wrap; gap: 8px;
-    padding: 12px 14px; border: 1px solid var(--border); border-radius: 14px;
-    background: rgba(255,255,255,0.6);
-  }
-  .session-detail {
-    display: inline-flex; align-items: center; gap: 8px; min-width: 0;
-    padding: 4px 10px; border-radius: 10px; background: rgba(0, 0, 0, 0.025);
-    color: var(--muted); font-size: 0.78rem;
-  }
-  .session-detail-label {
-    text-transform: uppercase; letter-spacing: 0.08em;
-    font-size: 0.68rem; color: var(--subtle);
-  }
-  .session-detail code {
-    min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-    font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 0.74rem;
-    color: var(--text); padding: 0;
-  }
-
-
-
-  .thread-links {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-    margin-top: 10px;
-  }
-
-  .thread-link {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 5px 10px;
-    border-radius: 999px;
-    border: 1px solid rgba(239, 68, 68, 0.18);
-    background: rgba(254, 242, 242, 0.95);
-    color: #b91c1c;
-    text-decoration: none;
-    font-size: 0.74rem;
-    font-weight: 600;
-    line-height: 1;
-    transition: transform 120ms, background 120ms, border-color 120ms;
-  }
-
-  .thread-link:hover {
-    transform: translateY(-1px);
-    background: #fff1f2;
-    border-color: rgba(239, 68, 68, 0.28);
-  }
-
-  .thread-dot {
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    background: #ef4444;
-    box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.12);
-    flex-shrink: 0;
-  }
-
-  .thread-text {
-    white-space: nowrap;
-  }
-
-  .related-card {
-    padding: 18px 20px;
-    border: 1px solid var(--border);
-    border-radius: 18px;
-    background: rgba(255,255,255,0.78);
-    box-shadow: 0 1px 2px rgba(0,0,0,0.04), 0 4px 16px rgba(0,0,0,0.04);
-    backdrop-filter: blur(12px);
-  }
-
-  .related-list {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-  }
-
-  .related-link {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    padding: 12px 14px;
-    border-radius: 14px;
-    border: 1px solid var(--border);
-    background: rgba(255,255,255,0.82);
-    color: inherit;
-    text-decoration: none;
-    transition: transform 120ms, border-color 120ms, box-shadow 120ms, background 120ms;
-  }
-
-  .related-link:hover {
-    transform: translateY(-1px);
-    border-color: rgba(0,0,0,0.16);
-    background: #fff;
-    box-shadow: 0 8px 18px rgba(0,0,0,0.05);
-  }
-
-  .related-copy {
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-  }
-
-  .related-title {
-    color: var(--text);
-    font-size: 0.94rem;
-    line-height: 1.3;
-  }
-
-  .related-summary {
-    color: var(--muted);
-    font-size: 0.82rem;
-    line-height: 1.45;
-  }
-
-  .related-meta {
-    color: var(--subtle);
-    font-size: 0.74rem;
-    line-height: 1.4;
-  }
-
-  .related-arrow {
-    flex-shrink: 0;
-    color: var(--subtle);
-    font-size: 1rem;
-  }
-
-  .timeline-shell {
-    padding: 20px 0;
-  }
-
-  .timeline-list {
-    display: flex;
-    flex-direction: column;
-    gap: 14px;
-    min-width: 0;
-  }
-
-  .copy-host {
-    position: relative;
-  }
-
-  .msg-actions {
-    height: 32px;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    margin-top: 8px;
-    opacity: 0;
-    visibility: hidden;
-    transition: opacity 140ms ease, visibility 140ms ease;
-  }
-
-  .copy-host:hover .msg-actions,
-  .copy-host .msg-actions:hover,
-  .copy-host:focus-within .msg-actions,
-  .timeline-list > .copy-host:last-child .msg-actions,
-  .copy-action-btn[data-copy-state] {
-    opacity: 1;
-    visibility: visible;
-  }
-
-  .copy-action-btn {
-    width: 24px;
-    height: 24px;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    border: 0;
-    border-radius: 0;
-    background: transparent;
-    color: rgba(63,63,70,0.8);
-    transition: color 140ms ease, opacity 140ms ease;
-    cursor: pointer;
-    padding: 0;
-    appearance: none;
-  }
-
-  .copy-action-btn:hover {
-    background: transparent;
-    color: rgba(24,24,27,0.96);
-    border-color: transparent;
-  }
-
-  .copy-action-btn[data-copy-state='done'] {
-    background: transparent;
-    border-color: transparent;
-    color: rgba(24,24,27,0.96);
-  }
-
-  .copy-action-btn[data-copy-state='done'] svg {
-    position: absolute;
-    opacity: 0;
-    transform: scale(0.6);
-    pointer-events: none;
-  }
-
-  .copy-action-btn svg {
-    transition: opacity 140ms ease, transform 140ms ease;
-  }
-
-  .copy-action-btn[data-copy-state='done']::before {
-    content: '';
-    width: 14px;
-    height: 14px;
-    background-color: currentColor;
-    -webkit-mask: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'><polyline points='4 12 10 18 20 6'/></svg>") center / contain no-repeat;
-            mask: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'><polyline points='4 12 10 18 20 6'/></svg>") center / contain no-repeat;
-    animation: copy-check-in 200ms ease-out both;
-  }
-
-  @keyframes copy-check-in {
-    from { opacity: 0; transform: scale(0.6); }
-    to { opacity: 1; transform: scale(1); }
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .copy-action-btn svg,
-    .copy-action-btn[data-copy-state='done']::before {
-      transition: none;
-      animation: none;
-    }
-  }
-
-  .copy-action-btn[data-copy-state='error'] {
-    background: transparent;
-    border-color: transparent;
-    color: #b91c1c;
-  }
-
-
-
-  .msg-row {
-    display: flex;
-    align-items: flex-end;
-    gap: 8px;
-    padding: 4px 0;
-    min-width: 0;
-  }
-
-
-
-  .msg-user {
-    justify-content: flex-end;
-  }
-
-  .msg-main {
-    min-width: 0;
-  }
-
-  .user-main {
-    max-width: 85%;
-    display: flex;
-    flex-direction: column;
-    align-items: flex-end;
-  }
-
-  .user-bubble {
-    max-width: 100%;
-    min-width: 0;
-    padding: 12px 16px;
-    border-radius: 18px 18px 4px 18px;
-    background: var(--user-bg);
-    color: var(--user-text);
-    box-shadow: 0 1px 2px rgba(0,0,0,0.12);
-  }
-
-  .msg-raw-header {
-    margin-bottom: 8px;
-    color: rgba(250, 250, 250, 0.72);
-    font-family: 'JetBrains Mono', ui-monospace, monospace;
-    font-size: 0.72rem;
-    line-height: 1.5;
-    white-space: pre-wrap;
-    word-break: break-word;
-  }
-
-  .thread-badge {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    margin-bottom: 8px;
-    padding: 4px 10px;
-    border-radius: 999px;
-    background: rgba(255,255,255,0.22);
-    color: var(--user-text);
-    font-size: 0.68rem;
-    font-weight: 700;
-    letter-spacing: 0.01em;
-  }
-
-  .thread-badge code {
-    font-family: 'JetBrains Mono', ui-monospace, monospace;
-    font-size: 0.66rem;
-    background: rgba(255,255,255,0.16);
-    padding: 1px 6px;
-    border-radius: 999px;
-    color: inherit;
-  }
-
-  .msg-user .msg-body {
-    color: var(--user-text);
-  }
-
-  .msg-user .msg-time {
-    display: block;
-    margin-top: 6px;
-    font-size: 0.72rem;
-    color: var(--user-time);
-    text-align: right;
-  }
-
-
-
-  .msg-avatar {
-    flex: 0 0 28px;
-    width: 28px;
-    height: 28px;
-    border-radius: 50%;
-    font-size: 0.68rem;
-    font-weight: 700;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    letter-spacing: 0;
-    flex-shrink: 0;
-  }
-
-  .user-avatar {
-    background: #eff6ff;
-    border: 1.5px solid #93c5fd;
-    color: #1d4ed8;
-  }
-
-  .asst-avatar {
-    background: var(--asst-avatar-bg);
-    border: 1.5px solid var(--asst-border);
-    color: var(--asst-avatar-text);
-    margin-bottom: 2px;
-  }
-
-
-
-  .msg-assistant {
-    align-items: flex-end;
-    gap: 8px;
-    max-width: 85%;
-    min-width: 0;
-  }
-
-  .asst-main {
-    max-width: 100%;
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-  }
-
-  .asst-card {
-    min-width: 0;
-    max-width: 100%;
-    padding: 14px 18px;
-    border: 1px solid var(--border);
-    border-radius: 18px 18px 18px 4px;
-    background: var(--surface);
-    box-shadow: 0 1px 3px rgba(0,0,0,0.04);
-  }
-
-  .msg-assistant .msg-body {
-    color: var(--text);
-  }
-
-  .msg-assistant .msg-time {
-    display: block;
-    margin-top: 8px;
-    font-size: 0.72rem;
-    color: var(--subtle);
-  }
-
-
-
-  .tool-block {
-    max-width: 92%;
-    margin-left: 36px;
-    border-radius: 10px;
-    overflow: hidden;
-    border: 1px solid rgba(255,255,255,0.06);
-    box-shadow: 0 2px 8px rgba(0,0,0,0.16);
-    margin: 2px 0;
-  }
-
-  .tool-header {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 8px 14px;
-    background: var(--tool-header);
-    border-bottom: 1px solid rgba(255,255,255,0.06);
-    overflow: hidden;
-  }
-
-  .tool-icon {
-    color: var(--tool-accent);
-    flex-shrink: 0;
-    display: flex;
-    align-items: center;
-  }
-
-  .tool-name {
-    flex: 1;
-    font-family: 'JetBrains Mono', 'Fira Code', ui-monospace, monospace;
-    font-size: 0.75rem;
-    font-weight: 500;
-    color: var(--tool-accent);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  .tool-time {
-    flex-shrink: 0;
-    font-family: 'JetBrains Mono', ui-monospace, monospace;
-    font-size: 0.7rem;
-    color: var(--tool-time);
-  }
-
-  .tool-output {
-    display: block;
-    padding: 12px 14px;
-    background: var(--tool-bg);
-    color: var(--tool-text);
-    font-family: 'JetBrains Mono', 'Fira Code', ui-monospace, monospace;
-    font-size: 0.78rem;
-    line-height: 1.6;
-    white-space: pre-wrap;
-    word-break: break-word;
-    overflow-x: auto;
-    max-height: 400px;
-    overflow-y: auto;
-  }
-
-  .tool-output.tone-ok { color: var(--tool-ok); }
-  .tool-output.tone-err { color: var(--tool-err); }
-
-
-
-  .markdown-body {
-    font-family: 'DM Sans', system-ui, sans-serif;
-    font-size: 0.9rem;
-    line-height: 1.65;
-    word-break: break-word;
-  }
-
-  .markdown-body > *:first-child { margin-top: 0; }
-  .markdown-body > *:last-child { margin-bottom: 0; }
-  .markdown-body p,
-  .markdown-body ul,
-  .markdown-body ol,
-  .markdown-body blockquote,
-  .markdown-body pre,
-  .markdown-body table,
-  .markdown-body hr {
-    margin: 0 0 0.85em;
-  }
-
-  .markdown-body h1,
-  .markdown-body h2,
-  .markdown-body h3,
-  .markdown-body h4,
-  .markdown-body h5,
-  .markdown-body h6 {
-    margin: 0 0 0.55em;
-    line-height: 1.25;
-    font-weight: 700;
-    letter-spacing: -0.01em;
-  }
-
-  .markdown-body h1 { font-size: 1.4rem; }
-  .markdown-body h2 { font-size: 1.22rem; }
-  .markdown-body h3 { font-size: 1.08rem; }
-  .markdown-body h4,
-  .markdown-body h5,
-  .markdown-body h6 { font-size: 0.95rem; }
-
-  .markdown-body ul,
-  .markdown-body ol {
-    padding-left: 1.3em;
-  }
-
-  .markdown-body li + li {
-    margin-top: 0.22em;
-  }
-
-  .markdown-body blockquote {
-    padding-left: 12px;
-    border-left: 3px solid rgba(34, 197, 94, 0.35);
-    opacity: 0.95;
-  }
-
-  .markdown-body a {
-    color: inherit;
-    text-decoration: underline;
-    text-underline-offset: 2px;
-  }
-
-  .markdown-body code {
-    font-family: 'JetBrains Mono', 'Fira Code', ui-monospace, monospace;
-    font-size: 0.82em;
-    padding: 0.16em 0.38em;
-    border-radius: 6px;
-  }
-
-  .markdown-body pre {
-    overflow-x: auto;
-    border-radius: 12px;
-    padding: 12px 14px;
-  }
-
-  .markdown-body pre code {
-    display: block;
-    padding: 0;
-    border-radius: 0;
-    background: transparent;
-    font-size: 0.82rem;
-    line-height: 1.6;
-  }
-
-  .markdown-body table {
-    width: 100%;
-    border-collapse: collapse;
-    font-size: 0.85rem;
-  }
-
-  .markdown-body th,
-  .markdown-body td {
-    padding: 8px 10px;
-    border: 1px solid rgba(0, 0, 0, 0.08);
-    text-align: left;
-    vertical-align: top;
-  }
-
-  .markdown-body img {
-    max-width: 100%;
-    border-radius: 12px;
-  }
-
-  .markdown-user code {
-    background: rgba(255,255,255,0.14);
-    color: var(--user-text);
-  }
-
-  .markdown-user pre {
-    background: rgba(255,255,255,0.08);
-    border: 1px solid rgba(255,255,255,0.08);
-  }
-
-  .markdown-user table th,
-  .markdown-user table td {
-    border-color: rgba(255,255,255,0.16);
-  }
-
-  .markdown-assistant code {
-    background: #f4f4f5;
-    color: #27272a;
-  }
-
-  .markdown-assistant pre {
-    background: #0f172a;
-    color: #e5e7eb;
-  }
-
-  .markdown-assistant pre code {
-    background: transparent;
-    color: inherit;
-  }
-
-  .markdown-assistant table th,
-  .markdown-assistant table td {
-    border-color: rgba(0, 0, 0, 0.08);
-  }
-
-
-
-  .system-event {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 6px;
-    padding: 10px 0;
-    color: var(--subtle);
-    font-size: 0.775rem;
-  }
-
-  .event-dot {
-    width: 4px;
-    height: 4px;
-    border-radius: 50%;
-    background: var(--subtle);
-    flex-shrink: 0;
-    opacity: 0.6;
-  }
-
-  .event-text {
-    color: var(--muted);
-  }
-
-  .system-event-err .event-text {
-    color: var(--err-text);
-  }
-
-  .event-time {
-    color: var(--subtle);
-    font-style: normal;
-  }
-
-
-
-  p { color: var(--muted); font-size: 0.9rem; line-height: 1.5; }
-
-  .status.err { border: 1px solid rgba(185, 28, 28, 0.12); }
-
-
-
-  .composer-card {
-    position: fixed;
-    left: calc(72px + (100vw - 72px) / 2);
-    bottom: calc(16px + env(safe-area-inset-bottom, 0px));
-    transform: translateX(-50%);
-    width: min(960px, calc(100vw - 96px));
-    padding: 10px 12px 10px 14px;
-    border: 1px solid var(--border);
-    border-radius: 22px;
-    background: rgba(250, 248, 244, 0.92);
-    box-shadow: 0 12px 36px rgba(0,0,0,0.10), 0 2px 6px rgba(0,0,0,0.04);
-    backdrop-filter: blur(14px);
-    -webkit-backdrop-filter: blur(14px);
-    z-index: 20;
-  }
-
-  .composer-form {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-  }
-
-  .jump-latest-btn {
-    position: fixed;
-    left: calc(72px + (100vw - 72px) / 2);
-    bottom: calc(env(safe-area-inset-bottom, 0px) + 120px);
-    z-index: 25;
-    width: 42px;
-    height: 42px;
-    border: 1px solid var(--border);
-    border-radius: 999px;
-    background: var(--bg);
-    color: var(--text);
-    font: 700 1rem/1 'DM Sans', sans-serif;
-    box-shadow: 0 10px 30px rgba(0,0,0,0.12);
-    cursor: pointer;
-    backdrop-filter: blur(10px);
-    transform: translateX(-50%);
-    outline: none;
-    appearance: none;
-    -webkit-tap-highlight-color: transparent;
-  }
-
-  .jump-latest-btn:hover {
-    transform: translateX(-50%) translateY(-1px);
-    background: #e8e3d9;
-  }
-
-  .jump-latest-btn:focus,
-  .jump-latest-btn:active {
-    outline: none;
-  }
-
-  .jump-latest-btn:focus-visible {
-    box-shadow: 0 10px 30px rgba(0,0,0,0.12), 0 0 0 3px rgba(0,0,0,0.08);
-  }
-
-  .composer-copy { margin-bottom: 12px; color: var(--muted); }
-
-  .composer-form textarea {
-    width: 100%;
-    resize: none;
-    overflow-y: auto;
-    min-height: 28px;
-    max-height: 200px;
-    padding: 6px 6px 2px;
-    border: 0;
-    border-radius: 0;
-    font: inherit;
-    color: var(--text);
-    background: transparent;
-  }
-
-  .composer-form textarea::placeholder {
-    color: rgba(63,63,70,0.55);
-  }
-
-  .composer-form textarea:focus {
-    outline: none;
-    border: 0;
-  }
-
-  .composer-actions {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    margin-top: 0;
-  }
-
-  .composer-status { color: var(--muted); font-size: 13px; }
-  .composer-actions button:disabled { opacity: 0.55; cursor: wait; }
-
-  .composer-send-btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 32px;
-    height: 32px;
-    border: none;
-    border-radius: 999px;
-    background: #d97706;
-    color: #ffffff;
-    font: 700 1rem/1 'DM Sans', sans-serif;
-    cursor: pointer;
-    box-shadow: 0 10px 24px rgba(217, 119, 6, 0.26);
-    transition: transform 120ms, filter 120ms, box-shadow 120ms, background 120ms;
-  }
-
-  .composer-send-btn:hover:not(:disabled) {
-    transform: translateY(-1px);
-    filter: saturate(1.06) brightness(0.98);
-    box-shadow: 0 12px 28px rgba(217, 119, 6, 0.32);
-  }
-
-  .composer-send-btn:focus-visible {
-    outline: 2px solid rgba(217, 119, 6, 0.28);
-    outline-offset: 3px;
-  }
-
-  .composer-send-btn:disabled {
-    background: #d4d4d8;
-    color: rgba(24, 24, 27, 0.45);
-    box-shadow: none;
-    transform: none;
-    filter: none;
-    cursor: not-allowed;
-    opacity: 1;
-  }
-
-
-
-  @media (max-width: 900px) {
-    .composer-card {
-      left: 50%;
-      width: min(960px, calc(100vw - 24px));
-    }
-    .jump-latest-btn { left: 50%; }
-  }
-
-  @media (max-width: 600px) {
-    body { padding-bottom: calc(130px + env(safe-area-inset-bottom, 0px)); }
-
-    .composer-card {
-      width: calc(100vw - 16px);
-      bottom: calc(8px + env(safe-area-inset-bottom, 0px));
-      padding: 8px 10px;
-      border-radius: 18px;
-    }
-
-    .session-side { align-items: flex-start; flex-direction: row; }
-
-    .user-bubble,
-    .msg-assistant,
-    .tool-block { max-width: 100%; }
-
-    .asst-avatar { display: none; }
-
-    .asst-card { border-radius: 4px 14px 14px 14px; }
-  }
-`;
-
-export async function loadSessionViewModel(token: SessionViewToken): Promise<SessionViewModel> {
+export async function loadSessionViewModel(token: SessionViewToken) {
   const lines = await token.inspectSession({ offset: 0, limit: Number.MAX_SAFE_INTEGER });
-  const titles = { user: "User", assistant: "Assistant", tool: "Tool result", system: "System" };
+  const titles = { user: "User", assistant: "Assistant", tool: "Tool result" };
   return {
     sessionKey: token.sessionKey,
     title: "Session",

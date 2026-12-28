@@ -1,17 +1,14 @@
-import type { ToolRegistration } from "@earendil-works/pi-durable";
 import { Type } from "typebox";
-import { defineHostFnTool } from "../../../harness/tools/host-fn-tool.js";
+import { defineGithubTool } from "./github-tool.js";
+import { optionalString } from "../../../harness/tools/host-fn-tool.js";
 import type { GithubCheckSummary, GithubChecksFns } from "../types.js";
 
 export const GITHUB_CHECKS_TOOL = "github_checks";
 
 const githubChecksSchema = Type.Object({
-  branch: Type.Optional(
-    Type.String({
-      description:
-        "Branch whose CI checks to read (e.g. a pi/<name> branch you pushed). " +
-        "Omit in a pull-request conversation to read the PR head's checks.",
-    }),
+  branch: optionalString(
+    "Branch whose CI checks to read (e.g. a pi/<name> branch you pushed). " +
+      "Omit in a pull-request conversation to read the PR head's checks.",
   ),
   job_id: Type.Optional(
     Type.Number({
@@ -24,30 +21,25 @@ const githubChecksSchema = Type.Object({
 
 const FAILING_CONCLUSIONS = new Set(["failure", "timed_out", "action_required", "cancelled"]);
 
+function isFailing({ conclusion }: GithubCheckSummary): boolean {
+  return conclusion !== null && FAILING_CONCLUSIONS.has(conclusion);
+}
+
 function formatCheckLine(run: GithubCheckSummary): string {
   const state = run.status === "completed" ? (run.conclusion ?? "unknown") : run.status;
+  const failed = isFailing(run);
   const marker =
-    run.conclusion === null
-      ? "…"
-      : FAILING_CONCLUSIONS.has(run.conclusion)
-        ? "✗"
-        : run.conclusion === "success"
-          ? "✓"
-          : "−";
+    run.conclusion === null ? "…" : failed ? "✗" : run.conclusion === "success" ? "✓" : "−";
   const handle =
     run.source === "actions" ? `[job ${run.id}]` : "[commit status — logs not on GitHub]";
   const line = `${marker} ${run.name}: ${state} ${handle}${run.url ? ` (${run.url})` : ""}`;
-  const failed = run.conclusion !== null && FAILING_CONCLUSIONS.has(run.conclusion);
   return failed && run.outputSummary
     ? `${line}\n  ↳ ${run.outputSummary.replace(/\s*\n\s*/g, " ")}`
     : line;
 }
 
-export function createGithubChecksTool(): {
-  tool: ToolRegistration<typeof githubChecksSchema>;
-  setGithubChecksFunction: (fns: GithubChecksFns | null) => void;
-} {
-  const { tool, setFn } = defineHostFnTool<GithubChecksFns, typeof githubChecksSchema>({
+export function createGithubChecksTool() {
+  const { tool, setFn } = defineGithubTool<GithubChecksFns, typeof githubChecksSchema>({
     name: GITHUB_CHECKS_TOOL,
     description:
       "Read CI status (GitHub Actions jobs and commit statuses) for a branch you pushed, or for this " +
@@ -57,42 +49,20 @@ export function createGithubChecksTool(): {
       "their summary/url, or reproduce the failure locally in your clone. Only available in " +
       "GitHub conversations.",
     parameters: githubChecksSchema,
-    unavailable: `${GITHUB_CHECKS_TOOL} is only available in GitHub conversations.`,
     run: async (checksFns, args) => {
       if (args.job_id !== undefined) {
         const logText = await checksFns.getJobLog(args.job_id);
-        return {
-          output: [{ type: "text" as const, text: logText || "(empty log)" }],
-          details: undefined,
-        };
+        return logText || "(empty log)";
       }
 
       const runs = await checksFns.getChecks(args.branch);
       if (runs.length === 0) {
-        return {
-          output: [
-            {
-              type: "text" as const,
-              text: "No CI jobs or commit statuses found — CI may not have started yet; try again shortly.",
-            },
-          ],
-          details: undefined,
-        };
+        return "No CI jobs or commit statuses found — CI may not have started yet; try again shortly.";
       }
       const completed = runs.filter((run) => run.status === "completed");
-      const failing = completed.filter(
-        (run) => run.conclusion !== null && FAILING_CONCLUSIONS.has(run.conclusion),
-      );
+      const failing = completed.filter(isFailing);
       const summary = `${runs.length} check(s): ${completed.length} completed, ${runs.length - completed.length} running, ${failing.length} failing`;
-      return {
-        output: [
-          {
-            type: "text" as const,
-            text: [summary, ...runs.map(formatCheckLine)].join("\n"),
-          },
-        ],
-        details: undefined,
-      };
+      return [summary, ...runs.map(formatCheckLine)].join("\n");
     },
   });
 

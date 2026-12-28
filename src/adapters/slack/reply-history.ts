@@ -1,11 +1,11 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { SlackMessagingBotOptions } from "./types.js";
-type Send = NonNullable<
-  ReturnType<Parameters<NonNullable<SlackMessagingBotOptions["installReplyHistory"]>>[0]>
->;
+import type { SlackSend } from "../../office/types.js";
 export class SlackReplyHistory {
-  readonly #posts = new AsyncLocalStorage<(ref: Pick<Send, "channel" | "ts" | "thread">) => void>();
-  readonly #proofs = new WeakMap<object, Send>();
+  readonly #posts = new AsyncLocalStorage<
+    (ref: Pick<SlackSend, "channel" | "ts" | "thread">) => void
+  >();
+  readonly #proofs = new WeakMap<object, SlackSend>();
   readonly #bind:
     | ReturnType<NonNullable<SlackMessagingBotOptions["installReplyHistory"]>>
     | undefined;
@@ -20,7 +20,7 @@ export class SlackReplyHistory {
   }
   forTarget(target: object) {
     const installation = this.installation();
-    let sent: Send | undefined;
+    let sent: SlackSend | undefined;
     return {
       post: <T>(send: () => Promise<T>) =>
         this.#posts.run((ref) => {

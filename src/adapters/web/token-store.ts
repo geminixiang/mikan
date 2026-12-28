@@ -17,7 +17,7 @@ export class InMemoryTokenStore<T extends TokenRecord> {
 
   protected deleteWhere(predicate: (record: T) => boolean): void {
     for (const [key, record] of this.tokens) {
-      if (predicate(record)) this.tokens.delete(key);
+      if (predicate(record)) this.remove(key);
     }
   }
 
@@ -32,20 +32,25 @@ export class InMemoryTokenStore<T extends TokenRecord> {
     const entry = this.tokens.get(rawToken);
     if (!entry) return undefined;
     this.tokens.delete(rawToken);
-    if (Date.now() > entry.expiresAt) return undefined;
-    this.recordOpened(rawToken);
-    this.opened.delete(rawToken);
-    return entry;
+    try {
+      if (Date.now() > entry.expiresAt) return undefined;
+      this.recordOpened(rawToken);
+      return entry;
+    } finally {
+      this.opened.delete(rawToken);
+    }
   }
 
   purge(): void {
     const now = Date.now();
     for (const [key, t] of this.tokens) {
-      if (now > t.expiresAt) {
-        this.tokens.delete(key);
-        this.opened.delete(key);
-      }
+      if (now > t.expiresAt) this.remove(key);
     }
+  }
+
+  private remove(rawToken: string): void {
+    this.tokens.delete(rawToken);
+    this.opened.delete(rawToken);
   }
 
   private recordOpened(rawToken: string): void {

@@ -1,9 +1,7 @@
+import * as disk from "../infrastructure/directory-descriptor.js";
 import { createHash, randomBytes } from "node:crypto";
 import {
-  closeSync,
-  constants,
   fstatSync,
-  openSync,
   lstatSync,
   mkdirSync,
   readFileSync,
@@ -18,17 +16,15 @@ import type {
   OfficeAddress,
   OfficeKey,
   OfficeRecord,
-  OfficeRegistryState,
   OfficeScheduleScan,
   PlatformName,
   UnsafeScheduleFile,
 } from "./types.js";
 import type { GithubConversationRef, Office, Workspace } from "./types.js";
 import { JOB_JOURNAL_FILENAME, registeredJobJournals } from "./job-recovery.js";
-import { descriptorDirectory } from "../infrastructure/directory-descriptor.js";
 import { bindOwnedFiles } from "../infrastructure/owned-files.js";
 import type { OwnedFileAppend, OwnedFileRead, OwnedFileWrite } from "../infrastructure/types.js";
-import { isRecord } from "../unknown-values.js";
+import { errorCode, isRecord } from "../unknown-values.js";
 
 export const OFFICE_LOG_FILENAME = "log.jsonl";
 const OFFICE_STATE_DIRNAME = "conversations";
@@ -37,7 +33,12 @@ const OFFICE_KEY_VERSION = "v1";
 const OFFICE_KEY_DOMAIN = "office-address-v1";
 const OFFICE_KEY_DIGEST_LENGTH = 16;
 const READABLE_ID_LENGTH = 32;
-const PLATFORM_NAMES = new Set<PlatformName>(["slack", "discord", "telegram", "github"]);
+const PLATFORM_NAMES: ReadonlySet<string> = new Set<PlatformName>([
+  "slack",
+  "discord",
+  "telegram",
+  "github",
+]);
 const OFFICE_KEY_PATTERN =
   /^v1-(slack|discord|telegram|github)-[a-z0-9]+(?:-[a-z0-9]+)*-[a-f0-9]{16}$/;
 
@@ -58,8 +59,8 @@ export function validateOfficeAddress(value: unknown): OfficeAddress {
   return createOfficeAddress(assertPlatformName(value.platform), value.conversationId);
 }
 
-function isPlatformName(value: unknown): value is PlatformName {
-  return typeof value === "string" && PLATFORM_NAMES.has(value as PlatformName);
+export function isPlatformName(value: unknown): value is PlatformName {
+  return typeof value === "string" && PLATFORM_NAMES.has(value);
 }
 
 export function assertPlatformName(value: string): PlatformName {
@@ -126,7 +127,7 @@ export function officeDir(workspaceRoot: string, address: OfficeAddress): string
 }
 
 export function officeStateDir(stateDir: string, address: OfficeAddress): string {
-  return join(stateDir, OFFICE_STATE_DIRNAME, officeKey(address));
+  return join(stateDir, officeStateSubRoot(officeKey(address)));
 }
 
 export function officesNotOwnedBy(offices: readonly Office[], uid: number): string[] {
@@ -140,12 +141,11 @@ export function officesNotOwnedBy(offices: readonly Office[], uid: number): stri
 }
 
 export function sameOffice(left: OfficeAddress, right: OfficeAddress): boolean {
-  const leftAddress = validateOfficeAddress(left);
-  const rightAddress = validateOfficeAddress(right);
-  return (
-    leftAddress.platform === rightAddress.platform &&
-    leftAddress.conversationId === rightAddress.conversationId
-  );
+  return addressMatches(validateOfficeAddress(left), validateOfficeAddress(right));
+}
+
+function addressMatches(a: OfficeAddress, b: OfficeAddress) {
+  return a.platform === b.platform && a.conversationId === b.conversationId;
 }
 
 export function buildGithubConversationId(ref: GithubConversationRef): string {
@@ -155,11 +155,7 @@ export function buildGithubConversationId(ref: GithubConversationRef): string {
 const GITHUB_CONVERSATION_ID_PATTERN = /^GH_([A-Za-z0-9-]+)_(.+)_(\d+)$/;
 
 export function parseGithubConversationId(conversationId: string): GithubConversationRef {
-  const match = GITHUB_CONVERSATION_ID_PATTERN.exec(conversationId);
-  if (!match) {
-    throw new Error(`Not a GitHub conversation id: ${conversationId}`);
-  }
-  const [, owner, repo, number] = match;
+  const [, owner, repo, number] = GITHUB_CONVERSATION_ID_PATTERN.exec(conversationId) ?? [];
   if (owner === undefined || repo === undefined || number === undefined) {
     throw new Error(`Not a GitHub conversation id: ${conversationId}`);
   }
@@ -240,8 +236,7 @@ export const registryWriter = (state: OwnedFileWrite) => (content: string) =>
 export function createWorkspace(options: CreateWorkspaceOptions): Workspace {
   const { root, stateDir, files } = options;
   let registry: OfficeRegistry | undefined;
-  const recorded = new Set<string>();
-  const offices = new Map<string, Office>();
+  const offices = new Map<OfficeKey, Office>();
 
   const workspace: Workspace = Object.freeze({
     root,
@@ -255,8 +250,9 @@ export function createWorkspace(options: CreateWorkspaceOptions): Workspace {
       const existing = offices.get(key);
       if (existing) return existing;
 
+      let recorded = false;
       const dir = join(root, key);
-      const conversationStateDir = join(stateDir, OFFICE_STATE_DIRNAME, key);
+      const conversationStateDir = join(stateDir, officeStateSubRoot(key));
       const office: Office = Object.freeze({
         address: normalized,
         key,
@@ -269,32 +265,13 @@ export function createWorkspace(options: CreateWorkspaceOptions): Workspace {
         stateDir: conversationStateDir,
         workspace,
         eventFiles: () => files.eventRecords(office),
-        bindScheduleRecord(name: string) {
-          if (
-            !name.endsWith(".json") ||
-            name.includes("/") ||
-            name.includes("\\") ||
-            name.includes("..") ||
-            name.includes("\0")
-          )
-            throw new Error("Invalid schedule record name");
-          const ref = "events/" + name;
-          return Object.freeze({
-            create(content: string) {
-              officeFiles(office).state.create(ref, Buffer.from(content));
-            },
-            replace(content: string) {
-              officeFiles(office).state.writeAtomic(ref, Buffer.from(content));
-            },
-          });
-        },
         receiveFiles: (items: readonly IncomingAttachment[]) =>
           saveIncomingAttachments(office, items),
         ensure(): string {
-          if (!recorded.has(key)) {
-            registry ??= new OfficeRegistry(stateDir, { write: registryWriter(files.registry) });
+          if (!recorded) {
+            registry ??= OfficeRegistry.writable(stateDir, files.registry);
             registry.recordOffice(normalized);
-            recorded.add(key);
+            recorded = true;
           }
           ensureRegularOfficeDirectory(dir);
           ensureRegularOfficeDirectory(join(stateDir, OFFICE_STATE_DIRNAME));
@@ -316,11 +293,8 @@ export function createWorkspace(options: CreateWorkspaceOptions): Workspace {
 }
 
 function ensureRegularOfficeDirectory(dir: string): void {
-  let stats;
-  try {
-    stats = lstatSync(dir);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+  const stats = lstatSync(dir, { throwIfNoEntry: false });
+  if (!stats) {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     return;
   }
@@ -344,23 +318,34 @@ interface OfficeRegistryOptions {
   lockTimeoutMs?: number;
 }
 
+function validInstallation(id: unknown): id is number {
+  return typeof id === "number" && Number.isSafeInteger(id) && id > 0;
+}
+function sameInstallation(row: OfficeRecord, prior: OfficeRecord) {
+  return (
+    row.installation === prior.installation &&
+    (row.installation !== undefined || row.login === prior.login)
+  );
+}
+
 export class OfficeRegistry {
-  private readonly stateDir: string;
-  private readonly registryPath: string;
+  private readonly root: string;
   private readonly lockPath: string;
   private readonly write: ((content: string) => void) | undefined;
   private readonly lockTimeoutMs: number;
-  private state: OfficeRegistryState;
+  private offices: readonly OfficeRecord[];
 
   constructor(stateDir: string, options: OfficeRegistryOptions = {}) {
-    this.stateDir = resolve(stateDir);
-    mkdirSync(this.stateDir, { recursive: true, mode: 0o700 });
-    assertRegularDirectory(this.stateDir, "State directory");
-    this.registryPath = resolve(this.stateDir, REGISTRY_FILENAME);
-    this.lockPath = join(this.stateDir, REGISTRY_LOCK_FILENAME);
+    const root = registryRoot(stateDir);
+    this.root = root;
+    this.lockPath = join(root, REGISTRY_LOCK_FILENAME);
     this.write = options.write;
     this.lockTimeoutMs = options.lockTimeoutMs ?? REGISTRY_LOCK_TIMEOUT_MS;
-    this.state = this.readState();
+    this.offices = readOfficeRecords(root);
+  }
+
+  static writable(stateDir: string, files: OwnedFileWrite) {
+    return new OfficeRegistry(stateDir, { write: registryWriter(files) });
   }
 
   recordOffice(address: OfficeAddress): OfficeRecord {
@@ -371,23 +356,17 @@ export class OfficeRegistry {
       const found = this.findOffice(normalized);
       if (found) return found;
       const record: OfficeRecord = Object.freeze({
-        platform: normalized.platform,
-        conversationId: normalized.conversationId,
+        ...normalized,
         recordedAt: new Date().toISOString(),
       });
-      this.replaceState([...this.state.offices, record]);
+      this.replaceState([...this.offices, record]);
       return record;
     });
   }
 
   bindGithub(address: OfficeAddress, installation: number, login: string): boolean {
     const office = validateOfficeAddress(address);
-    if (
-      office.platform !== "github" ||
-      !Number.isSafeInteger(installation) ||
-      installation <= 0 ||
-      !login.trim()
-    )
+    if (office.platform !== "github" || !validInstallation(installation) || !login.trim())
       return false;
     return this.withExclusiveLease(() => {
       const old = this.findOffice(office);
@@ -399,38 +378,27 @@ export class OfficeRegistry {
         installation,
         login,
       };
-      this.replaceState([...this.state.offices.filter((r) => r !== old), row]);
+      this.replaceState([...this.offices.filter((r) => r !== old), row]);
       return true;
     });
   }
   prepareGithub(account: { id: number; login: string }, check: () => void) {
     check();
     const pending = () =>
-      this.state.offices
+      this.offices
         .filter((r) => r.platform === "github" && r.login && r.installation !== account.id)
         .toSorted((a, b) => a.conversationId.localeCompare(b.conversationId));
     const shown = pending(),
       first = shown[0];
     if (!first) return undefined;
-    if (
-      shown.some(
-        (r) =>
-          r.installation !== first.installation ||
-          (r.installation === undefined && r.login !== first.login),
-      )
-    )
+    if (shown.some((row) => !sameInstallation(row, first)))
       throw new Error("Cannot identify a single prior GitHub installation");
     return {
       old: first.login + " (ID " + (first.installation ?? "unknown") + ")",
       offices: shown.map((r) => r.conversationId),
       apply: (verified: { id: number; login: string }) => {
         check();
-        if (
-          verified.id !== account.id ||
-          !Number.isSafeInteger(verified.id) ||
-          verified.id <= 0 ||
-          !verified.login.trim()
-        )
+        if (verified.id !== account.id || !validInstallation(verified.id) || !verified.login.trim())
           return false;
         return this.withExclusiveLease(() => {
           check();
@@ -439,15 +407,13 @@ export class OfficeRegistry {
             rows.length !== shown.length ||
             rows.some(
               (r, i) =>
-                r.conversationId !== shown[i]?.conversationId ||
-                r.installation !== shown[i]?.installation ||
-                (r.installation === undefined && r.login !== shown[i]?.login),
+                r.conversationId !== shown[i]?.conversationId || !sameInstallation(r, first),
             )
           )
             return false;
           const selected = new Set(rows);
           this.replaceState(
-            this.state.offices.map((r) =>
+            this.offices.map((r) =>
               selected.has(r) ? { ...r, installation: verified.id, login: verified.login } : r,
             ),
           );
@@ -457,76 +423,51 @@ export class OfficeRegistry {
     };
   }
   getOffices(): readonly OfficeRecord[] {
-    return this.state.offices;
+    return this.offices;
   }
 
   private findOffice(address: OfficeAddress): OfficeRecord | undefined {
-    return this.state.offices.find(
-      (record) =>
-        record.platform === address.platform && record.conversationId === address.conversationId,
-    );
+    return this.offices.find((record) => addressMatches(record, address));
   }
 
   private replaceState(offices: readonly OfficeRecord[]): void {
-    const candidate = freezeState(offices);
+    const candidate = Object.freeze(offices.map((record) => Object.freeze({ ...record })));
     if (!this.write) throw new Error("Office registry is read-only without bound storage");
-    this.write(`${JSON.stringify(candidate, null, 2)}\n`);
-    this.state = candidate;
+    this.write(`${JSON.stringify({ version: REGISTRY_VERSION, offices: candidate }, null, 2)}\n`);
+    this.offices = candidate;
   }
 
   private withExclusiveLease<T>(operation: () => T): T {
     const release = acquireRegistryLease(this.lockPath, this.lockTimeoutMs);
     try {
-      this.state = this.readState();
+      this.offices = readOfficeRecords(this.root);
       return operation();
     } finally {
       release();
     }
   }
-
-  private readState(): OfficeRegistryState {
-    return readRegistryState(this.registryPath);
-  }
 }
-function readRegistryState(registryPath: string) {
-  let fd: number;
-  try {
-    fd = openSync(registryPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-  } catch (error) {
-    if (isErrno(error, "ENOENT")) return freezeState([]);
-    throw new Error("Cannot open office registry", { cause: error });
-  }
-  let raw: string;
-  try {
-    const stat = fstatSync(fd);
-    if (
-      !stat.isFile() ||
-      stat.nlink !== 1 ||
-      stat.uid !== process.getuid?.() ||
-      (stat.mode & 0o022) !== 0
-    )
-      throw new Error("Unsafe office registry");
-    raw = readFileSync(fd, "utf8");
-  } finally {
-    closeSync(fd);
-  }
+export function readOfficeRecords(directory: string) {
+  const registryPath = join(directory, REGISTRY_FILENAME);
+  const raw = disk.withReaderIfPresent(
+    registryPath,
+    (reader) => {
+      if (!disk.safeStateFile(fstatSync(reader))) throw new Error("Unsafe office registry");
+      return readFileSync(reader, "utf8");
+    },
+    "Cannot open office registry",
+  );
+  if (raw === undefined) return Object.freeze([]);
   let value: unknown;
   try {
     value = JSON.parse(raw);
   } catch (error) {
     throw new Error(`Invalid office registry JSON at ${registryPath}`, { cause: error });
   }
-  return parseRegistryState(value, registryPath);
+  return parseOfficeRecords(value, registryPath);
 }
 
-function freezeState(offices: readonly OfficeRecord[]): OfficeRegistryState {
-  return Object.freeze({
-    version: REGISTRY_VERSION as 1,
-    offices: Object.freeze(offices.map((record) => Object.freeze({ ...record }))),
-  });
-}
-
-export function parseRegistryState(value: unknown, path: string): OfficeRegistryState {
+export function parseOfficeRecords(value: unknown, path: string): readonly OfficeRecord[] {
   if (!isRecord(value) || value.version !== REGISTRY_VERSION || !Array.isArray(value.offices)) {
     throw new Error(`Invalid office registry at ${path}`);
   }
@@ -534,7 +475,7 @@ export function parseRegistryState(value: unknown, path: string): OfficeRegistry
   if (new Set(offices.map((record) => officeKey(record))).size !== offices.length) {
     throw new Error(`Duplicate office record in ${path}`);
   }
-  return freezeState(offices);
+  return Object.freeze(offices);
 }
 
 function parseOfficeRecord(value: unknown, path: string): OfficeRecord {
@@ -550,11 +491,7 @@ function parseOfficeRecord(value: unknown, path: string): OfficeRecord {
   if (
     (login !== undefined &&
       (value.platform !== "github" || typeof login !== "string" || !login.trim())) ||
-    (installation !== undefined &&
-      (typeof installation !== "number" ||
-        !Number.isSafeInteger(installation) ||
-        installation <= 0 ||
-        !login))
+    (installation !== undefined && (!validInstallation(installation) || !login))
   )
     throw new Error(`Invalid GitHub installation in ${path}`);
   return Object.freeze({
@@ -566,16 +503,19 @@ function parseOfficeRecord(value: unknown, path: string): OfficeRecord {
   });
 }
 
-function assertRegularDirectory(path: string, label: string): void {
+function registryRoot(stateDir: string): string {
+  const root = resolve(stateDir);
+  mkdirSync(root, { recursive: true, mode: 0o700 });
   let stat;
   try {
-    stat = lstatSync(path);
+    stat = lstatSync(root);
   } catch (error) {
-    throw new Error(`${label} does not exist: ${path}`, { cause: error });
+    throw new Error(`State directory does not exist: ${root}`, { cause: error });
   }
   if (stat.isSymbolicLink() || !stat.isDirectory()) {
-    throw new Error(`${label} must be a regular directory: ${path}`);
+    throw new Error(`State directory must be a regular directory: ${root}`);
   }
+  return root;
 }
 
 function claimRegistryLock(lockPath: string, token: string): void {
@@ -591,27 +531,21 @@ function claimRegistryLock(lockPath: string, token: string): void {
 function acquireRegistryLease(lockPath: string, timeoutMs: number): () => void {
   const deadline = Date.now() + timeoutMs;
   const token = `${process.pid}:${randomBytes(8).toString("hex")}`;
-
   for (;;) {
     try {
       claimRegistryLock(lockPath, token);
       return () => releaseRegistryLease(lockPath, token);
     } catch (error) {
-      awaitFreeRegistryLock(lockPath, deadline, error);
+      if (errorCode(error) !== "EEXIST") throw error;
+      if (registryLockIsStale(lockPath)) {
+        rmSync(lockPath, { recursive: true, force: true });
+        continue;
+      }
+      if (Date.now() >= deadline)
+        throw new Error(`Timed out acquiring office registry lock: ${lockPath}`, { cause: error });
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, REGISTRY_LOCK_RETRY_MS);
     }
   }
-}
-
-function awaitFreeRegistryLock(lockPath: string, deadline: number, error: unknown): void {
-  if (!isErrno(error, "EEXIST")) throw error;
-  if (registryLockIsStale(lockPath)) {
-    rmSync(lockPath, { recursive: true, force: true });
-    return;
-  }
-  if (Date.now() >= deadline) {
-    throw new Error(`Timed out acquiring office registry lock: ${lockPath}`, { cause: error });
-  }
-  sleepSync(REGISTRY_LOCK_RETRY_MS);
 }
 
 function releaseRegistryLease(lockPath: string, token: string): void {
@@ -620,36 +554,31 @@ function releaseRegistryLease(lockPath: string, token: string): void {
       rmSync(lockPath, { recursive: true, force: true });
     }
   } catch (error) {
-    if (!isErrno(error, "ENOENT")) throw error;
+    if (errorCode(error) !== "ENOENT") throw error;
   }
 }
 
 function registryLockIsStale(lockPath: string): boolean {
-  let ownerKnown = false;
-  let ownerAlive = false;
+  let ownerDead: boolean | undefined;
   try {
     const owner = readFileSync(join(lockPath, "owner"), "utf8").trim();
     const pid = Number(owner.split(":", 1)[0]);
     if (Number.isInteger(pid) && pid > 0) {
-      ownerKnown = true;
+      ownerDead = true;
       try {
         process.kill(pid, 0);
-        ownerAlive = true;
+        ownerDead = false;
       } catch (error) {
-        if (isErrno(error, "EPERM")) ownerAlive = true;
+        if (errorCode(error) === "EPERM") ownerDead = false;
       }
     }
   } catch {}
   try {
     const oldEnough = Date.now() - statSync(lockPath).mtimeMs >= REGISTRY_LOCK_STALE_MS;
-    return ownerKnown ? !ownerAlive : oldEnough;
+    return ownerDead ?? oldEnough;
   } catch {
     return false;
   }
-}
-
-function sleepSync(milliseconds: number): void {
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
 }
 
 import type { OfficeScope, storedOfficeRecords } from "./scope.js";
@@ -689,60 +618,12 @@ export function registeredSlackAddresses<T extends { sessionKey: string }>(
 }
 
 export function bindJobRecovery(workspace: Workspace) {
-  return registeredJobJournals({
-    state: workspace.stateDir,
-    recoveryRegistry: (root) => readRegistryState(join(root, REGISTRY_FILENAME)).offices,
-    officeKey,
-    replaceJournal: (key, content) =>
-      bound(workspace).officeState(key).writeAtomic(JOB_JOURNAL_FILENAME, Buffer.from(content)),
-  });
+  return registeredJobJournals(workspace.stateDir, (key, content) =>
+    bound(workspace).officeState(key).writeAtomic(JOB_JOURNAL_FILENAME, Buffer.from(content)),
+  );
 }
 
 import type { pinEventRecordRoot } from "./registered-file.js";
-export function bindSchedulePublication<F>(
-  workspace: Workspace,
-  registered: (office: OfficeAddress, installation: string) => boolean,
-  open: (dir: string, identity: string) => { publish(name: string, write: () => void): F },
-) {
-  const root = lstatSync(workspace.stateDir, { bigint: true });
-  const identity = `${root.dev}:${root.ino}`;
-  return (
-    lookup: (
-      record: object,
-    ) => { office: OfficeAddress; owner: string; peer: string; installation: string } | undefined,
-  ) =>
-    (record: object) => {
-      const facts = lookup(record);
-      if (
-        !facts ||
-        !facts.owner ||
-        facts.owner !== facts.peer ||
-        !registered(facts.office, facts.installation)
-      )
-        throw new Error("No live private schedule registration");
-      const office = workspace.office(facts.office);
-      office.ensure();
-      const files = open(join(office.stateDir, "events"), identity);
-      return Object.freeze({
-        address: office.address,
-        publish(name: string, content: string) {
-          const live = lookup(record);
-          if (
-            !live ||
-            live.installation !== facts.installation ||
-            !registered(office.address, live.installation) ||
-            live.owner !== facts.owner ||
-            live.peer !== facts.peer ||
-            !sameOffice(live.office, office.address)
-          )
-            throw new Error("Schedule registration expired");
-          const writer = office.bindScheduleRecord(name);
-          return files.publish(name, () => writer.create(content));
-        },
-      });
-    };
-}
-
 interface StoredSchedule {
   readonly filename: string;
   readonly file: { readonly content: string; current(): boolean; retire(): void };
@@ -754,32 +635,16 @@ export function bindScheduleRecovery<T extends StoredSchedule>(
   const root = workspace.stateDir;
   mkdirSync(root, { recursive: true, mode: 0o700 });
   const initial = lstatSync(root, { bigint: true });
-  if (
-    !initial.isDirectory() ||
-    initial.uid !== BigInt(process.getuid!()) ||
-    (initial.mode & 0o022n) !== 0n
-  )
-    throw new Error("Unsafe schedule installation");
+  if (!disk.safeStateDirectory(initial)) throw new Error("Unsafe schedule installation");
   function recover(skipLeafReadDenied: boolean) {
-    const fd = openSync(root, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
-    try {
-      const actual = fstatSync(fd, { bigint: true });
-      if (
-        actual.dev !== initial.dev ||
-        actual.ino !== initial.ino ||
-        actual.uid !== initial.uid ||
-        actual.mode !== initial.mode
-      )
-        throw new Error("Schedule installation changed");
-      const pinned = descriptorDirectory(fd);
-      const offices = readRegistryState(join(pinned, REGISTRY_FILENAME)).offices;
+    return disk.withDirectory(root, (fd, actual) => {
+      if (!disk.sameBinding(actual, initial)) throw new Error("Schedule installation changed");
+      const pinned = disk.descriptorDirectory(fd);
+      const offices = readOfficeRecords(pinned);
       let accessDenied = false;
       const unsafe: UnsafeScheduleFile[] = [];
       const records = offices.flatMap((address) => {
-        const scan = read(
-          join(officeStateDir(root, address), "events"),
-          `${actual.dev}:${actual.ino}`,
-        );
+        const scan = read(join(officeStateDir(root, address), "events"), disk.inodeId(actual));
         if ("leafReadDenied" in scan) {
           if (!skipLeafReadDenied) throw scan.leafReadDenied;
           accessDenied = true;
@@ -790,9 +655,7 @@ export function bindScheduleRecovery<T extends StoredSchedule>(
         return scan.records.map((record) => ({ address, record }));
       });
       return { records, accessDenied, unsafe };
-    } finally {
-      closeSync(fd);
-    }
+    });
   }
   return Object.assign(
     function () {
@@ -803,9 +666,5 @@ export function bindScheduleRecovery<T extends StoredSchedule>(
   );
 }
 export function listRegisteredOffices(stateDir: string): readonly OfficeRecord[] {
-  return new OfficeRegistry(stateDir).getOffices();
-}
-
-function isErrno(error: unknown, code: string): error is NodeJS.ErrnoException {
-  return error instanceof Error && "code" in error && error.code === code;
+  return readOfficeRecords(registryRoot(stateDir));
 }

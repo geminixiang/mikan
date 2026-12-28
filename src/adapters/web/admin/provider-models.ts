@@ -4,10 +4,8 @@ import { Type } from "typebox";
 import type { MikanModels } from "../../../harness/models.js";
 import { parseJsonSchemaValue } from "../../../file-guards.js";
 
-type AdminModelStatus = "available" | "unverified";
-
 interface AdminModelAccessStatus {
-  status: AdminModelStatus;
+  status: "available" | "unverified";
 }
 
 const CACHE_TTL_MS = 5 * 60 * 1000;
@@ -26,17 +24,22 @@ const ModelListSchema = Type.Object({
 
 export async function resolveAdminModelAccessStatuses(
   registry: MikanModels,
-  models: Model<Api>[],
+  models: readonly Model<Api>[],
 ): Promise<Map<string, AdminModelAccessStatus>> {
   const result = new Map<string, AdminModelAccessStatus>();
-  const byProvider = groupModelsByProvider(models);
+  const byProvider = new Map<string, Model<Api>[]>();
+  for (const model of models) {
+    const group = byProvider.get(model.provider) ?? [];
+    group.push(model);
+    byProvider.set(model.provider, group);
+  }
 
   await Promise.all(
-    [...byProvider.entries()].map(async ([provider, providerModels]) => {
-      const providerModelIds = await fetchProviderModelIds(registry, provider, providerModels);
+    [...byProvider].map(async ([provider, providerModels]) => {
+      const ids = await fetchProviderModelIds(registry, provider, providerModels);
       for (const model of providerModels) {
-        result.set(modelKey(model.provider, model.id), {
-          status: modelIsListed(providerModelIds, model.id) ? "available" : "unverified",
+        result.set(`${model.provider}/${model.id}`, {
+          status: ids && (ids.size === 0 || ids.has(model.id)) ? "available" : "unverified",
         });
       }
     }),
@@ -45,24 +48,10 @@ export async function resolveAdminModelAccessStatuses(
   return result;
 }
 
-function modelKey(provider: string, id: string): string {
-  return `${provider}/${id}`;
-}
-
-function groupModelsByProvider(models: Model<Api>[]): Map<string, Model<Api>[]> {
-  const groups = new Map<string, Model<Api>[]>();
-  for (const model of models) {
-    const group = groups.get(model.provider) ?? [];
-    group.push(model);
-    groups.set(model.provider, group);
-  }
-  return groups;
-}
-
 async function fetchProviderModelIds(
   registry: MikanModels,
   provider: string,
-  models: Model<Api>[],
+  models: readonly Model<Api>[],
 ): Promise<Set<string> | undefined> {
   if (provider !== "openai" && provider !== "anthropic") return new Set<string>();
   const [baseUrl, ...otherRoutes] = new Set(models.map((model) => model.baseUrl));
@@ -79,65 +68,33 @@ async function fetchProviderModelIds(
   if (cached && cached.expiresAt > Date.now()) return cached.modelIds;
 
   try {
-    const modelIds =
+    const headers: Record<string, string> =
       provider === "openai"
-        ? await fetchOpenAiModelIds(endpoint.href, apiKey)
-        : await fetchAnthropicModelIds(endpoint.href, apiKey);
-    providerModelsCache.set(cacheKey, {
-      expiresAt: Date.now() + CACHE_TTL_MS,
-      modelIds,
+        ? { Authorization: `Bearer ${apiKey}` }
+        : { "anthropic-version": "2023-06-01", "x-api-key": apiKey };
+    const response = await fetch(endpoint.href, {
+      headers,
+      redirect: "error",
+      signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
     });
+    if (!response.ok) return undefined;
+    const body = parseJsonSchemaValue(
+      await response.text(),
+      ModelListSchema,
+      (detail) => `${provider} models response is malformed: ${detail}`,
+    );
+    const modelIds = new Set(
+      body.data
+        ?.map((model) => model.id)
+        .filter((id): id is string => typeof id === "string" && id.length > 0),
+    );
+    providerModelsCache.set(cacheKey, { expiresAt: Date.now() + CACHE_TTL_MS, modelIds });
     return modelIds;
   } catch {
     return undefined;
   }
 }
 
-async function fetchOpenAiModelIds(url: string, apiKey: string): Promise<Set<string>> {
-  const response = await fetchWithTimeout(url, {
-    headers: { Authorization: `Bearer ${apiKey}` },
-  });
-  if (!response.ok) throw new Error(`OpenAI models request failed: ${response.status}`);
-  return readModelIds(response, "OpenAI");
-}
-
-async function fetchAnthropicModelIds(url: string, apiKey: string): Promise<Set<string>> {
-  const response = await fetchWithTimeout(url, {
-    headers: {
-      "anthropic-version": "2023-06-01",
-      "x-api-key": apiKey,
-    },
-  });
-  if (!response.ok) throw new Error(`Anthropic models request failed: ${response.status}`);
-  return readModelIds(response, "Anthropic");
-}
-
-async function readModelIds(response: Response, provider: string): Promise<Set<string>> {
-  const body = parseJsonSchemaValue(
-    await response.text(),
-    ModelListSchema,
-    (detail) => `${provider} models response is malformed: ${detail}`,
-  );
-  return new Set((body.data ?? []).map((model) => model.id).filter(isString));
-}
-
-function fetchWithTimeout(url: string, init: RequestInit): Promise<Response> {
-  return fetch(url, { ...init, redirect: "error", signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) });
-}
-
-function modelIsListed(
-  providerModelIds: Set<string> | undefined,
-  registryModelId: string,
-): boolean {
-  return providerModelIds
-    ? providerModelIds.size === 0 || providerModelIds.has(registryModelId)
-    : false;
-}
-
 function hashApiKey(apiKey: string): string {
   return createHash("sha256").update(apiKey).digest("hex").slice(0, 16);
-}
-
-function isString(value: unknown): value is string {
-  return typeof value === "string" && value.length > 0;
 }

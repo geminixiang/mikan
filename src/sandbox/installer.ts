@@ -1,5 +1,5 @@
 import { isRecord } from "../unknown-values.js";
-import { workspaceLabel } from "./bridges.js";
+import * as oci from "./oci.js";
 import { startRelay } from "./github-attachment.js";
 import type { ContainerMount } from "./types.js";
 
@@ -58,12 +58,9 @@ function sameMounts(reported: unknown, mounts: readonly ContainerMount[]) {
   );
 }
 async function verified(options: InstallerOptions, id: string) {
-  const { stdout } = await options.run([
-    "inspect",
-    "-f",
-    "{{.Image}}\t{{.HostConfig.NetworkMode}}\t{{json .Mounts}}",
-    id,
-  ]);
+  const { stdout } = await options.run(
+    oci.inspectFields(id, "{{.Image}}", "{{.HostConfig.NetworkMode}}", "{{json .Mounts}}"),
+  );
   const [image, network, mounts] = stdout.trim().split("\t");
   return (
     image === options.image &&
@@ -87,12 +84,9 @@ export async function startInstaller(options: InstallerOptions) {
     "--read-only",
     "--tmpfs",
     "/tmp",
-    "--label",
-    `${installerLabel}=${token}`,
-    "--label",
-    `${workspaceLabel}=${options.owner}`,
+    ...oci.labelArgs([`${installerLabel}=${token}`, `${oci.workspaceLabel}=${options.owner}`]),
     ...options.isolation,
-    ...mounts.flatMap((m) => ["-v", `${m.source}:${m.target}${m.readOnly ? ":ro" : ""}`]),
+    ...oci.mountArgs(mounts),
     "--workdir",
     options.workdir,
     "--entrypoint",
@@ -105,7 +99,7 @@ export async function startInstaller(options: InstallerOptions) {
   const remove = async () => {
     await (removal ??= run(["rm", "-f", id]));
   };
-  if (!/^[a-f0-9]{64}$/.test(id)) throw Error("Invalid installer container ID");
+  if (!oci.isInstanceId(id)) throw Error("Invalid installer container ID");
   if (!(await verified(options, id).catch(() => false))) {
     await remove();
     throw Error("Unverified installer");
@@ -132,19 +126,13 @@ export async function startInstaller(options: InstallerOptions) {
 }
 export async function sweepInstallers(run: Run, owner: string) {
   let removed = 0;
-  const listed = await run([
-    "ps",
-    "-aq",
-    "--no-trunc",
-    "--filter",
-    `label=${installerLabel}`,
-    "--filter",
-    `label=${workspaceLabel}=${owner}`,
-  ]).catch(() => ({ stdout: "" }));
+  const filters = oci.labelFilters([installerLabel, `${oci.workspaceLabel}=${owner}`]);
+  const listed = await run(["ps", "-aq", "--no-trunc", ...filters]).catch(() => ({ stdout: "" }));
   for (const id of listed.stdout.split("\n").map((line) => line.trim())) {
-    if (!/^[a-f0-9]{64}$/.test(id)) continue;
-    const format = `{{index .Config.Labels "${installerLabel}"}}\t{{index .Config.Labels "${workspaceLabel}"}}`;
-    const labels = await run(["inspect", "-f", format, id]).catch(() => undefined);
+    if (!oci.isInstanceId(id)) continue;
+    const labels = await run(
+      oci.inspectFields(id, oci.labelField(installerLabel), oci.labelField(oci.workspaceLabel)),
+    ).catch(() => undefined);
     const [token, workspace] = labels?.stdout.trim().split("\t") ?? [];
     if (!token || workspace !== owner) continue;
     await run(["rm", "-f", id]);

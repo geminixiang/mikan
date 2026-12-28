@@ -13,6 +13,14 @@ const MISSED_MENTION_WINDOW_SECONDS = 60 * 60;
 const USER_MESSAGE_SUBTYPES = new Set([undefined, "file_share"]);
 const BOT_MESSAGE_SUBTYPES = new Set([...USER_MESSAGE_SUBTYPES, "bot_message"]);
 
+export function isSlackSharedChannelType(channelType: unknown): boolean {
+  return ["channel", "group", "mpim"].includes(String(channelType));
+}
+
+export function escapeSlackText(text: string): string {
+  return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+}
+
 export function unescapeSlackText(text: string): string {
   return text.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
 }

@@ -1,3 +1,4 @@
+import { choiceParameter, textToolResult } from "./host-fn-tool.js";
 import type { ToolRegistration } from "@earendil-works/pi-durable";
 import { Type, type Static } from "typebox";
 import {
@@ -16,10 +17,10 @@ const entrySchema = Type.Any({
 });
 
 const questionSchema = Type.Object({
-  type: Type.Union([Type.Literal("boolean"), Type.Literal("choice"), Type.Literal("score")], {
-    description:
-      "boolean: yes/no, answered as a probability 0-1. choice: pick one option from a set; answered with a probability per option and a confidence. score: place the state on an ordered rubric; answered with a score (fractional between levels) and a confidence.",
-  }),
+  type: choiceParameter(
+    ["boolean", "choice", "score"],
+    "boolean: yes/no, answered as a probability 0-1. choice: pick one option from a set; answered with a probability per option and a confidence. score: place the state on an ordered rubric; answered with a score (fractional between levels) and a confidence.",
+  ),
   instructions: entrySchema,
   criteria: Type.Optional(
     Type.Any({
@@ -108,20 +109,9 @@ export function createJevTool(): ToolRegistration<typeof jevSchema> {
         throw error;
       }
 
-      return {
-        output: [
-          {
-            type: "text" as const,
-            text: JSON.stringify(
-              { answers: result.answers, model: result.model, usage: result.usage },
-              null,
-              2,
-            ),
-          },
-        ],
-        details: undefined,
-        usage: result.spend,
-      };
+      const { answers, model, usage, spend } = result;
+      const text = JSON.stringify({ answers, model, usage }, null, 2);
+      return { ...textToolResult(text), usage: spend };
     },
   };
 }

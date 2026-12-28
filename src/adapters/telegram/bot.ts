@@ -5,27 +5,25 @@ import {
   telegramPlainParts,
   telegramTypingRefreshMs,
 } from "../response-parts.js";
-import type { NativeDelivery, NativeRecovery, WorkSignal } from "../types.js";
-import { connectChatReceipt } from "../chat-receipt.js";
-import { connectPublicListener } from "../public-occurrence.js";
+import type { NativeDelivery, NativeRecovery, ConfirmChatReply } from "../types.js";
+import { createChatIntake } from "../chat-intake.js";
+import { publicEventFields } from "../public-occurrence.js";
 import { OWNER_BUTTON_PREFIX, nativeOwnerButton, nativeButtonValue } from "../owner-button.js";
 import { connectNativeReceipts, nativeDisplay } from "../native-receipts.js";
-import type { ConfirmChatReply } from "../types.js";
 import { basename } from "node:path";
 import { Api, Bot as GrammyMessagingBot, InputFile } from "grammy";
 import type { CallbackQuery, InlineKeyboardMarkup, Message } from "grammy/types";
 import type { MessagingEventHandler, MessagingInfo, MessagingBot } from "../../runtime/types.js";
-import type { ConversationKind } from "../../office/types.js";
-import type { TelegramClient, TelegramEvent, TelegramMessagingBotOptions } from "./types.js";
+import type { ConversationKind, NativeChatMessage } from "../../office/types.js";
+import type {
+  TelegramClient,
+  TelegramEvent,
+  TelegramMessagingBotOptions,
+  TelegramUpdateHandler,
+} from "./types.js";
 import * as log from "../../log.js";
 import { makeThreadSessionKey, resolveChatSessionKey } from "../../sessions/session-key.js";
-import {
-  MessagingQueueMap,
-  MessagingIntakeTracker,
-  downloadUrlToFile,
-  withRetry,
-  shortNameToUnicodeEmoji,
-} from "../shared.js";
+import { downloadUrlToFile, withRetry, shortNameToUnicodeEmoji } from "../shared.js";
 import type { IncomingAttachment, SavedAttachments } from "../../office/types.js";
 import { enrollmentCommandOf } from "../enrollment-commands.js";
 import {
@@ -34,7 +32,6 @@ import {
   isOrdinaryControl,
   isRetiredNewCommand,
 } from "../commands/manifest.js";
-import { processMessageIntake } from "../intake.js";
 import { createTelegramResponder } from "./context.js";
 import {
   tappedKeyboard,
@@ -46,19 +43,23 @@ import { createOfficeAddress } from "../../office/index.js";
 import { errorMessage } from "../../unknown-values.js";
 
 function telegramIsRateLimited(err: Error): boolean {
-  return (err as { error_code?: number }).error_code === 429;
+  return "error_code" in err && err.error_code === 429;
 }
 
 const telegramRetry = <T>(fn: () => Promise<T>): Promise<T> =>
   withRetry(fn, { isRateLimited: telegramIsRateLimited });
 
+function validId(id: number | undefined) {
+  return id !== undefined && Number.isSafeInteger(id) && id > 0;
+}
+
 function positiveMessageId(value: string | null) {
   const id = Number(value);
-  return Number.isSafeInteger(id) && id > 0 && String(id) === value ? id : undefined;
+  return validId(id) && String(id) === value ? id : undefined;
 }
 
 function confirmedMessageId(chatId: number, sent: Pick<Message, "chat" | "message_id">): number {
-  if (sent.chat?.id !== chatId || !Number.isSafeInteger(sent.message_id) || sent.message_id <= 0)
+  if (sent.chat?.id !== chatId || !validId(sent.message_id))
     throw new Error("Telegram did not confirm a reply in this chat");
   return sent.message_id;
 }
@@ -91,8 +92,7 @@ interface PrivateReplyTarget {
 function isPrivateReplyReceipt(sent: Message, chatId: number, topic: number | undefined) {
   return (
     sent?.chat?.id === chatId &&
-    Number.isSafeInteger(sent.message_id) &&
-    sent.message_id > 0 &&
+    validId(sent.message_id) &&
     (topic === undefined || sent.message_thread_id === topic)
   );
 }
@@ -100,8 +100,7 @@ function isPrivateReplyReceipt(sent: Message, chatId: number, topic: number | un
 function fromNativeHuman(msg: Message) {
   return (
     msg.from?.is_bot === false &&
-    Number.isSafeInteger(msg.from.id) &&
-    msg.from.id > 0 &&
+    validId(msg.from.id) &&
     !msg.via_bot &&
     !msg.sender_chat &&
     !msg.forward_origin &&
@@ -111,65 +110,64 @@ function fromNativeHuman(msg: Message) {
 }
 
 function telegramOccurrence(update: number | undefined, message: number) {
-  return update !== undefined &&
-    Number.isSafeInteger(update) &&
-    update >= 0 &&
-    Number.isSafeInteger(message) &&
-    message > 0
+  return update !== undefined && Number.isSafeInteger(update) && update >= 0 && validId(message)
     ? JSON.stringify([update, message])
     : undefined;
 }
+type MessageFields = Required<
+  Pick<NativeChatMessage, "channel" | "direct" | "sessionKey" | "ts" | "user" | "userName" | "text">
+> & { thread?: string };
 interface MessageContext {
   nativeId: string | undefined;
   msg: Message;
-  text: string;
-  chatId: string;
-  chatType: string;
-  conversationKind: ConversationKind;
-  userId: string;
-  userName: string;
-  msgId: string;
-  threadTs: string | undefined;
-  sessionKey: string;
+  chatType: Message["chat"]["type"];
+  fields: MessageFields;
 }
 
-function richMessage(markdown: string): { markdown: string } {
-  return { markdown };
+type SessionEvent = TelegramEvent & { sessionKey: string };
+
+function telegramEvent(type: TelegramEvent["type"], fields: MessageFields): SessionEvent {
+  const { channel, direct, thread, ...message } = fields;
+  return {
+    type,
+    address: createOfficeAddress("telegram", channel),
+    conversationKind: direct ? "direct" : "shared",
+    thread_ts: thread,
+    ...message,
+  };
 }
 
-function withKeyboard<T extends object>(
-  other: T | undefined,
-  keyboard: InlineKeyboardMarkup | undefined,
-): (T & { reply_markup?: InlineKeyboardMarkup })[] {
-  if (!keyboard) return other ? [other] : [];
-  return [{ ...other, reply_markup: keyboard } as T & { reply_markup: InlineKeyboardMarkup }];
+function topicOptions(topic?: number) {
+  return topic === undefined ? {} : { message_thread_id: topic };
+}
+
+function replyOptions(message_id: number, topic?: number) {
+  return { ...topicOptions(topic), reply_parameters: { message_id } };
+}
+
+function withKeyboard(keyboard?: InlineKeyboardMarkup) {
+  return keyboard ? [{ reply_markup: keyboard }] : [];
 }
 
 export class TelegramMessagingBot implements MessagingBot {
   private client: TelegramClient;
   private readonly privateTextApi: TelegramClient["api"];
-  private handler: MessagingEventHandler;
   private botToken: string;
   readonly #connect: TelegramMessagingBotOptions["connectLive"];
   #capture: Awaited<ReturnType<typeof connectNativeReceipts>> | undefined;
   private botUserId: string | null = null;
   private botUsername: string | null = null;
-  private stopped = false;
-  private lifetime = new AbortController();
-  private readonly queues = new MessagingQueueMap("Telegram");
-  private intake = new MessagingIntakeTracker("Telegram");
+  readonly #chat;
   private startupTime: number = 0;
   private readonly onPollingFailure: (error: Error) => void;
 
-  readonly #record: ReturnType<typeof connectChatReceipt>;
-  readonly #publicReceipt: ReturnType<typeof connectPublicListener> | undefined;
   constructor(handler: MessagingEventHandler, options: TelegramMessagingBotOptions) {
-    options.installNoticeTarget?.(
-      this.queues.noticeTarget({
+    this.#chat = createChatIntake(
+      {
         platform: "telegram",
-        installation: () => this.botUserId,
-        closed: () => this.stopped,
-        kind: this.conversationKindOf.bind(this),
+        bot: this,
+        handler,
+        installed: () => this.botUserId,
         post: async (channel, text) => {
           for (const part of telegramNoticeParts(text)) {
             await this.postMessage(channel, part);
@@ -177,15 +175,9 @@ export class TelegramMessagingBot implements MessagingBot {
         },
         postInThread: (channel, thread, text) =>
           this.postReply(Number(channel), Number(thread), text),
-      }),
+      },
+      options,
     );
-    this.#publicReceipt = options.connectPublic
-      ? connectPublicListener("telegram", options.connectPublic, () => this.botUserId)
-      : undefined;
-    this.#record = connectChatReceipt(options.installIntake, () =>
-      this.stopped ? null : this.botUserId,
-    );
-    this.handler = handler;
     this.botToken = options.token;
     this.#connect = options.connectLive;
     this.client = options.client ?? new GrammyMessagingBot(options.token);
@@ -197,21 +189,14 @@ export class TelegramMessagingBot implements MessagingBot {
     });
   }
 
-  private privateReply({
-    channel,
-    topic,
-    replyTo,
-    signal,
-  }: PrivateReplyTarget): NativeDelivery["reply"] {
+  private privateReply(target: PrivateReplyTarget): NativeDelivery["reply"] {
+    const { channel, topic, replyTo, signal } = target;
     return async (text, confirm, refused) => {
       signal.throwIfAborted();
       const api = refused ? this.privateTextApi : this.client.api;
       let sent: Message;
       try {
-        sent = await api.sendMessage(channel, text, {
-          ...(topic !== undefined ? { message_thread_id: topic } : {}),
-          reply_parameters: { message_id: replyTo },
-        });
+        sent = await api.sendMessage(channel, text, replyOptions(replyTo, topic));
       } catch (error) {
         if (refused && error instanceof PrivateSendRefused) return refused();
         throw error;
@@ -228,17 +213,29 @@ export class TelegramMessagingBot implements MessagingBot {
     };
   }
 
-  private privateRoute(signal: AbortSignal): NonNullable<NativeRecovery["locate"]> {
+  private privateRoute(signal: AbortSignal): NativeRecovery["locate"] {
     return async (channel, thread, occurrence) => {
       const topic = thread?.startsWith("topic-") ? Number(thread.slice(6)) : undefined;
-      if (topic !== undefined && (!Number.isSafeInteger(topic) || topic <= 0)) return undefined;
+      if (topic !== undefined && !validId(topic)) return undefined;
       const chat = await this.client.api.getChat?.(channel);
       if (chat?.type !== "private" || String(chat.id) !== channel) return undefined;
       return {
         peer: String(chat.id),
-        postDiagnostic: (text, _message, active) =>
-          this.privateDiagnostic(chat.id, topic, text, () => active() && !signal.aborted),
-        signal: (kind, active) => this.privateWorkSignal(chat.id, topic, occurrence, kind, active),
+        postDiagnostic: async (text, _message, active) => {
+          for (const markdown of privateResponseParts("telegram", text)) {
+            if (!active() || signal.aborted) return;
+            await this.client.api.sendRichMessage(chat.id, { markdown }, topicOptions(topic));
+          }
+        },
+        signal: async (kind, active) => {
+          if (this.#chat.stopped || !active()) return;
+          if (kind === "typing")
+            await this.client.api.sendChatAction(chat.id, "typing", topicOptions(topic));
+          if (kind === "acknowledge")
+            await this.client.api.setMessageReaction(chat.id, Number(occurrence), [
+              { type: "emoji", emoji: "🫡" },
+            ]);
+        },
         editPreview: (message, text, buttons) =>
           this.editPrivatePreview(chat.id, topic, message, text, buttons),
         reply: this.privateReply({ channel: chat.id, topic, replyTo: Number(occurrence), signal }),
@@ -246,10 +243,7 @@ export class TelegramMessagingBot implements MessagingBot {
     };
   }
   async start(): Promise<void> {
-    this.stopped = false;
-    this.lifetime.abort();
-    this.lifetime = new AbortController();
-    const { signal } = this.lifetime;
+    const signal = this.#chat.start();
     const me = await this.client.api.getMe();
     this.botUserId = String(me.id);
     if (this.#connect)
@@ -264,7 +258,7 @@ export class TelegramMessagingBot implements MessagingBot {
         locateFile: async ({ office, peer, kind, thread, occurrence }) => {
           const chat = await this.client.api.getChat?.(office);
           if (
-            this.stopped ||
+            this.#chat.stopped ||
             this.botUserId !== String(me.id) ||
             !chat ||
             String(chat.id) !== office
@@ -284,10 +278,7 @@ export class TelegramMessagingBot implements MessagingBot {
             const sent = await this.client.api.sendDocument(
               chat.id,
               new InputFile(Buffer.from(bytes), filename),
-              {
-                ...(topic !== undefined ? { message_thread_id: topic } : {}),
-                reply_parameters: { message_id: reply },
-              },
+              replyOptions(reply, topic),
             );
             confirmedMessageId(chat.id, sent);
             if (
@@ -301,9 +292,11 @@ export class TelegramMessagingBot implements MessagingBot {
         deliverSharedFailure: async (channel, thread, occurrence, text, topic) => {
           if (topic === "telegram-topic")
             return this.#postTopicNotice(channel, Number(thread), Number(occurrence), text);
-          const sent = await this.client.api.sendMessage(channel, text, {
-            reply_parameters: { message_id: Number(thread ?? occurrence) },
-          });
+          const sent = await this.client.api.sendMessage(
+            channel,
+            text,
+            replyOptions(Number(thread ?? occurrence)),
+          );
           confirmedMessageId(Number(channel), sent);
         },
         locate: this.privateRoute(signal),
@@ -312,12 +305,12 @@ export class TelegramMessagingBot implements MessagingBot {
     this.startupTime = Date.now();
 
     await this.client.api.setMyCommands(telegramCommandMenu());
-    if (this.stopped) return;
+    if (this.#chat.stopped) return;
 
     this.setupEventHandlers();
 
     this.client.start().catch((err: unknown) => {
-      if (this.stopped) return;
+      if (this.#chat.stopped) return;
       this.onPollingFailure(err instanceof Error ? err : new Error(String(err)));
     });
 
@@ -325,40 +318,6 @@ export class TelegramMessagingBot implements MessagingBot {
     log.logInfo(`Telegram bot started as @${this.botUsername ?? this.botUserId}`);
   }
 
-  private async privateWorkSignal(
-    chatId: number,
-    topic: number | undefined,
-    occurrence: string,
-    kind: WorkSignal,
-    active: () => boolean,
-  ) {
-    if (this.stopped || !active()) return;
-    if (kind === "typing")
-      await this.client.api.sendChatAction(
-        chatId,
-        "typing",
-        topic === undefined ? {} : { message_thread_id: topic },
-      );
-    if (kind === "acknowledge")
-      await this.client.api.setMessageReaction(chatId, Number(occurrence), [
-        { type: "emoji", emoji: "🫡" },
-      ]);
-  }
-  private async privateDiagnostic(
-    chat: number,
-    topic: number | undefined,
-    text: string,
-    active: () => boolean,
-  ) {
-    for (const part of privateResponseParts("telegram", text)) {
-      if (!active()) return;
-      await this.client.api.sendRichMessage(
-        chat,
-        richMessage(part),
-        topic === undefined ? {} : { message_thread_id: topic },
-      );
-    }
-  }
   private async editPrivatePreview(
     channel: number,
     topic: number | undefined,
@@ -366,7 +325,7 @@ export class TelegramMessagingBot implements MessagingBot {
     text: string,
     buttons?: readonly string[],
   ) {
-    if (this.stopped) throw Error("Telegram stopped");
+    if (this.#chat.stopped) throw Error("Telegram stopped");
     try {
       const keyboard = buttons?.length
         ? suggestedReplyKeyboard(
@@ -380,7 +339,7 @@ export class TelegramMessagingBot implements MessagingBot {
         channel,
         Number(message),
         text,
-        ...withKeyboard(undefined, keyboard),
+        ...withKeyboard(keyboard),
       );
       if (
         typeof edited !== "object" ||
@@ -401,20 +360,12 @@ export class TelegramMessagingBot implements MessagingBot {
         throw err;
     }
   }
-  async stop(): Promise<void> {
-    this.stopped = true;
-    this.lifetime.abort();
-    try {
-      await this.client.stop();
-    } finally {
-      await this.intake.close();
-      await this.queues.close();
-    }
+  stop() {
+    return this.#chat.stop(() => this.client.stop());
   }
 
   async postMessage(channel: string, text: string): Promise<string> {
-    const result = await this.postMessageRaw(parseInt(channel), text);
-    return String(result);
+    return String(await this.postMessageRaw(parseInt(channel), text));
   }
 
   async addReaction(channel: string, messageTs: string, emoji: string): Promise<void> {
@@ -436,13 +387,11 @@ export class TelegramMessagingBot implements MessagingBot {
         await this.client.api.editMessageText(
           parseInt(channel),
           parseInt(ts),
-          richMessage(text),
-          ...withKeyboard(undefined, keyboard),
+          { markdown: text },
+          ...withKeyboard(keyboard),
         );
       } catch (err) {
-        const msg = errorMessage(err);
-        if (msg.includes("message is not modified")) return;
-        throw err;
+        if (!errorMessage(err).includes("message is not modified")) throw err;
       }
     });
   }
@@ -453,41 +402,28 @@ export class TelegramMessagingBot implements MessagingBot {
 
   async #submitDirect(
     mc: MessageContext,
-    receipt: {
-      hasAttachments: boolean;
-      materialize(): Promise<SavedAttachments["saved"] | undefined>;
-    },
+    receipt: Pick<NativeDelivery, "hasAttachments" | "materialize">,
   ): Promise<boolean> {
-    if (!this.#capture || mc.chatType !== "private") return false;
-    const { signal } = this.lifetime;
-    const { msg, chatId, msgId, userId, threadTs } = mc;
+    if (!this.#capture || !mc.fields.direct) return false;
+    const { signal } = this.#chat;
+    const { msg, fields } = mc;
+    const { channel: chatId, user, ts, thread } = fields;
     if (!this.botUserId || !fromNativeHuman(msg)) return true;
-    if (isOrdinaryControl(this.cleanText(mc.text))) return false;
-    const copy = structuredClone(msg);
-    const topic = copy.is_topic_message ? copy.message_thread_id : undefined;
-    const target = {
-      ...(topic !== undefined ? { message_thread_id: topic } : {}),
-      reply_parameters: { message_id: copy.message_id },
-    };
+    const cleaned = this.cleanText(fields.text);
+    if (isOrdinaryControl(cleaned)) return false;
+    const { message_id: replyTo, is_topic_message, message_thread_id } = structuredClone(msg);
+    const topic = is_topic_message ? message_thread_id : undefined;
     await this.#capture(
+      this.#chat.direct(this.botUserId, { channel: chatId, user, peer: chatId, occurrence: ts }),
       {
-        office: createOfficeAddress("telegram", chatId),
-        installation: this.botUserId,
-        user: userId,
-        peer: chatId,
-        kind: "direct",
-        occurrence: msgId,
-        origin: "own_message",
-      },
-      {
-        text: this.cleanText(mc.text),
-        thread: topic !== undefined ? `topic-${topic}` : (threadTs ?? null),
+        text: cleaned,
+        thread: topic !== undefined ? `topic-${topic}` : (thread ?? null),
         hasAttachments: receipt.hasAttachments,
         materialize: receipt.materialize,
         replyWithButton: async (text, button) => {
           signal.throwIfAborted();
           const posted = await this.client.api.sendMessage(chatId, text, {
-            ...target,
+            ...replyOptions(replyTo, topic),
             reply_markup: {
               inline_keyboard: [
                 [{ text: button.actionId, callback_data: nativeButtonValue(button) }],
@@ -501,7 +437,7 @@ export class TelegramMessagingBot implements MessagingBot {
             throw new Error("Telegram did not confirm the owner button");
           return { channel: String(posted.chat.id), message: String(posted.message_id) };
         },
-        reply: this.privateReply({ channel: chatId, topic, replyTo: copy.message_id, signal }),
+        reply: this.privateReply({ channel: chatId, topic, replyTo, signal }),
       },
     );
     return true;
@@ -520,11 +456,8 @@ export class TelegramMessagingBot implements MessagingBot {
   }
 
   async #postTopicNotice(channel: string, topic: number, occurrence: number, text: string) {
-    if (!Number.isSafeInteger(topic) || topic <= 0) throw new Error("Missing Telegram topic");
-    const sent = await this.client.api.sendMessage(channel, text, {
-      message_thread_id: topic,
-      reply_parameters: { message_id: occurrence },
-    });
+    if (!validId(topic)) throw new Error("Missing Telegram topic");
+    const sent = await this.client.api.sendMessage(channel, text, replyOptions(occurrence, topic));
     confirmedMessageId(Number(channel), sent);
   }
 
@@ -533,14 +466,7 @@ export class TelegramMessagingBot implements MessagingBot {
     text: string,
     keyboard?: InlineKeyboardMarkup,
   ): Promise<number> {
-    return telegramRetry(async () => {
-      const result = await this.client.api.sendRichMessage(
-        chatId,
-        richMessage(text),
-        ...withKeyboard(undefined, keyboard),
-      );
-      return confirmedMessageId(chatId, result);
-    });
+    return this.#sendRich(chatId, text, keyboard);
   }
 
   async postReply(
@@ -549,13 +475,26 @@ export class TelegramMessagingBot implements MessagingBot {
     text: string,
     keyboard?: InlineKeyboardMarkup,
   ): Promise<number> {
+    return this.#sendRich(chatId, text, keyboard, { replyToMessageId });
+  }
+
+  #sendRich(
+    chatId: number,
+    markdown: string,
+    keyboard?: InlineKeyboardMarkup,
+    reply?: { replyToMessageId: number },
+  ) {
     return telegramRetry(async () => {
-      const result = await this.client.api.sendRichMessage(
-        chatId,
-        richMessage(text),
-        ...withKeyboard({ reply_parameters: { message_id: replyToMessageId } }, keyboard),
-      );
-      return confirmedMessageId(chatId, result);
+      const destination = reply
+        ? [
+            {
+              ...replyOptions(reply.replyToMessageId),
+              ...(keyboard ? { reply_markup: keyboard } : {}),
+            },
+          ]
+        : withKeyboard(keyboard);
+      const sent = await this.client.api.sendRichMessage(chatId, { markdown }, ...destination);
+      return confirmedMessageId(chatId, sent);
     });
   }
 
@@ -575,29 +514,22 @@ export class TelegramMessagingBot implements MessagingBot {
   }
 
   #recordMessage(mc: MessageContext) {
-    if (!mc.nativeId || !mc.msg.from || (mc.chatType === "private" && !fromNativeHuman(mc.msg)))
-      return false;
-    const items = this.#fileItems(mc.msg);
+    const { fields, msg, nativeId } = mc;
+    if (!nativeId || !msg.from || (fields.direct && !fromNativeHuman(msg))) return false;
+    const items = this.#fileItems(msg);
     let receive: (() => Promise<SavedAttachments>) | undefined;
-    const confirm = this.#record({
+    const text = this.cleanText(fields.text);
+    const confirm = this.#chat.record({
+      ...fields,
       attachments: {
         items,
         bind: (read) => {
           receive = read;
         },
       },
-      nativeId: mc.nativeId,
-      sessionKey: mc.sessionKey,
-      channel: mc.chatId,
-      direct: mc.chatType === "private",
-      ts: mc.msgId,
-      date: new Date(mc.msg.date * 1000).toISOString(),
-      thread: mc.threadTs,
-      user: mc.userId,
-      userName: mc.userName,
-      text: /^[!/]computer(?:\s|$)/i.test(this.cleanText(mc.text))
-        ? "[retired command]"
-        : this.cleanText(mc.text),
+      nativeId,
+      date: new Date(msg.date * 1000).toISOString(),
+      text: /^[!/]computer(?:\s|$)/i.test(text) ? "[retired command]" : text,
       files: Object.freeze(items.map((item) => item.name)),
     });
     if (!confirm) return false;
@@ -617,17 +549,13 @@ export class TelegramMessagingBot implements MessagingBot {
   #fileItems(message: Message) {
     const items: IncomingAttachment[] = [];
 
-    const photo = message.photo?.[message.photo.length - 1];
-    if (photo) {
-      items.push(this.telegramFileItem(photo.file_id, `photo_${message.message_id}.jpg`));
-    }
-    if (message.document) {
-      const doc = message.document;
+    const { photo, document, message_id } = message;
+    const largest = photo?.[photo.length - 1];
+    if (largest) items.push(this.telegramFileItem(largest.file_id, `photo_${message_id}.jpg`));
+    if (document)
       items.push(
-        this.telegramFileItem(doc.file_id, doc.file_name ?? `document_${message.message_id}`),
+        this.telegramFileItem(document.file_id, document.file_name ?? `document_${message_id}`),
       );
-    }
-
     return items;
   }
 
@@ -648,60 +576,34 @@ export class TelegramMessagingBot implements MessagingBot {
 
   private extractMessageContext(msg: Message, update: number | undefined): MessageContext | null {
     const nativeId = telegramOccurrence(update, msg.message_id);
-    if (
-      !Number.isSafeInteger(msg.message_id) ||
-      msg.message_id < 1 ||
-      (this.#publicReceipt && !nativeId)
-    )
-      return null;
+    if (!validId(msg.message_id) || (this.#chat.publicReceipt && !nativeId)) return null;
     if (msg.date * 1000 < this.startupTime) return null;
     if (msg.from?.is_bot) return null;
-    if (
-      msg.is_topic_message &&
-      (!msg.message_thread_id ||
-        !Number.isSafeInteger(msg.message_thread_id) ||
-        msg.message_thread_id < 1)
-    )
-      return null;
+    if (msg.is_topic_message && !validId(msg.message_thread_id)) return null;
 
     const text = msg.text ?? msg.caption ?? "";
     if (!text && !msg.document && !msg.photo) return null;
 
-    const chatId = String(msg.chat.id);
+    const channel = String(msg.chat.id);
     const chatType = msg.chat.type;
-    const userId = String(msg.from?.id ?? "unknown");
-    const userName = msg.from?.username ?? msg.from?.first_name ?? userId;
-    const msgId = String(msg.message_id);
+    const direct = chatType === "private";
+    const user = String(msg.from?.id ?? "unknown");
+    const userName = msg.from?.username ?? msg.from?.first_name ?? user;
+    const ts = String(msg.message_id);
     const replyToId = msg.reply_to_message?.message_id;
-    const threadTs = replyToId ? String(replyToId) : undefined;
-    const conversationKind = chatType === "private" ? "direct" : "shared";
-
+    const thread = replyToId ? String(replyToId) : undefined;
     const sessionKey = resolveChatSessionKey({
-      conversationId: chatId,
-      conversationKind,
+      conversationId: channel,
+      conversationKind: direct ? "direct" : "shared",
       threadTs:
-        msg.is_topic_message && msg.message_thread_id ? `topic-${msg.message_thread_id}` : threadTs,
+        msg.is_topic_message && msg.message_thread_id ? `topic-${msg.message_thread_id}` : thread,
     });
-
     return {
       nativeId,
       msg,
-      text,
-      chatId,
       chatType,
-      conversationKind,
-      userId,
-      userName,
-      msgId,
-      threadTs,
-      sessionKey,
+      fields: { channel, direct, ts, thread, sessionKey, user, userName, text },
     };
-  }
-
-  private isAddressedToMessagingBot(text: string, chatType: string): boolean {
-    if (chatType === "private") return true;
-    if (!this.botUsername) return false;
-    return text.toLowerCase().includes(`@${this.botUsername.toLowerCase()}`);
   }
 
   private cleanText(text: string): string {
@@ -721,26 +623,22 @@ export class TelegramMessagingBot implements MessagingBot {
       msg.chat.type !== "private" ||
       msg.chat.id !== query.from.id ||
       query.from.is_bot !== false ||
-      !Number.isSafeInteger(msg.message_id) ||
-      msg.message_id <= 0
+      !validId(msg.message_id)
     )
       return;
-    const { signal } = this.lifetime;
+    const { signal } = this.#chat;
     const topic = msg.is_topic_message ? msg.message_thread_id : undefined;
-    if (msg.is_topic_message && (!Number.isSafeInteger(topic) || !topic || topic < 0)) return;
+    if (msg.is_topic_message && !validId(topic)) return;
     const channel = String(msg.chat.id),
       message = String(msg.message_id);
     await this.#capture(
-      {
-        office: createOfficeAddress("telegram", channel),
-        installation: this.botUserId,
+      this.#chat.direct(this.botUserId, {
+        channel,
         user: String(query.from.id),
         peer: channel,
-        kind: "direct",
-        origin: "owner_action",
         occurrence: `callback:${query.id}`,
-        click: { ...button, channel, message },
-      },
+        tap: { ...button, message },
+      }),
       {
         text: "",
         thread: topic === undefined ? null : `topic-${topic}`,
@@ -778,71 +676,39 @@ export class TelegramMessagingBot implements MessagingBot {
       return;
     const nativeId = telegramOccurrence(update, tappedMessage.message_id);
     if (!nativeId || isRetiredNewCommand(tapped.text)) return;
-    const chatId = String(tappedMessage.chat.id);
-    const conversationKind = tappedMessage.chat.type === "private" ? "direct" : "shared";
-    const userId = String(query.from.id);
+    const channel = String(tappedMessage.chat.id);
+    const direct = tappedMessage.chat.type === "private";
+    const user = String(query.from.id);
     const userName = query.from.username ?? query.from.first_name;
     const ts = `${TELEGRAM_TAP_TS_PREFIX}${query.id}`;
-    const threadTs = conversationKind === "shared" ? String(tappedMessage.message_id) : undefined;
+    const thread = direct ? undefined : String(tappedMessage.message_id);
     const original =
       "reply_to_message" in tappedMessage ? tappedMessage.reply_to_message?.message_id : undefined;
-    const nativeThread = original === undefined ? threadTs : String(original);
-    if (this.#publicReceipt && tapped.sessionSuffix && tapped.sessionSuffix !== nativeThread)
+    const nativeThread = original === undefined ? thread : String(original);
+    if (this.#chat.publicReceipt && tapped.sessionSuffix && tapped.sessionSuffix !== nativeThread)
       return;
     const sessionKey = tapped.sessionSuffix
-      ? makeThreadSessionKey(chatId, tapped.sessionSuffix)
-      : chatId;
-
-    const confirm = this.#record({
+      ? makeThreadSessionKey(channel, tapped.sessionSuffix)
+      : channel;
+    const fields = { channel, direct, ts, thread, sessionKey, user, userName, text: tapped.text };
+    const confirm = this.#chat.record({
+      ...fields,
       nativeId,
-      sessionKey,
-      channel: chatId,
-      direct: conversationKind === "direct",
-      ts,
       date: new Date().toISOString(),
-      thread: threadTs,
-      user: userId,
-      userName,
-      text: tapped.text,
       files: [],
     });
     if (!confirm) return;
-    const eventBase: TelegramEvent = {
-      type: "message",
-      address: createOfficeAddress("telegram", chatId),
-      conversationKind,
-      ts,
-      thread_ts: threadTs,
-      sessionKey,
-      user: userId,
-      userName,
-      text: tapped.text,
-    };
-
-    await processMessageIntake({
-      eventBase,
-      commitPublic: this.#publicReceipt?.({
-        conversation: chatId,
+    const event = telegramEvent("message", fields);
+    await this.#chat.enqueue({
+      eventBase: event,
+      addressed: true,
+      commitPublic: this.#chat.publicReceipt?.({
+        ...publicEventFields(event, nativeId),
         thread: nativeThread,
-        kind: conversationKind,
-        type: eventBase.type,
-        occurrence: ts,
-        nativeId,
-        actor: userId,
-        actorName: userName,
-        text: tapped.text,
         materialize: async () => [],
-        responder: createTelegramResponder(eventBase, this, confirm),
+        responder: createTelegramResponder(event, this, confirm),
         bot: this,
       }),
-      addressed: true,
-      magicWord: { addressed: true, scopeFallback: "always" },
-      busyPolicy: "reject",
-      processAttachments: async () => [],
-      queueKey: sessionKey,
-      enqueue: (queueKey, work) => this.queues.get(queueKey).admit(work),
-      handler: this.handler,
-      bot: this,
     });
 
     try {
@@ -859,31 +725,12 @@ export class TelegramMessagingBot implements MessagingBot {
   }
 
   async #dispatchCommand(mc: MessageContext, confirm: ConfirmChatReply) {
-    const commandText = this.cleanText(mc.text);
-    const event: TelegramEvent = {
-      type: "command",
-      address: createOfficeAddress("telegram", mc.chatId),
-      conversationKind: mc.conversationKind,
-      ts: mc.msgId,
-      thread_ts: mc.threadTs,
-      sessionKey: mc.sessionKey,
-      user: mc.userId,
-      userName: mc.userName,
-      text: commandText,
-      attachments: [],
-    };
+    const fields = { ...mc.fields, text: this.cleanText(mc.fields.text) };
+    const event = { ...telegramEvent("command", fields), attachments: [] };
     const responder = createTelegramResponder(event, this, confirm);
-    const commit = this.#publicReceipt?.({
-      conversation: mc.chatId,
-      thread: mc.threadTs,
-      kind: mc.conversationKind,
-      type: "command",
-      occurrence: mc.msgId,
-      nativeId: mc.nativeId,
+    const commit = this.#chat.publicReceipt?.({
+      ...publicEventFields(event, mc.nativeId),
       nativeHumanInput: true,
-      actor: mc.userId,
-      actorName: mc.userName,
-      text: commandText,
       materialize: async () => [],
       responder,
       bot: this,
@@ -900,8 +747,8 @@ export class TelegramMessagingBot implements MessagingBot {
     )
       return;
     try {
-      const peer = await this.client.api.getChat?.(mc.userId);
-      if (peer?.type === "private" && String(peer.id) === mc.userId) {
+      const peer = await this.client.api.getChat?.(mc.fields.user);
+      if (peer?.type === "private" && String(peer.id) === mc.fields.user) {
         await this.client.api.sendMessage(
           peer.id,
           "Account setup is private. Send /login <service> here in this DM.",
@@ -911,102 +758,75 @@ export class TelegramMessagingBot implements MessagingBot {
     } catch {
       log.logWarning("Telegram private login guidance could not be delivered");
     }
-    await this.client.api.sendMessage(mc.msg.chat.id, "Run /login in your DM with me.", {
-      reply_parameters: { message_id: mc.msg.message_id },
-    });
+    await this.client.api.sendMessage(
+      mc.msg.chat.id,
+      "Run /login in your DM with me.",
+      replyOptions(mc.msg.message_id),
+    );
   }
 
   private setupEventHandlers(): void {
     this.client.on("callback_query:data", (ctx) =>
-      this.intake.run(async () => {
+      this.#chat.run(async () => {
         if (ctx.callbackQuery)
           await this.#handleCallbackQuery(ctx.callbackQuery, ctx.update?.update_id);
       }),
     );
 
     for (const entry of COMMAND_MANIFEST) {
-      if (!entry.telegramCommand || entry.magicWord) continue;
-      this.client.command(entry.name, (ctx) =>
-        this.intake.run(async () => {
-          const mc = ctx.message
-            ? this.extractMessageContext(ctx.message, ctx.update?.update_id)
-            : null;
-          if (!mc || !fromNativeHuman(mc.msg)) return;
-          const receipt = this.#recordMessage(mc);
-          if (!receipt || (await this.#submitDirect(mc, receipt))) return;
-          await this.#dispatchCommand(mc, receipt.confirm);
-        }),
-      );
+      if (entry.telegramCommand && !entry.magicWord)
+        this.client.command(entry.name, this.#receive("command"));
     }
+    this.client.on("message", this.#receive("message"));
+  }
 
-    this.client.on("message", (ctx) =>
-      this.intake.run(async () => {
-        const mc = ctx.message
-          ? this.extractMessageContext(ctx.message, ctx.update?.update_id)
-          : null;
-        if (!mc) return;
-        const cleanedText = this.cleanText(mc.text);
-        if (isRetiredNewCommand(cleanedText)) return;
-        if (enrollmentCommandOf(cleanedText)) {
-          if (mc.chatType !== "private") return this.#guideGroupLogin(mc);
-          if (!this.#capture) return;
+  #receive(type: TelegramEvent["type"]): TelegramUpdateHandler {
+    return (ctx) =>
+      this.#chat.run(async () => {
+        if (!ctx.message) return;
+        const mc = this.extractMessageContext(ctx.message, ctx.update?.update_id);
+        if (!mc || (type === "command" && !fromNativeHuman(mc.msg))) return;
+        const { fields, msg, nativeId } = mc;
+        let text = fields.text;
+        if (type === "message") {
+          text = this.cleanText(text);
+          if (isRetiredNewCommand(text)) return;
+          if (enrollmentCommandOf(text)) {
+            if (!fields.direct) return this.#guideGroupLogin(mc);
+            if (!this.#capture) return;
+          }
         }
         const receipt = this.#recordMessage(mc);
         if (!receipt || (await this.#submitDirect(mc, receipt))) return;
-        const { confirm, materialize } = receipt;
-
-        const addressedToMessagingBot = this.isAddressedToMessagingBot(mc.text, mc.chatType);
-        const addressed = mc.chatType === "private" || addressedToMessagingBot;
-
-        const eventBase: TelegramEvent = {
-          type: "message",
-          address: createOfficeAddress("telegram", mc.chatId),
-          conversationKind: mc.conversationKind,
-          ts: mc.msgId,
-          thread_ts: mc.threadTs,
-          sessionKey: mc.sessionKey,
-          user: mc.userId,
-          userName: mc.userName,
-          text: cleanedText,
-        };
-
-        const topic = mc.msg.is_topic_message ? mc.msg.message_thread_id : undefined;
-        const responder = createTelegramResponder(eventBase, this, confirm);
+        if (type === "command") {
+          await this.#dispatchCommand(mc, receipt.confirm);
+          return;
+        }
+        const addressed =
+          fields.direct ||
+          Boolean(
+            this.botUsername &&
+            fields.text.toLowerCase().includes(`@${this.botUsername.toLowerCase()}`),
+          );
+        const event = telegramEvent(type, { ...fields, text });
+        const topic = msg.is_topic_message ? msg.message_thread_id : undefined;
+        const responder = createTelegramResponder(event, this, receipt.confirm);
         if (topic !== undefined)
-          responder.postNotice = (text) =>
-            this.#postTopicNotice(mc.chatId, topic, Number(mc.msgId), text);
-        await processMessageIntake({
-          eventBase,
-          commitPublic: this.#publicReceipt?.({
-            conversation: mc.chatId,
-            thread: mc.threadTs,
-            kind: mc.conversationKind,
-            type: eventBase.type,
-            occurrence: mc.msgId,
-            nativeId: mc.nativeId,
+          responder.postNotice = (notice) =>
+            this.#postTopicNotice(fields.channel, topic, Number(fields.ts), notice);
+        await this.#chat.enqueue({
+          eventBase: event,
+          addressed,
+          commitPublic: this.#chat.publicReceipt?.({
+            ...publicEventFields(event, nativeId),
             telegramTopic: topic,
             hasAttachments: receipt.hasAttachments,
-            nativeHumanInput: fromNativeHuman(mc.msg) ? true : undefined,
-            actor: mc.userId,
-            actorName: mc.userName,
-            text: cleanedText,
-            materialize,
+            nativeHumanInput: fromNativeHuman(msg) ? true : undefined,
+            materialize: receipt.materialize,
             responder,
             bot: this,
           }),
-          addressed,
-          magicWord: {
-            addressed: addressedToMessagingBot || mc.chatType === "private",
-            scopeFallback: "always",
-          },
-          busyPolicy: "reject",
-          processAttachments: async () => [],
-          queueKey: mc.sessionKey,
-          enqueue: (queueKey, work) => this.queues.get(queueKey).admit(work),
-          handler: this.handler,
-          bot: this,
         });
-      }),
-    );
+      });
   }
 }

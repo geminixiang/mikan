@@ -1,19 +1,20 @@
-export type SlackRouting = Readonly<{
-  autoReply: "on" | "off" | "jev";
-  replyMode: "top-level" | "thread";
-}>;
-export interface RecentLine {
-  ts: string;
-  speaker: string;
-  text: string;
-  isMikan: boolean;
-}
 import type { BindNoticeTarget } from "../../runtime/types.js";
-import type { PublicConnection } from "../types.js";
-import type { ConnectNativeSource, NativeDelivery } from "../types.js";
+import type {
+  PublicConnection,
+  NativeEvent,
+  ConnectNativeSource,
+  NativeDelivery,
+} from "../types.js";
 import type { AppsManifestUpdateArguments, WebClient } from "@slack/web-api";
-import type { PublishedAttachment, ConversationKind, OfficeAddress } from "../../office/types.js";
-import type { IncomingAttachment, SavedAttachments } from "../../office/types.js";
+import type { Static } from "typebox";
+import type { SlackAppCustomizationSchema } from "./app-config.js";
+import type {
+  SlackHistoryListing,
+  SlackIntakeMessage,
+  SlackIntakeScope,
+  SlackRouting,
+  SlackSend,
+} from "../../office/types.js";
 import type { SlackMessagingBot } from "./bot.js";
 import type { DmHandoffs } from "./dm-handoff.js";
 
@@ -40,35 +41,6 @@ export interface SlackSocketConnection {
   disconnect(): Promise<void>;
 }
 
-interface HistoryListing {
-  installation: string;
-  channels: readonly {
-    id: string;
-    kind: "direct" | "shared";
-    fetch(): Promise<readonly { ts: string; text: string }[]>;
-  }[];
-}
-interface LiveIntakeMessage {
-  control?: true;
-  verifiedSlackFileShare?: true;
-  interaction?: Readonly<Record<string, unknown>>;
-  date?: string;
-  directPeer?: string;
-  botId?: string;
-  appId?: string;
-  subtype?: string;
-  installation: string;
-  channel: string;
-  ts: string;
-  thread?: string;
-  text: string;
-  user: string;
-  userName?: string;
-  displayName?: string;
-  files: readonly string[];
-  items?: readonly IncomingAttachment[];
-  bot: boolean;
-}
 import type { bindSlackReceiptJournal } from "./receipts.js";
 export interface SlackMessagingBotOptions {
   handoff?: Pick<ConstructorParameters<typeof DmHandoffs>[0], "pull">;
@@ -81,31 +53,13 @@ export interface SlackMessagingBotOptions {
   claimPersonalSlash?(installation: string, occurrence: string): boolean;
   receiptJournal: ReturnType<typeof bindSlackReceiptJournal>;
   installReplyHistory?: (
-    lookup: (proof: object) =>
-      | {
-          target: object;
-          installation: string;
-          channel: string;
-          ts: string;
-          thread?: string;
-          suggestions?: readonly string[];
-        }
-      | undefined,
+    lookup: (proof: object) => SlackSend | undefined,
   ) => (proof: object) => { append(text: string): void };
   installIntake?: (
-    lookup: (actual: object) => LiveIntakeMessage | undefined,
-  ) => <T>(
-    actual: object,
-    decide: (scope: {
-      routing: SlackRouting;
-      stageFiles(): Promise<SavedAttachments>;
-      requestState(): Promise<"unseen" | "admitted" | "answered">;
-      append(): void;
-      readRecent(): readonly RecentLine[];
-    }) => Promise<T>,
-  ) => Promise<T>;
+    lookup: (actual: object) => SlackIntakeMessage | undefined,
+  ) => <T>(actual: object, decide: (scope: SlackIntakeScope) => Promise<T>) => Promise<T>;
   installHistory?: (
-    source: () => HistoryListing | undefined,
+    source: () => SlackHistoryListing<{ ts: string; text: string }> | undefined,
   ) => () => AsyncIterable<{ appendFetched(): Promise<number> }>;
   installJoinedHistory?: SlackMessagingBotOptions["installHistory"];
   installNoticeTarget?: (bind: BindNoticeTarget) => void;
@@ -136,18 +90,10 @@ export type SlackResponderBot = Pick<
   | "setAssistantStatus"
 >;
 
-export interface SlackEvent {
-  address: OfficeAddress;
+export interface SlackEvent extends NativeEvent {
   type: "mention" | "dm";
-  conversationKind: ConversationKind;
   channel: string;
-  ts: string;
-  thread_ts?: string;
-  user: string;
-  text: string;
   files?: Array<{ name?: string; url_private_download?: string; url_private?: string }>;
-  attachments?: PublishedAttachment[];
-  sessionKey?: string;
   requestId?: string;
 }
 
@@ -165,7 +111,7 @@ export interface SlackRawMessage {
   bot_profile?: { id?: string; app_id?: string; name?: string; real_name?: string };
   blocks?: unknown[];
   attachments?: unknown[];
-  files?: Array<{ name: string; url_private_download?: string; url_private?: string }>;
+  files?: Array<{ id?: string; name: string; url_private_download?: string; url_private?: string }>;
   reply_count?: number;
 }
 
@@ -218,7 +164,7 @@ export interface SlackAdapterOptions {
     finish(text: string, id: string, suggestions?: readonly string[]): void;
   };
   initialMessageTs?: string;
-  replyMode?: "top-level" | "thread";
+  replyMode?: SlackRouting["replyMode"];
 }
 
 export type SlackSessionRef =
@@ -268,34 +214,26 @@ export interface SlackToolInvocation {
     owns(ts: string): boolean;
   };
 }
+interface SlackBlockMessage {
+  text: string;
+  blocks: object[];
+}
+type SlackBlockEdit = SlackBlockMessage & { ts: string };
 export interface PlatformSlackOps {
-  postBlocks(
-    store: ToolBlockTarget,
-    args: { text: string; blocks: object[] },
-  ): Promise<{ ts: string }>;
-  updateBlocks(
-    store: ToolBlockTarget,
-    args: { ts: string; text: string; blocks: object[] },
-  ): Promise<void>;
+  postBlocks(store: ToolBlockTarget, args: SlackBlockMessage): Promise<{ ts: string }>;
+  updateBlocks(store: ToolBlockTarget, args: SlackBlockEdit): Promise<void>;
   resolveMentions(text: string): string;
 }
 
 export interface SlackBlockKitOps {
-  postBlocks(args: { text: string; blocks: object[] }): Promise<{ ts: string }>;
-  updateBlocks(args: { ts: string; text: string; blocks: object[] }): Promise<void>;
+  postBlocks(args: SlackBlockMessage): Promise<{ ts: string }>;
+  updateBlocks(args: SlackBlockEdit): Promise<void>;
   resolveMentions(text: string): string;
 }
 
 export type SlackAppManifest = AppsManifestUpdateArguments["manifest"];
 
-export interface SlackAppCustomization {
-  display_information?: {
-    name?: string;
-    description?: string;
-    long_description?: string;
-    background_color?: string;
-  };
-}
+export type SlackAppCustomization = Static<typeof SlackAppCustomizationSchema>;
 
 export interface SlackConfigTokens {
   token: string;

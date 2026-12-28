@@ -12,7 +12,7 @@ import type { Context } from "@earendil-works/chord/context";
 import { Type } from "typebox";
 import type { MikanToolContext } from "../types.js";
 import { MAX_OWNED_CONVERSATIONS } from "../../sessions/session-store.js";
-import { sumUsageState } from "../session.js";
+import { sumUsageState } from "../usage.js";
 import { withLabelParameter } from "./host-fn-tool.js";
 
 const SUBAGENT_TOOL = "subagent";
@@ -64,17 +64,18 @@ async function childConversation(
   }, context);
 }
 
-export function createSubagentTool(toolContext: MikanToolContext): ToolRegistration {
+export function createSubagentTool(
+  toolContext: MikanToolContext,
+): ToolRegistration<typeof parameters> {
   return {
     name: SUBAGENT_TOOL,
     callers: ["model"],
     replay: "safe",
     description: `Hand one self-contained task to a subagent and get its final answer back. The subagent starts without this conversation, works in the same sandbox with ${CHILD_TOOLS.join(", ")}, and cannot delegate. It costs more than doing the work yourself: it starts cold, rereads what you already know, and shares this sandbox's CPU and memory, so parallel subagents do not finish heavy work sooner. Use it only to keep a large, separable investigation out of your context. At most ${MAX_OWNED_CONVERSATIONS} run at once; more wait their turn.`,
     parameters: withLabelParameter(parameters, "required"),
-    execute: async (args, api, context) => {
+    execute: async ({ task }, api, context) => {
       const host = toolContext.subagents;
       if (!host) throw new Error("Subagents are unavailable here; do the work yourself.");
-      const { task } = args as { task: string };
       const child = await childConversation(api, childInstructions(host.instructions()), context);
       await api.details({ conversationId: child }, context);
       const release = await host.acquireSlot(context.abortSignal);

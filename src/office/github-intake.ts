@@ -1,42 +1,26 @@
 import { confirmedReply } from "./confirmed-reply.js";
 import { buildGithubConversationId } from "./index.js";
-import { pinOfficeChat } from "./chat-file.js";
-import type { GithubConversationRef, OfficeAddress, Workspace } from "./types.js";
+import { openIntakeChat } from "./chat-file.js";
+import type { ChatTarget, GithubReceipt, OfficeAddress, Workspace } from "./types.js";
 
-interface GithubReceipt {
-  login: string;
-  installation: string;
-  ref: GithubConversationRef;
-  ts: string;
-  text: string;
-  user: string;
-  date: string;
-  bodyEvent: boolean;
-  firstContact: boolean;
-  skipLog: boolean;
-  active(): boolean;
-  send(text: string): Promise<{ id: number; issue_url: string }>;
-  fetchBody(): Promise<{
-    number: number;
-    repository_url?: string;
-    title: string;
-    body: string | null;
-    user: { login: string };
-  }>;
-}
 type Binding = (
   office: OfficeAddress,
   installation: string,
   kind: "shared",
   login: string,
 ) => (() => boolean) | undefined;
-function confirmedReplyPost(
-  workspace: Workspace,
-  address: OfficeAddress,
-  receipt: GithubReceipt,
-  current: () => boolean,
-  identity: string,
-) {
+function githubLine(date: string, ts: string, user: string, text: string) {
+  return JSON.stringify({
+    date,
+    ts,
+    user,
+    userName: user,
+    text,
+    attachments: [],
+    isMessagingBot: false,
+  });
+}
+function confirmedReplyPost(target: ChatTarget, receipt: GithubReceipt, current: () => boolean) {
   const { owner, repo, number } = receipt.ref;
   const expected = "/repos/" + owner.toLowerCase() + "/" + repo.toLowerCase() + "/issues/" + number;
   function check() {
@@ -56,15 +40,13 @@ function confirmedReplyPost(
       throw new Error("GitHub did not confirm this issue comment");
     const id = String(sent.id);
     return confirmedReply({
-      workspace,
-      address,
-      identity,
+      ...target,
       id,
       check,
       user: receipt.installation,
       displayName: receipt.login,
       replyTo: receipt.ts,
-      sessionKey: address.conversationId,
+      sessionKey: target.address.conversationId,
     });
   };
 }
@@ -83,9 +65,7 @@ export function githubIntake(workspace: Workspace, bind: Binding) {
       const current = bind(address, installation, "shared", receipt.login);
       if (!current) return false;
       if (receipt.skipLog) return receipt.active();
-      const office = workspace.office(address);
-      office.ensure();
-      const file = pinOfficeChat(workspace, address);
+      const { file, target } = openIntakeChat(workspace, address);
       const live = () => current() && lookup(actual) === receipt;
       try {
         if (!live()) return false;
@@ -101,33 +81,19 @@ export function githubIntake(workspace: Workspace, bind: Binding) {
             path === `/repos/${ref.owner.toLowerCase()}/${ref.repo.toLowerCase()}` &&
             !file.read().trim()
           ) {
-            header = JSON.stringify({
-              date: new Date(
-                (Number.isFinite(Date.parse(date)) ? Date.parse(date) : Date.now()) - 1_000,
-              ).toISOString(),
-              ts: "issue",
-              user: issue.user.login,
-              userName: issue.user.login,
-              text: `# ${issue.title}\n\n${issue.body ?? ""}`.trim(),
-              attachments: [],
-              isMessagingBot: false,
-            });
+            const time = Date.parse(date);
+            header = githubLine(
+              new Date((Number.isFinite(time) ? time : Date.now()) - 1000).toISOString(),
+              "issue",
+              issue.user.login,
+              `# ${issue.title}\n\n${issue.body ?? ""}`.trim(),
+            );
           }
         }
-        const comment = receipt.bodyEvent
-          ? undefined
-          : JSON.stringify({
-              date,
-              ts,
-              user,
-              userName: user,
-              text,
-              attachments: [],
-              isMessagingBot: false,
-            });
-        const lines = [header, comment].filter((value) => value !== undefined);
+        const lines = header ? [header] : [];
+        if (!receipt.bodyEvent) lines.push(githubLine(date, ts, user, text));
         if (lines.length) file.append(lines.join("\n") + "\n");
-        return confirmedReplyPost(workspace, address, receipt, current, file.identity);
+        return confirmedReplyPost(target, receipt, current);
       } finally {
         file.close();
       }

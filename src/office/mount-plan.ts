@@ -1,19 +1,15 @@
+import * as disk from "../infrastructure/directory-descriptor.js";
+import { pinPaths } from "./descriptors.js";
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync } from "node:fs";
 import type { ConversationKind, Office, OfficeAddress, Workspace } from "./types.js";
 const roots = Object.freeze({ runtimeWorkspaceRoot: "/workspace", runtimeSharedRoot: "/shared" });
 function officeMountEntries(office: Office) {
+  const shared = (source: string, name: string) =>
+    Object.freeze({ source, target: `${roots.runtimeSharedRoot}/${name}`, readOnly: true });
   return Object.freeze([
     Object.freeze({ source: office.dir, target: roots.runtimeWorkspaceRoot, readOnly: false }),
-    Object.freeze({
-      source: office.workspace.memoryPath,
-      target: `${roots.runtimeSharedRoot}/MEMORY.md`,
-      readOnly: true,
-    }),
-    Object.freeze({
-      source: office.workspace.skillsDir,
-      target: `${roots.runtimeSharedRoot}/skills`,
-      readOnly: true,
-    }),
+    shared(office.workspace.memoryPath, "MEMORY.md"),
+    shared(office.workspace.skillsDir, "skills"),
   ]);
 }
 
@@ -23,8 +19,7 @@ function checkPinnedSources(held: readonly { path: string; fd: number }[]) {
     const current = lstatSync(path);
     const expected = fstatSync(fd);
     if (
-      current.dev !== expected.dev ||
-      current.ino !== expected.ino ||
+      !disk.sameInode(current, expected) ||
       expected.mode & 0o022 ||
       expected.uid !== process.getuid?.() ||
       (!expected.isDirectory() && expected.nlink !== 1)
@@ -37,50 +32,22 @@ export function pinWorkspaceMounts(
   workspace: Workspace,
   { address, kind }: { address: OfficeAddress; kind: ConversationKind | undefined },
 ) {
-  const held: { path: string; fd: number }[] = [];
-  function pin(path: string, directory: boolean) {
-    const fd = openSync(
-      path,
-      constants.O_NOFOLLOW |
-        constants.O_RDONLY |
-        constants.O_NONBLOCK |
-        (directory ? constants.O_DIRECTORY : 0),
-    );
-    held.push({ path, fd });
-    const stat = fstatSync(fd);
-    if (
-      stat.uid !== process.getuid?.() ||
-      stat.mode & 0o022 ||
-      (directory ? !stat.isDirectory() : !stat.isFile() || stat.nlink !== 1)
-    )
-      throw new Error("Unsafe projection source");
-  }
-  const close = () => {
-    for (const { fd } of held.splice(0)) closeSync(fd);
-  };
-  try {
-    pin(workspace.root, true);
+  return pinPaths((held, close) => {
+    function pin(path: string, sourceType: "directory" | "file") {
+      const fd = disk.openReader(path, sourceType);
+      held.push({ path, fd });
+      if (!disk.safeStateEntry(fstatSync(fd), sourceType))
+        throw new Error("Unsafe projection source");
+    }
+    pin(workspace.root, "directory");
     const office = workspace.office(address);
     office.ensure();
-    pin(office.dir, true);
-    try {
-      closeSync(
-        openSync(
-          workspace.memoryPath,
-          constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY,
-          0o600,
-        ),
-      );
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-    }
-    pin(workspace.memoryPath, false);
-    try {
-      mkdirSync(workspace.skillsDir, { mode: 0o700 });
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-    }
-    pin(workspace.skillsDir, true);
+    pin(office.dir, "directory");
+    const create = constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY;
+    disk.createIfMissing(() => closeSync(openSync(workspace.memoryPath, create, 0o600)));
+    pin(workspace.memoryPath, "file");
+    disk.createIfMissing(() => mkdirSync(workspace.skillsDir, { mode: 0o700 }));
+    pin(workspace.skillsDir, "directory");
     const mounts = officeMountEntries(office);
     const plan = Object.freeze({
       address: office.address,
@@ -97,8 +64,5 @@ export function pinWorkspaceMounts(
         return plan;
       },
     };
-  } catch (error) {
-    close();
-    throw error;
-  }
+  });
 }

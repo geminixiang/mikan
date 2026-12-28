@@ -1,23 +1,17 @@
-import type { operatorOffices } from "../office/operator-view.js";
+import { openGithubOperator, operatorOffices } from "../office/operator-view.js";
+import { pinOperatorInstallation } from "../env-manifest.js";
+import { pinRegistryFiles } from "./state-files.js";
 import { confirm } from "@clack/prompts";
 import { errorMessage } from "../unknown-values.js";
 import { GithubClient } from "../adapters/github/client.js";
-import { cliCommand, commandExitCode } from "./arg-grammar.js";
+import { cliProgram } from "./arg-grammar.js";
 interface GithubOperator {
   token: string | undefined;
-  open(): {
-    check(): void;
-    close(): void;
-    prepare(account: { id: number; login: string }):
-      | {
-          old: string;
-          offices: readonly string[];
-          apply(account: { id: number; login: string }): boolean;
-        }
-      | undefined;
-  };
+  open(): ReturnType<typeof openGithubOperator>;
 }
-async function rebindGithub(operator: GithubOperator) {
+
+async function rebindGithub(operator: GithubOperator | undefined) {
+  if (!operator) throw new Error("Missing bound GitHub operator");
   const view = operator.open();
   try {
     const check = view.check;
@@ -60,88 +54,73 @@ export async function runOfficeCommand(
   view: ReturnType<typeof operatorOffices>,
   operator?: GithubOperator,
 ): Promise<number> {
-  const command = cliCommand("mikan office").description("Inspect conversation offices");
-  let result = 1;
-  command
-    .command("preflight <workspace>")
-    .description(
-      "Check an offline 1.8 workspace for guest path and chat cutover risks without running Git",
-    )
-    .action(async (workspace: string) => {
-      result = await reportPreflight(view, workspace);
-    });
-  command
-    .command("list")
-    .description("List each registered office key with its platform and conversation id")
-    .action(async () => {
-      const offices = await view.list();
-      console.log(`Offices (${offices.length}):`);
-      for (const office of offices)
-        console.log(`  ${office.key}  ${office.platform}  ${office.conversationId}`);
-      result = 0;
-    });
-  command
-    .command("sessions [office-key]")
-    .description("List session IDs and forks from temporary copies of registered databases")
-    .action(async (key?: string) => {
-      const rows = await view.sessions(key);
-      let count = 0,
-        unavailable = 0;
-      for (const { office, sessions } of rows) {
-        if (!sessions) {
-          unavailable++;
-          console.log(`${office}  unavailable`);
-          continue;
-        }
-        console.log(`${office}  ${sessions.length} sessions`);
-        for (const session of sessions) {
-          count++;
-          console.log(
-            "  " +
-              JSON.stringify({
-                key: session.key,
-                id: session.id,
-                created: new Date(session.createdAt).toISOString(),
-                root: session.root,
-                parent: session.parentSessionId,
-                fork: session.forkEntryId,
-              }),
-          );
-        }
-      }
-      console.log(`${rows.length} offices; ${count} sessions; ${unavailable} unavailable`);
-      result = unavailable ? 1 : 0;
-    });
-  command
-    .command("schedules [office-key]")
-    .description("List periodic schedules with the definition hash an operator approves")
-    .action(async (key?: string) => {
-      result = await reportSchedules(view, key);
-    });
-  command
-    .command("storage")
-    .description("Show host chat and session file sizes by office, largest first")
-    .action(async () => {
-      result = await reportStorage(view);
-    });
-  command
-    .command("rebind-github")
-    .description("Confirm a changed GitHub account ID")
-    .action(async () => {
-      try {
-        if (!operator) throw new Error("Missing bound GitHub operator");
-        result = await rebindGithub(operator);
-      } catch (err) {
-        console.error(errorMessage(err));
-        result = 1;
-      }
-    });
-  try {
-    await command.parseAsync(argv, { from: "user" });
-    return result;
-  } catch (error) {
-    return commandExitCode(error, command);
+  const { subcommand, run } = cliProgram("mikan office", "Inspect conversation offices");
+  subcommand(
+    "preflight <workspace>",
+    "Check an offline 1.8 workspace for guest path and chat cutover risks without running Git",
+    (workspace: string) => reportPreflight(view, workspace),
+  );
+  subcommand("list", "List each registered office key with its platform and conversation id", () =>
+    reportOffices(view),
+  );
+  subcommand(
+    "sessions [office-key]",
+    "List session IDs and forks from temporary copies of registered databases",
+    (key?: string) => reportSessions(view, key),
+  );
+  subcommand(
+    "schedules [office-key]",
+    "List periodic schedules with the definition hash an operator approves",
+    (key?: string) => reportSchedules(view, key),
+  );
+  subcommand("storage", "Show host chat and session file sizes by office, largest first", () =>
+    reportStorage(view),
+  );
+  subcommand("rebind-github", "Confirm a changed GitHub account ID", () =>
+    rebindGithub(operator).catch((err) => {
+      console.error(errorMessage(err));
+      return 1;
+    }),
+  );
+  return run(argv);
+}
+
+async function reportOffices(view: ReturnType<typeof operatorOffices>) {
+  const offices = await view.list();
+  console.log(`Offices (${offices.length}):`);
+  for (const office of offices)
+    console.log(`  ${office.key}  ${office.platform}  ${office.conversationId}`);
+  return 0;
+}
+
+async function reportSessions(view: ReturnType<typeof operatorOffices>, key?: string) {
+  const rows = await view.sessions(key);
+  let count = 0,
+    unavailable = 0;
+  for (const { office, sessions } of rows) {
+    if (!sessions) {
+      unavailable++;
+      console.log(`${office}  unavailable`);
+      continue;
+    }
+    console.log(`${office}  ${sessions.length} sessions`);
+    for (const session of sessions) {
+      count++;
+      console.log(
+        "  " +
+          JSON.stringify({
+            key: session.key,
+            id: session.id,
+            created: new Date(session.createdAt).toISOString(),
+            root: session.root,
+            parent: session.parentSessionId,
+            fork: session.forkEntryId,
+          }),
+      );
+    }
   }
+  console.log(`${rows.length} offices; ${count} sessions; ${unavailable} unavailable`);
+  return unavailable ? 1 : 0;
 }
 
 async function reportPreflight(view: ReturnType<typeof operatorOffices>, workspace: string) {
@@ -179,4 +158,29 @@ async function reportStorage(view: ReturnType<typeof operatorOffices>) {
     `${rows.length} registered offices; ${total} observed bytes; ${unavailable} unavailable. - = absent, ? = unavailable`,
   );
   return unavailable ? 1 : 0;
+}
+
+export async function runLocalOfficeCommand(
+  stateDir: string,
+  argv: string[],
+  token: string | undefined,
+) {
+  const code = await runOfficeCommand(argv, operatorOffices(stateDir, pinOperatorInstallation), {
+    token,
+    open: () => {
+      const files = pinRegistryFiles(stateDir);
+      const operator = openGithubOperator(stateDir, pinOperatorInstallation, files.files);
+      return {
+        ...operator,
+        close() {
+          operator.close();
+          files.close();
+        },
+      };
+    },
+  });
+  await new Promise<void>((resolve, reject) => {
+    process.stdout.write("", (error) => (error ? reject(error) : resolve()));
+  });
+  return code;
 }

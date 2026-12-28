@@ -1,71 +1,34 @@
+import { divertEnrollmentCommands, enrollmentDelivery } from "../adapters/enrollment-commands.js";
+import type { NativeSource } from "../adapters/types.js";
+import type { Cause, Identity, VerifiedInteraction } from "../identity/types.js";
 import type { LiveReceiptOptions } from "./types.js";
 import { mountLiveReceipts } from "./live-receipts.js";
-import { vaultCommandReceipts } from "./vault-command-receipts.js";
-interface RouterOptions<H extends object, C> extends LiveReceiptOptions<H, C> {
-  causeOffice(cause: C): Readonly<{ platform: string; conversationId: string }>;
+import { enrollmentRouting } from "./enrollment-routing.js";
+
+interface RouterOptions
+  extends LiveReceiptOptions<VerifiedInteraction, Cause>, Pick<Identity, "causeOffice"> {
+  source: NativeSource;
 }
-function loginCommand(text: string) {
-  const [verb, first, second, ...extra] = text.trim().split(/\s+/);
-  if (verb !== "/login") return;
-  if (first === "confirm")
-    return {
-      command: "confirm",
-      family:
-        second &&
-        /^[a-z][a-z0-9_]*$/.test(second) &&
-        extra.length === 1 &&
-        /^[0-9a-f-]{36}$/.test(extra[0]!)
-          ? second
-          : "",
-      confirmation: extra[0],
-    };
-  const command = first === "forget" ? "forget" : "enroll";
-  const family = command === "forget" ? second : first;
-  return {
-    command,
-    family:
-      family &&
-      /^[a-z][a-z0-9_]*$/.test(family) &&
-      !extra.length &&
-      (command === "forget" || !second)
-        ? family
-        : "",
-  };
-}
-export function personalReceiptRouter<H extends object, C>(options: RouterOptions<H, C>) {
+export function personalReceiptRouter(options: RouterOptions) {
   const { source } = options;
-  let receive: ((actual: H) => Promise<void>) | undefined;
-  const commands = vaultCommandReceipts({
+  const { route, installReceipt, readReceipt } = enrollmentRouting<VerifiedInteraction, Cause>({
     ...options,
     evidence: source.evidence,
-    install(listener) {
-      if (receive) throw new Error("Personal receipt receiver already mounted");
-      receive = listener;
-    },
-    delivery(actual: H) {
-      const d = source.delivery(actual);
-      const cmd = d && loginCommand(d.text);
-      return d && cmd ? { ...cmd, thread: d.thread, reply: d.reply } : undefined;
-    },
+    delivery: (actual) => enrollmentDelivery(source.delivery(actual), "literal"),
   });
+  let mounted = false;
   return Object.freeze({
-    ...commands,
+    installReceipt(receive: Parameters<typeof installReceipt>[0]) {
+      if (mounted) throw new Error("Personal receipt receiver already mounted");
+      installReceipt(receive);
+      mounted = true;
+    },
+    readReceipt,
     start() {
-      if (!receive) throw new Error("Mount Vault before receipt intake");
-      const command = receive;
+      if (!mounted) throw new Error("Mount Vault before receipt intake");
       return mountLiveReceipts({
         ...options,
-        source: {
-          ...source,
-          install(ordinary) {
-            source.install(async (actual) => {
-              const d = source.delivery(actual);
-              const cmd = d && loginCommand(d.text);
-              if (!cmd) return ordinary(actual);
-              if (cmd.family) await command(actual);
-            });
-          },
-        },
+        source: divertEnrollmentCommands(source, route, undefined, "literal"),
       });
     },
   });

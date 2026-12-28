@@ -10,13 +10,7 @@ export function normalizeMarkdownTables(source: string): string {
   const lines = source.split("\n");
   const candidates = lines.map((line) => {
     const trimmed = line.trim();
-    if (
-      !trimmed.startsWith("|") ||
-      !trimmed.endsWith("|") ||
-      !trimmed.includes("-") ||
-      !/^[-|+:\s]+$/.test(trimmed)
-    )
-      return line;
+    if (!trimmed.includes("-") || !/^\|[-|+:\s]+\|$/.test(trimmed)) return line;
     return line.replaceAll("+", "|");
   });
   const preview = candidates.join("\n");
@@ -40,53 +34,6 @@ export function inlinePlainText(tokens: Token[] | null | undefined): string {
   return text;
 }
 
-function parseOne<Cell>(
-  tokens: Token[],
-  index: number,
-  cell: (token: Token) => Cell,
-): { table: MarkdownTable<Cell>; next: number } | null {
-  const open = tokens[index];
-  if (open?.type !== "table_open" || !open.map) return null;
-
-  const headers: Cell[] = [];
-  const rows: Cell[][] = [];
-  let currentRow: Cell[] | null = null;
-  let inHead = false;
-  let i = index + 1;
-
-  for (; i < tokens.length; i++) {
-    const token = tokens[i];
-    if (token === undefined || token.type === "table_close") break;
-    switch (token.type) {
-      case "thead_open":
-        inHead = true;
-        break;
-      case "thead_close":
-        inHead = false;
-        break;
-      case "tr_open":
-        currentRow = [];
-        break;
-      case "tr_close":
-        if (!currentRow) break;
-        if (inHead) headers.push(...currentRow);
-        else rows.push(currentRow);
-        currentRow = null;
-        break;
-      case "inline":
-        currentRow?.push(cell(token));
-        break;
-    }
-  }
-
-  if (!headers.length || !rows.length) return null;
-
-  return {
-    table: { headers, rows, startLine: open.map[0], endLine: tokens[i]?.map?.[1] ?? open.map[1] },
-    next: i,
-  };
-}
-
 export function extractMarkdownTables(source: string): MarkdownTable[] {
   return mapMarkdownTables(source, (token) => inlinePlainText(token.children) || token.content);
 }
@@ -94,13 +41,30 @@ export function mapMarkdownTables<Cell>(
   source: string,
   cell: (token: Token) => Cell,
 ): MarkdownTable<Cell>[] {
-  const tokens = markdown.parse(normalizeMarkdownTables(source), {});
   const tables: MarkdownTable<Cell>[] = [];
-  for (let index = 0; index < tokens.length; index++) {
-    const found = parseOne(tokens, index, cell);
-    if (!found) continue;
-    tables.push(found.table);
-    index = found.next;
+  let table: MarkdownTable<Cell> | undefined;
+  let row: Cell[] | undefined;
+  let inHead = false;
+  for (const token of markdown.parse(normalizeMarkdownTables(source), {})) {
+    if (token.type === "table_open" && token.map) {
+      const [startLine, endLine] = token.map;
+      table = { headers: [], rows: [], startLine, endLine };
+      continue;
+    }
+    if (!table) continue;
+    if (token.type === "thead_open") inHead = true;
+    else if (token.type === "thead_close") inHead = false;
+    else if (token.type === "tr_open") row = [];
+    else if (token.type === "inline") row?.push(cell(token));
+    else if (token.type === "tr_close" && row) {
+      if (inHead) table.headers.push(...row);
+      else table.rows.push(row);
+      row = undefined;
+    } else if (token.type === "table_close") {
+      table.endLine = token.map?.[1] ?? table.endLine;
+      if (table.headers.length && table.rows.length) tables.push(table);
+      table = undefined;
+    }
   }
   return tables;
 }

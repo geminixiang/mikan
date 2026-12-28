@@ -1,4 +1,4 @@
-import type { Static, TSchema } from "typebox";
+import { Type, type Static, type TProperties, type TSchema } from "typebox";
 import { Value } from "typebox/value";
 import {
   closeSync,
@@ -22,6 +22,10 @@ import { randomBytes } from "node:crypto";
 import { basename, dirname, join } from "node:path";
 import { errorCode, errorMessage } from "./unknown-values.js";
 
+export function optionalFields<T extends TProperties>(properties: T) {
+  return Type.Partial(Type.Object(properties));
+}
+
 type JsonFailureKind = "syntax" | "shape" | "field";
 
 type MalformedJsonMessage = (detail: string, kind: JsonFailureKind) => string;
@@ -32,67 +36,87 @@ export function ensureDirExists(dir: string): void {
   mkdirSync(dir, { recursive: true });
 }
 
-function openRegularFileNoFollow(path: string, flags: number): number {
-  let fd: number;
+function openFileNoFollow(path: string, flags: number, mode?: number, displayPath = path): number {
+  const openFlags = flags | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK;
   try {
-    fd = openSync(path, flags | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK, 0o644);
+    return mode === undefined ? openSync(path, openFlags) : openSync(path, openFlags, mode);
   } catch (err) {
     if (errorCode(err) === "ELOOP") {
-      throw new Error(`Refusing to follow a symbolic link: ${path}`, { cause: err });
+      throw new Error(`Refusing to follow a symbolic link: ${displayPath}`, { cause: err });
     }
     throw err;
   }
-  if (!fstatSync(fd).isFile()) {
-    closeSync(fd);
-    throw new Error(`Expected a regular file: ${path}`);
-  }
-  return fd;
 }
 
-export function readTextFileNoFollowIfExists(path: string): string | undefined {
+function assertRegularFile(fd: number, path: string): void {
+  if (!fstatSync(fd).isFile()) {
+    throw new Error(`Expected a regular file: ${path}`);
+  }
+}
+
+function readIfPresent<T>(open: () => number, read: (fd: number) => T): T | undefined {
   let fd: number;
   try {
-    fd = openRegularFileNoFollow(path, fsConstants.O_RDONLY);
+    fd = open();
   } catch (err) {
     if (errorCode(err) === "ENOENT") return undefined;
     throw err;
   }
   try {
-    return readFileSync(fd, "utf-8");
+    return read(fd);
   } finally {
     closeSync(fd);
   }
+}
+
+export function withReadableFileNoFollow<T>(
+  path: string,
+  read: (fd: number) => T,
+  displayPath = path,
+): T | undefined {
+  return readIfPresent(
+    () => openFileNoFollow(path, fsConstants.O_RDONLY, undefined, displayPath),
+    read,
+  );
+}
+
+function readRegularFileNoFollow<T>(path: string, read: (fd: number) => T): T | undefined {
+  return readIfPresent(
+    () => openFileNoFollow(path, fsConstants.O_RDONLY, 0o644),
+    (fd) => {
+      assertRegularFile(fd, path);
+      return read(fd);
+    },
+  );
+}
+
+export function readTextFileNoFollowIfExists(path: string): string | undefined {
+  return readRegularFileNoFollow(path, (fd) => readFileSync(fd, "utf-8"));
 }
 
 export function readSmallTextFileNoFollowIfExists(
   path: string,
   maxBytes: number,
 ): { text: string; mtimeMs: number } | undefined {
-  let fd: number;
-  try {
-    fd = openRegularFileNoFollow(path, fsConstants.O_RDONLY);
-  } catch (err) {
-    if (errorCode(err) === "ENOENT") return undefined;
-    throw err;
-  }
-  try {
+  return readRegularFileNoFollow(path, (fd) => {
     const { size, mtimeMs } = fstatSync(fd);
     if (size > maxBytes) throw new Error(`Expected at most ${maxBytes} bytes: ${path}`);
     const buffer = Buffer.alloc(maxBytes);
     const read = readSync(fd, buffer, 0, maxBytes, 0);
     return { text: buffer.subarray(0, read).toString("utf-8"), mtimeMs };
-  } finally {
-    closeSync(fd);
+  });
+}
+
+export function openDirectoryNoFollow(dir: string): number {
+  try {
+    return openSync(dir, fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW);
+  } catch (err) {
+    throw new Error(`Expected a directory that is not a symbolic link: ${dir}`, { cause: err });
   }
 }
 
 export function pinDirectoryNoFollow(dir: string): PinnedDirectory {
-  let fd: number;
-  try {
-    fd = openSync(dir, fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW);
-  } catch (err) {
-    throw new Error(`Expected a directory that is not a symbolic link: ${dir}`, { cause: err });
-  }
+  const fd = openDirectoryNoFollow(dir);
   let base: string;
   try {
     base = descriptorDirectory(fd);
@@ -112,11 +136,13 @@ export function pinDirectoryNoFollow(dir: string): PinnedDirectory {
 }
 
 export function appendFileNoFollow(path: string, content: string): void {
-  const fd = openRegularFileNoFollow(
+  const fd = openFileNoFollow(
     path,
     fsConstants.O_WRONLY | fsConstants.O_APPEND | fsConstants.O_CREAT,
+    0o644,
   );
   try {
+    assertRegularFile(fd, path);
     writeSync(fd, content);
   } finally {
     closeSync(fd);
@@ -196,14 +222,6 @@ export function atomicWritePrivateFile(
   content: string | Uint8Array,
   exclusive = false,
 ): void {
-  replacePrivateFile(targetPath, (fd) => writeFileSync(fd, content), exclusive);
-}
-
-function replacePrivateFile(
-  targetPath: string,
-  write: (fd: number) => void,
-  exclusive = false,
-): void {
   const dir = dirname(targetPath);
   const tmpPath = join(
     dir,
@@ -216,7 +234,7 @@ function replacePrivateFile(
   );
   try {
     try {
-      write(fd);
+      writeFileSync(fd, content);
     } finally {
       closeSync(fd);
     }

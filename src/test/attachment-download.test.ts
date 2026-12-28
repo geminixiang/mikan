@@ -61,3 +61,13 @@ describe("writeResponseToFile", () => {
     expect(existsSync(destPath)).toBe(false);
   });
 });
+
+test("a failed exclusive attachment download leaves the existing file intact", async () => {
+  const path = join(directory, "existing.txt");
+  await writeResponseToFile(new Response("original"), path);
+
+  await expect(writeResponseToFile(new Response("replacement"), path)).rejects.toMatchObject({
+    code: "EEXIST",
+  });
+  expect(readFileSync(path, "utf8")).toBe("original");
+});

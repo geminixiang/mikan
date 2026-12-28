@@ -1,4 +1,5 @@
 import type { createSandboxTool } from "./tools/sandbox.js";
+import type { RunCounters } from "./presenter.js";
 import type { MikanAgentSession } from "./session.js";
 import type {
   Api,
@@ -8,7 +9,7 @@ import type {
   ModelThinkingLevel,
   RetryPolicy,
 } from "@earendil-works/pi-ai";
-import type { ConversationResponder, MessagingInfo } from "../runtime/types.js";
+import type { ConversationResponder, MessagingInfo, TurnUpdate } from "../runtime/types.js";
 import type { resolveConversationSettings } from "../settings/index.js";
 interface WorkspaceProjection {
   readableConversationIds: readonly string[];
@@ -24,6 +25,7 @@ import type { ConversationMessage, PlatformTrustModel } from "../runtime/types.j
 import type { createEventTool } from "./tools/event.js";
 import type { PlatformToolPackFactory } from "./tools/types.js";
 import type { PlatformName } from "../office/types.js";
+import type { LogContext } from "../log.js";
 
 export interface ScratchListing {
   folders: string[];
@@ -44,14 +46,9 @@ export interface BuildSystemPromptOptions {
   scratch: ScratchListing;
 }
 
-export interface RunnerSessionState {
+export interface RunnerSessionState extends RunCounters {
   responder: TurnResponder | null;
-  logCtx: {
-    conversationId: string;
-    userName?: string;
-    conversationName?: string;
-    sessionId?: string;
-  } | null;
+  logCtx: LogContext | null;
   queue: {
     enqueue(fn: () => Promise<void>, errorContext: string): void;
   } | null;
@@ -63,16 +60,6 @@ export interface RunnerSessionState {
   notice: string;
   workAcknowledged: boolean;
   publishRunEvent: RunEventListener | undefined;
-  llmCallCount: number;
-  toolCallCount: number;
-  toolErrorCount: number;
-  toolInputCharacters: number;
-  toolOutputCharacters: number;
-  assistantMessageCount: number;
-  outputCharacters: number;
-  retryCount: number;
-  compactionCount: number;
-  budgetExceeded: boolean;
   firstTokenLatencyMs?: number;
   responseModel?: string;
   stopReason: string;
@@ -80,17 +67,6 @@ export interface RunnerSessionState {
   reportedLlmError: boolean;
   finalResponseHandledByTool: boolean;
   triggerAttribution?: string;
-}
-
-export interface UsageReportContext {
-  session: MikanAgentSession;
-  runState: RunnerSessionState;
-  responder: TurnResponder;
-  platform: MessagingInfo;
-  model: Model<Api>;
-  sessionConversation: string;
-  sessionUuid: string;
-  waitForQueue: () => Promise<void>;
 }
 
 export interface RunnerExecutionContext {
@@ -105,6 +81,11 @@ export interface RunnerExecutionContext {
 
 export interface RunPresentation {
   wait(): Promise<void>;
+  finish(
+    session: MikanAgentSession,
+    platform: MessagingInfo,
+    eventSessionLink?: () => string | undefined,
+  ): Promise<RunResult>;
   dispose(): void;
 }
 
@@ -137,13 +118,6 @@ export interface FinalizeRunResponseOptions {
   model?: Model<Api>;
   sessionConversation?: string;
   sessionUuid?: string;
-}
-
-export interface PreparedRunContext {
-  sessionConversation: string;
-  userMessage: string;
-  imageAttachments: ImageContent[];
-  triggerAttribution?: string;
 }
 
 export interface CreateMikanModelsOptions {
@@ -190,7 +164,7 @@ export interface BudgetSettings {
   maxLlmCalls?: number;
 }
 
-export type CompactionSettings = CompactionPolicy;
+type CompactionSettings = CompactionPolicy;
 
 export interface HarnessSettings {
   compaction: CompactionSettings;
@@ -337,17 +311,16 @@ export type CompactOutcome =
   | { compacted: false }
   | { compacted: true; tokensBefore: number; tokensAfter: number };
 
-export type TurnResponder = Pick<
+export type TurnReply = Pick<
   ConversationResponder,
   "respond" | "respondDiagnostic" | "react" | "showsPartialAnswer"
 > & {
+  eventSessionLink?: () => string;
+  replaceResponse(text: string, options?: TurnUpdate): Promise<void>;
+};
+export type TurnResponder = TurnReply & {
   displayThinking?: (text: string) => Promise<void>;
   attachmentRefused?: () => void;
-  eventSessionLink?: () => string;
-  replaceResponse(
-    text: string,
-    options?: { final?: boolean; suggestions?: readonly string[] },
-  ): Promise<void>;
   attachBytes(
     content: Uint8Array,
     filename: string,
@@ -365,20 +338,30 @@ export interface PiTurnExecution {
     abortSignal: AbortSignal,
   ): Promise<void>;
 }
-export interface PiAgentWrapper {
+export interface TurnSubmission {
+  emit: RunEventListener;
+  dispatch: (prepared: PiTurnExecution) => Promise<void>;
+}
+export interface RunResult {
+  stopReason: string;
+  errorMessage?: string;
+}
+export interface SessionControls {
   captureSessionViewer?(): Promise<object | undefined>;
   compact(instructions?: string): Promise<CompactOutcome>;
   syncChatHistory(
     apply: (writer: Pick<SessionStore, "getEntries" | "appendEntries">) => Promise<void>,
   ): Promise<void>;
+  dispose(): Promise<void>;
+}
+export interface PiAgentWrapper extends SessionControls {
   run(
     message: ConversationMessage,
     responder: TurnResponder,
     platform: MessagingInfo,
-    submission: { emit: RunEventListener; dispatch: (prepared: PiTurnExecution) => Promise<void> },
+    submission: TurnSubmission,
     signal: AbortSignal,
-  ): Promise<{ stopReason: string; errorMessage?: string }>;
-  dispose(): Promise<void>;
+  ): Promise<RunResult>;
 }
 
 export interface CreateRunnerOptions {

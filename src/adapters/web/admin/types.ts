@@ -1,7 +1,7 @@
+import type { OfficeEventStore } from "../../../events/index.js";
 import type { MessagingBot } from "../../../runtime/types.js";
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
-import type { PlatformName } from "../../../office/types.js";
-import type { AdminOfficeScope } from "../../../office/types.js";
+import type { AdminOfficeScope, PlatformName } from "../../../office/types.js";
 import type { TokenRecord } from "../types.js";
 import type { InMemoryAdminTokenStore } from "./portal.js";
 
@@ -38,7 +38,7 @@ export interface AdminServices {
   adminTokenStore: InMemoryAdminTokenStore;
   portalBaseUrl?: string;
   schedules?: {
-    list(bearer: string): Promise<EventSummary[]>;
+    list(bearer: string): ReturnType<OfficeEventStore["listSummaries"]>;
     delete(bearer: string, name: string): Promise<void>;
   };
   officeSettings: {
@@ -54,21 +54,6 @@ export interface AdminServices {
   botsByPlatform?: Partial<Record<PlatformName, MessagingBot>>;
 }
 
-interface EventSummary {
-  name: string;
-  size: number;
-  mtimeMs: number;
-  type: string | null;
-  officePlatform: string;
-  officeConversationId: string;
-  platform: string | null;
-  conversationId: string | null;
-  text: string | null;
-  at: string | null;
-  schedule: string | null;
-  timezone: string | null;
-}
-
 export interface AdminTokenCreateOptions {
   platform: PlatformName;
   platformUserId: string;
@@ -76,9 +61,4 @@ export interface AdminTokenCreateOptions {
   platformUserName?: string;
 }
 
-export interface AdminToken extends TokenRecord {
-  platform: PlatformName;
-  platformUserId: string;
-  platformUserName?: string;
-  conversationId: string;
-}
+export interface AdminToken extends TokenRecord, AdminTokenCreateOptions {}

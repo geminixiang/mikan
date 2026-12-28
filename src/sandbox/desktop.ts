@@ -40,7 +40,12 @@ export class OfficeDesktop {
   async start(containerKey: string): Promise<DesktopStart> {
     if (!this.containers.isRunning(containerKey)) return "stopped";
     try {
-      await this.desktopCommand(containerKey, ["start"]);
+      await this.execFile(this.containers.engine, [
+        "exec",
+        DockerContainerManager.containerName(containerKey),
+        DESKTOP_COMMAND,
+        "start",
+      ]);
       return "ready";
     } catch (error) {
       const output = isRecord(error)
@@ -78,14 +83,5 @@ export class OfficeDesktop {
       throw new Error(`${this.containers.engine} exec for ${container} has no stdio`);
     }
     return { input: child.stdin, output: child.stdout, process: child, close };
-  }
-
-  private desktopCommand(containerKey: string, args: string[]): Promise<{ stdout: string }> {
-    return this.execFile(this.containers.engine, [
-      "exec",
-      DockerContainerManager.containerName(containerKey),
-      DESKTOP_COMMAND,
-      ...args,
-    ]);
   }
 }

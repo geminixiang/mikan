@@ -1,31 +1,24 @@
-import type { ToolRegistration } from "@earendil-works/pi-durable";
-import { Type } from "typebox";
+import { defineTool } from "@earendil-works/pi-durable";
+import { Type, type Static } from "typebox";
 import type { ResourceLimits } from "../../sandbox/types.js";
-import { LABEL_PARAMETER } from "./host-fn-tool.js";
+import {
+  optionalString,
+  choiceParameter,
+  LABEL_PARAMETER,
+  textToolResult,
+} from "./host-fn-tool.js";
 
 const sandboxSchema = Type.Object({
   label: LABEL_PARAMETER,
-  action: Type.Union([Type.Literal("status"), Type.Literal("set")], {
-    description: "Use status to inspect current limits, or set to apply temporary limits.",
-  }),
-  cpus: Type.Optional(
-    Type.String({
-      description: "CPU limit for action=set, for example '0.5', '1', or '2'.",
-    }),
+  action: choiceParameter(
+    ["status", "set"],
+    "Use status to inspect current limits, or set to apply temporary limits.",
   ),
-  memory: Type.Optional(
-    Type.String({
-      description: "Docker memory limit for action=set, for example '512m', '1g', or '4g'.",
-    }),
-  ),
+  cpus: optionalString("CPU limit for action=set, for example '0.5', '1', or '2'."),
+  memory: optionalString("Docker memory limit for action=set, for example '512m', '1g', or '4g'."),
 });
 
-interface SandboxToolParams {
-  label: string;
-  action: "status" | "set";
-  cpus?: string;
-  memory?: string;
-}
+type SandboxToolParams = Static<typeof sandboxSchema>;
 
 interface SandboxToolController {
   resourceController?: {
@@ -34,13 +27,13 @@ interface SandboxToolController {
   };
 }
 export function createSandboxTool(controller: SandboxToolController) {
-  const tool: ToolRegistration<typeof sandboxSchema> = {
+  const tool = defineTool({
     name: "sandbox",
     executionMode: "sequential",
     description:
       "Inspect or temporarily set CPU/memory limits for the foreground sandbox used by this turn. Detached jobs run in separate containers. Limits are cleared when the sandbox stops.",
     parameters: sandboxSchema,
-    execute: async (params: SandboxToolParams, _api, { abortSignal: signal }) => {
+    execute: async (params, _api, { abortSignal: signal }) => {
       signal?.throwIfAborted();
       if (!controller.resourceController) {
         throw new Error("Sandbox limits are not configured");
@@ -49,19 +42,16 @@ export function createSandboxTool(controller: SandboxToolController) {
       if (params.action === "set") {
         const limits = normalizeLimits(params);
         const status = await controller.resourceController.setLimits(limits);
-        return textResult(
+        return textToolResult(
           `Updated sandbox limits for this sandbox: ${formatLimits(status.limits)}. These temporary limits are cleared when the sandbox runtime stops.`,
         );
       }
 
       const status = controller.resourceController.getLimitStatus();
-      return textResult(`Sandbox limits for this sandbox: ${formatLimits(status.limits)}.`);
+      return textToolResult(`Sandbox limits for this sandbox: ${formatLimits(status.limits)}.`);
     },
-  };
-
-  return {
-    tool,
-  };
+  });
+  return { tool };
 }
 
 function normalizeLimits(params: SandboxToolParams): ResourceLimits {
@@ -85,11 +75,4 @@ function normalizeLimitValue(name: string, value: string | undefined): string | 
 
 function formatLimits(limits: ResourceLimits | undefined): string {
   return `CPU ${limits?.cpus ?? "unlimited"} / Memory ${limits?.memory ?? "unlimited"}`;
-}
-
-function textResult(text: string): {
-  output: Array<{ type: "text"; text: string }>;
-  details: undefined;
-} {
-  return { output: [{ type: "text", text }], details: undefined };
 }

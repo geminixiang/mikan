@@ -11,7 +11,20 @@ change in a minor release.
 
 ## [Unreleased]
 
+### Changed
+
+- Platform registration, personal account startup and CLI file handling now live with the modules that own their resources. No new configuration or data migration is required.
+
 ### Fixed
+
+- First-time history import registers a session and its messages together. Competing opens no longer replace the winning session, duplicate history or leave orphaned threads. A queued subagent retains its place when a slot is released.
+- Session View preserves drafts edited while submitting, reuses the submission ID for an unchanged manual retry and syncs the timeline on reconnect. Admin points people to their own DM for account setup instead of a retired setup link.
+- Attachment downloads no longer remove an existing file when exclusive creation fails. Slack discards superseded draft overflow and waits for confirmation before recording a complete reply.
+- Startup reports whether a proxy is configured without printing its URL.
+- Stopping during Slack startup no longer resumes intake, starts backfill or leaves a late socket open. Shutdown stops new personal account enrollment before draining accepted work.
+- Failed session opens no longer leave a writer claim behind while another session in the same office is active.
+- File checks release descriptors on failure. Failed vault startup closes partially initialized stores and clears their signing-key copies.
+- Per-run usage now counts one-hour cache writes without carrying earlier activity forward. Unchanged optional reasoning and cache counters no longer appear as new usage.
 
 - A duplicate request now keeps its original result instead of waiting for the conversation to go idle. A later task’s answer no longer goes to the earlier request, and a failed or cancelled submission is not reported as successful.
 

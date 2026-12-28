@@ -20,18 +20,13 @@ export function suggestedReplyKeyboard(
   sessionKey: string,
 ): InlineKeyboardMarkup | undefined {
   const suffix = threadSuffixOf(sessionKey) ?? "";
-  const rows = suggestions
-    .filter((suggestion) => suggestion.length <= BUTTON_LABEL_LIMIT)
-    .map((suggestion, index) => [
-      {
-        text: suggestion,
-        callback_data: `${SUGGESTED_REPLY_DATA_PREFIX}${index + 1}:${suffix}`,
-      },
-    ]);
-  const fits = rows.every(
-    ([button]) => Buffer.byteLength(button!.callback_data) <= CALLBACK_DATA_BYTE_LIMIT,
-  );
-  return rows.length > 0 && fits ? { inline_keyboard: rows } : undefined;
+  const rows: InlineKeyboardMarkup["inline_keyboard"] = [];
+  for (const text of suggestions.filter((item) => item.length <= BUTTON_LABEL_LIMIT)) {
+    const data = `${SUGGESTED_REPLY_DATA_PREFIX}${rows.length + 1}:${suffix}`;
+    if (Buffer.byteLength(data) > CALLBACK_DATA_BYTE_LIMIT) return undefined;
+    rows.push([{ text, callback_data: data }]);
+  }
+  return rows.length ? { inline_keyboard: rows } : undefined;
 }
 
 export function tappedSuggestedReplyOf(

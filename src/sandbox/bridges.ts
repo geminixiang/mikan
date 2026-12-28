@@ -2,17 +2,21 @@ import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import { bridgeSubnets } from "./bridge-subnets.js";
 import { isRecord } from "../unknown-values.js";
+import * as oci from "./oci.js";
 const prefix = "mikan-sandbox-net-";
-export const managedLabel = "mikan.managed=true",
-  imageLabel = "mikan.sandbox=image",
-  keyLabel = "mikan.vault-id";
-export const workspaceLabel = "mikan.workspace";
 const ownerOf = (root: string) => createHash("sha256").update(resolve(root)).digest("hex");
 const lines = (s: string) => s.trim().split(/\s+/).filter(Boolean);
 interface Options {
   run(args: string[]): Promise<{ stdout: string }>;
   pool?: string;
   workspaceRoot?: string;
+}
+interface Attachment {
+  key: string;
+  containerName: string;
+  running: boolean;
+  networkMode?: string;
+  networkJson?: string;
 }
 export class SandboxBridges {
   static networkName(key: string) {
@@ -69,8 +73,7 @@ export class SandboxBridges {
   }
   async find(key: string) {
     const name = SandboxBridges.networkName(key);
-    if (!(await this.list("--filter", `name=^${name}$`, "--format", "{{.Name}}")).includes(name))
-      return;
+    if (!(await this.list(...oci.nameFilter(name), "--format", "{{.Name}}")).includes(name)) return;
     const raw: unknown = JSON.parse(
       (await this.options.run(["network", "inspect", "--format", "{{json .}}", name])).stdout,
     );
@@ -78,7 +81,7 @@ export class SandboxBridges {
     const labels = raw.Labels ?? raw.labels,
       id = raw.Id ?? raw.id,
       endpoints = raw.Containers ?? raw.containers;
-    const validId = typeof id === "string" && /^[a-f0-9]{64}$/.test(id);
+    const validId = oci.isInstanceId(id);
     const unverified = (check: string) =>
       Error(
         `Bridge ${name} (${validId ? id : "invalid ID"}) is not owned by this workspace (${check}). Leave it untouched; reconcile offline on the recorded engine before retrying.`,
@@ -92,18 +95,38 @@ export class SandboxBridges {
       throw unverified("bridge metadata");
     if (
       !isRecord(labels) ||
-      labels["mikan.managed"] !== "true" ||
-      labels["mikan.sandbox"] !== "image" ||
-      labels[keyLabel] !== key
+      !oci.managedBy(key, labels[oci.managedKey], labels[oci.imageKey], labels[oci.keyLabel])
     )
       throw unverified("management labels");
-    if (labels[workspaceLabel] !== this.workspaceOwner) throw unverified("workspace label");
+    if (labels[oci.workspaceLabel] !== this.workspaceOwner) throw unverified("workspace label");
     return {
       id,
       native: driver === undefined,
-      owner: labels[workspaceLabel],
+      owner: labels[oci.workspaceLabel],
       empty: isRecord(endpoints) && Object.keys(endpoints).length === 0,
     };
+  }
+  async assertAttachment({ key, containerName, running, networkMode, networkJson }: Attachment) {
+    const bridge = await this.find(key);
+    if (!bridge)
+      throw Error(`Missing bridge for ${containerName}; reconcile offline on the recorded engine.`);
+    if (!running) return;
+    const networks: unknown = JSON.parse(networkJson || "null");
+    const expected = bridge.native ? "unknown-eth0" : SandboxBridges.networkName(key);
+    const endpoint = isRecord(networks) ? networks[expected] : undefined;
+    if (
+      !isRecord(networks) ||
+      Object.keys(networks).length !== 1 ||
+      !isRecord(endpoint) ||
+      (bridge.native
+        ? networkMode !== bridge.id
+        : endpoint.NetworkID !== undefined &&
+          endpoint.NetworkID !== "" &&
+          endpoint.NetworkID !== bridge.id)
+    )
+      throw Error(
+        `Unexpected network attachment for ${containerName}. Reconcile offline before retrying.`,
+      );
   }
   async ensure(key: string) {
     const name = SandboxBridges.networkName(key);
@@ -119,14 +142,7 @@ export class SandboxBridges {
           "bridge",
           "--subnet",
           subnet,
-          "--label",
-          managedLabel,
-          "--label",
-          imageLabel,
-          "--label",
-          `${keyLabel}=${key}`,
-          "--label",
-          `${workspaceLabel}=${this.workspaceOwner}`,
+          ...oci.labelArgs(oci.managedLabels(key, this.workspaceOwner)),
           name,
         ]);
       },
@@ -147,16 +163,7 @@ export class SandboxBridges {
   }
   async reconcile(hasContainer: (key: string) => Promise<boolean>) {
     const owner = this.workspaceOwner;
-    const names = await this.list(
-      "--filter",
-      `label=${managedLabel}`,
-      "--filter",
-      `label=${imageLabel}`,
-      "--filter",
-      `label=${workspaceLabel}=${owner}`,
-      "--format",
-      "{{.Name}}",
-    );
+    const names = await this.list(...oci.managedFilters(owner), "--format", "{{.Name}}");
     for (const name of names) {
       if (!name.startsWith(prefix)) continue;
       const key = name.slice(prefix.length);

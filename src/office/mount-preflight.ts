@@ -1,4 +1,5 @@
-import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from "node:fs";
+import { withReader } from "../infrastructure/directory-descriptor.js";
+import { fstatSync, lstatSync, readSync } from "node:fs";
 import { resolve } from "node:path";
 import { assertStateMigrated } from "../env-manifest.js";
 import { assertStateDirOutsideWorkspace, pinDirectoryNoFollow } from "../file-guards.js";
@@ -7,8 +8,7 @@ import { isOfficeKey, OFFICE_LOG_FILENAME } from "./index.js";
 
 const inspectionBytes = 1024 * 1024;
 function text(path: string) {
-  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-  try {
+  return withReader(path, (fd) => {
     const stat = fstatSync(fd);
     if (!stat.isFile() || stat.nlink !== 1 || stat.size > inspectionBytes)
       throw Error("Unsafe or oversized input");
@@ -19,9 +19,7 @@ function text(path: string) {
     )
       throw Error("Unstable input");
     return new TextDecoder("utf8", { fatal: true }).decode(buf);
-  } finally {
-    closeSync(fd);
-  }
+  });
 }
 function inside<T>(path: string, read: (dir: PinnedDirectory) => T) {
   const dir = pinDirectoryNoFollow(path);
@@ -71,7 +69,7 @@ export function mountPreflight(stateDir: string, workspace: string, keys: Readon
   const root = resolve(workspace);
   assertStateDirOutsideWorkspace(stateDir, root);
   const fence = assertStateMigrated(stateDir, root, () => [...keys]);
-  const { issues, note, instructions, inspect, scratchFolders } = checks();
+  const { issues, note, instructions, inspectDirectory, scratchFolders } = checks();
   try {
     inside(root, (dir) => {
       instructions(dir, "");
@@ -83,21 +81,16 @@ export function mountPreflight(stateDir: string, workspace: string, keys: Readon
           note(key, "unregistered");
           continue;
         }
-        inspect(dir, "", key, (p) =>
-          inside(p, (office) => {
-            seen.add(key);
-            const base = key + "/";
-            instructions(office, base);
-            for (const reserved of [key, "public"])
-              if (lstatSync(office.pathOf(reserved), { throwIfNoEntry: false }))
-                note(base + reserved, "shadowed-path");
-            if (lstatSync(office.pathOf(OFFICE_LOG_FILENAME), { throwIfNoEntry: false }))
-              note(base + OFFICE_LOG_FILENAME, "legacy-chat");
-            inspect(office, base, "scratch", (folder) =>
-              inside(folder, (scratch) => scratchFolders(scratch, key)),
-            );
-          }),
-        );
+        inspectDirectory(dir, "", key, (office, base) => {
+          seen.add(key);
+          instructions(office, base);
+          for (const reserved of [key, "public"])
+            if (lstatSync(office.pathOf(reserved), { throwIfNoEntry: false }))
+              note(base + reserved, "shadowed-path");
+          if (lstatSync(office.pathOf(OFFICE_LOG_FILENAME), { throwIfNoEntry: false }))
+            note(base + OFFICE_LOG_FILENAME, "legacy-chat");
+          inspectDirectory(office, base, "scratch", (scratch) => scratchFolders(scratch, key));
+        });
       }
       for (const key of keys) if (!seen.has(key)) note(key, "missing-office");
     });
@@ -115,17 +108,25 @@ function checks() {
     dir: PinnedDirectory,
     base: string,
     name: string,
-    visit: (path: string) => void,
+    visit: (path: string, label: string) => void,
   ) {
     const path = dir.pathOf(name);
     try {
       const s = lstatSync(path, { throwIfNoEntry: false });
       if (!s) return;
       if (s.isSymbolicLink()) throw Error();
-      visit(path);
+      visit(path, base + name);
     } catch {
       note(base + name, "unavailable");
     }
+  }
+  function inspectDirectory(
+    dir: PinnedDirectory,
+    base: string,
+    name: string,
+    visit: (dir: PinnedDirectory, base: string) => void,
+  ) {
+    inspect(dir, base, name, (path, label) => inside(path, (child) => visit(child, label + "/")));
   }
   const review = (path: string, label: string) => {
     const content = text(path);
@@ -138,43 +139,33 @@ function checks() {
     if (content.includes("/workspace/v1-")) note(label, "office-path");
   };
   function instructions(dir: PinnedDirectory, base: string) {
-    inspect(dir, base, "MEMORY.md", (p) => review(p, base + "MEMORY.md"));
-    inspect(dir, base, "skills", (p) =>
-      inside(p, (skills) => {
-        for (const item of skills.entries()) {
-          const name = item.name;
-          const label = base + "skills/" + name;
-          if (item.isSymbolicLink()) note(label, "unavailable");
-          else if (item.isDirectory())
-            inspect(skills, base + "skills/", name, (d) =>
-              inside(d, (child) =>
-                inspect(child, label + "/", "SKILL.md", (f) => review(f, label + "/SKILL.md")),
-              ),
-            );
-          else if (name.endsWith(".md"))
-            inspect(skills, base + "skills/", name, (f) => review(f, label));
-        }
-      }),
-    );
+    inspect(dir, base, "MEMORY.md", review);
+    inspectDirectory(dir, base, "skills", (skills, prefix) => {
+      for (const item of skills.entries()) {
+        const { name } = item;
+        if (item.isSymbolicLink()) note(prefix + name, "unavailable");
+        else if (item.isDirectory())
+          inspectDirectory(skills, prefix, name, (child, label) =>
+            inspect(child, label, "SKILL.md", review),
+          );
+        else if (name.endsWith(".md")) inspect(skills, prefix, name, review);
+      }
+    });
   }
   function scratchFolders(scratch: PinnedDirectory, key: string) {
+    const prefix = key + "/scratch/";
     for (const e of scratch.entries()) {
-      const label = key + "/scratch/" + e.name;
-      if (e.isSymbolicLink()) {
-        note(label, "unavailable");
-        continue;
-      }
-      if (!e.isDirectory()) continue;
-      inspect(scratch, key + "/scratch/", e.name, (p) =>
-        inside(p, (dir) =>
-          inspect(dir, label + "/", ".git", (f) => {
+      const label = prefix + e.name;
+      if (e.isSymbolicLink()) note(label, "unavailable");
+      else if (e.isDirectory())
+        inspectDirectory(scratch, prefix, e.name, (dir, base) =>
+          inspect(dir, base, ".git", (f) => {
             if (lstatSync(f).isDirectory()) return;
             const reason = worktree(scratch, e.name, key, text(f));
             if (reason) note(label, reason);
           }),
-        ),
-      );
+        );
     }
   }
-  return { issues, note, instructions, inspect, scratchFolders };
+  return { issues, note, instructions, inspectDirectory, scratchFolders };
 }

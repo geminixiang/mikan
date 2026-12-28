@@ -3,37 +3,22 @@ import { Type } from "typebox";
 import { Value } from "typebox/value";
 import { LABEL_PARAMETER } from "../harness/tools/host-fn-tool.js";
 import { logInfo } from "../log.js";
-import type { ConversationKind, OfficeAddress } from "../office/types.js";
+import type { OfficeAddress } from "../office/types.js";
 import {
   METABASE_OUTPUT_LIMIT,
   METABASE_READ_TOOLS,
 } from "../vault/connector-binding/team-metabase.js";
 import type { TeamMetabaseCall } from "../vault/connector-binding/types.js";
 import { guardedTeamCall } from "./team-guard.js";
-import type { PersonalInvocation, TeamWork } from "./types.js";
+import type { TeamRoute, TeamWork, TeamVerification, ScheduledTurn } from "./types.js";
 
 interface Binding {
   connection: string;
   sql?: boolean;
   schedules?: readonly { file: string; sha256: string }[];
 }
-interface LiveTurn extends TeamWork {
-  installation: string;
-  channel: string;
-  actor: string;
-}
-interface ScheduledRun extends TeamWork {
-  address: OfficeAddress;
-  kind: ConversationKind;
-  installation: string | undefined;
-  occurrence: string;
-  sessionKey: string;
-  text: string;
-}
-interface Ports {
-  engine: PersonalInvocation;
+interface Ports extends TeamVerification {
   policy(team: string, channel: string): Binding | undefined;
-  verify(team: string, channel: string, user: string): Promise<boolean>;
   verifyChannel(team: string, channel: string): Promise<boolean>;
   schedule(
     address: OfficeAddress,
@@ -77,10 +62,7 @@ const definitions = [
   },
 ] as const;
 
-function mountedTools(
-  { engine, call }: Pick<Ports, "engine" | "call">,
-  access: Access,
-): ToolRegistration[] | undefined {
+function mountedTools({ engine, call }: Ports, access: Access): ToolRegistration[] | undefined {
   const mounted = access.binding();
   if (mounted?.connection !== access.connection) return undefined;
   return definitions
@@ -131,7 +113,7 @@ function mountedTools(
 export function teamMetabaseTools(ports: Ports) {
   const { policy, verify, verifyChannel, schedule } = ports;
   return {
-    live(turn: LiveTurn) {
+    live(turn: TeamRoute) {
       const { installation, channel, actor } = turn;
       const connection = policy(installation, channel)?.connection;
       if (!connection) return undefined;
@@ -143,7 +125,7 @@ export function teamMetabaseTools(ports: Ports) {
         verify: () => verify(installation, channel, actor),
       });
     },
-    scheduled(run: ScheduledRun) {
+    scheduled(run: ScheduledTurn & TeamWork) {
       const { address, installation, occurrence, sessionKey, text } = run;
       if (address.platform !== "slack" || run.kind !== "shared" || !installation) return undefined;
       const channel = address.conversationId;

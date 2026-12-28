@@ -1,52 +1,40 @@
 import type {
   PublishedAttachment,
-  IncomingAttachment,
-  SavedAttachments,
+  NativeChatReceipt,
   ConversationKind,
   OfficeAddress,
-  PlatformName,
 } from "../office/types.js";
-import type { MessagingBot, MessagingEventHandler } from "../runtime/types.js";
-
 import type { EdgeFacts, VerifiedInteraction } from "../identity/types.js";
-import type { PrivateReplyPresentation, PublicInput } from "../runtime/types.js";
+import type {
+  BindNoticeTarget,
+  MessagingBot,
+  MessagingEventHandler,
+  FileTransport,
+  FileRoute,
+  PrivateDestination,
+  ReplyLookup,
+  PublicLookup,
+} from "../runtime/types.js";
 declare const occurrence: unique symbol;
-export interface NativeChatMessage {
-  attachments?: {
-    items: readonly IncomingAttachment[];
-    bind(read: () => Promise<SavedAttachments>): void;
-  };
-  sessionKey?: string;
-  nativeId: string;
-  channel: string;
-  direct: boolean;
-  peer?: string;
-  ts: string;
-  text: string;
-  user: string;
-  userName?: string;
-  date: string;
-  thread?: string;
-  files: readonly string[];
-}
 export type ConfirmChatReply = (id: string) => Readonly<{ id: string; append(text: string): void }>;
 export type InstallNativeChat = (
-  lookup: (actual: object) =>
-    | (NativeChatMessage & {
-        installation: string;
-        replyId(proof: object): string | undefined;
-        active(): boolean;
-      })
-    | undefined,
+  lookup: (actual: object) => NativeChatReceipt | undefined,
 ) => (actual: object) => false | ((proof: object) => ReturnType<ConfirmChatReply>);
+
+export interface NativeChatOptions<Client> {
+  installIntake?: InstallNativeChat;
+  installNoticeTarget?: (bind: BindNoticeTarget) => void;
+  connectPublic?: PublicConnection;
+  token: string;
+  client?: Client;
+  connectLive?: ConnectNativeSource;
+}
 
 export interface PublicOccurrence {
   readonly [occurrence]: true;
 }
-type PublicFacts = Readonly<PublicInput & { platform: PlatformName; installation: string }>;
-type PublicLookup = (actual: PublicOccurrence) => PublicFacts | undefined;
 export type PublicConnection = (source: {
-  lookup: PublicLookup;
+  lookup: PublicLookup<PublicOccurrence>;
 }) => (actual: PublicOccurrence) => () => Promise<void>;
 export interface NativeDelivery {
   offerInstall?(
@@ -70,34 +58,19 @@ export interface NativeDelivery {
     refused?: () => void,
   ): Promise<void>;
 }
-export type WorkSignal = "typing" | "idle" | "acknowledge" | "queued";
-export interface PrivateStream {
-  reserve(): boolean;
-  start(
-    text: string,
-    active: () => boolean,
-  ): Promise<{ message: string; append(text: string): Promise<void> }>;
-  stop(confirmed: string): Promise<void>;
-}
 export type NativeDisplay = Pick<
   ReturnType<MessagingBot["getMessagingInfo"]>,
   "name" | "formattingGuide" | "channels" | "users" | "showsSuggestedReplies"
 >;
-export interface NativeRecovery {
+export interface NativeDestination extends PrivateDestination {
+  confirmGitHub?(account: string, version: string, fallback: string): Promise<string>;
+}
+export interface NativeRecovery extends FileTransport<FileRoute>, ReplyLookup<NativeDestination> {
   retired?(): boolean;
   typingRefreshMs?: number;
   maxPreviewLength?: number;
   planFinalParts?: (disclosedText: string) => string[];
   messagingInfo?: () => NativeDisplay;
-  locateFile?(target: {
-    office: string;
-    thread: string | null;
-    occurrence: string | null;
-    peer: string;
-    kind: "direct" | "shared";
-  }): Promise<
-    ((content: Uint8Array, filename: string, title?: string) => Promise<void>) | undefined
-  >;
   deliverSharedFailure?(
     office: string,
     thread: string | null,
@@ -105,21 +78,6 @@ export interface NativeRecovery {
     text: string,
     topic?: "telegram-topic",
   ): Promise<void>;
-
-  platform: string;
-  installation: string;
-  locate(
-    office: string,
-    thread: string | null,
-    occurrence: string,
-  ): Promise<
-    | (PrivateReplyPresentation & {
-        peer: string;
-        reply: NativeDelivery["reply"];
-        confirmGitHub?(account: string, version: string, fallback: string): Promise<string>;
-      })
-    | undefined
-  >;
 }
 export interface NativeSource {
   recovery?: NativeRecovery;
@@ -129,7 +87,7 @@ export interface NativeSource {
 }
 export type ConnectNativeSource = (source: NativeSource) => void | Promise<void>;
 
-export type ChatResponseErrorOperation =
+type ChatResponseErrorOperation =
   | "respond"
   | "replace_response"
   | "respond_diagnostic"
@@ -151,12 +109,6 @@ export interface ChatResponseErrorContext {
   isThreaded?: boolean;
   extra?: Record<string, unknown>;
 }
-
-export type ChatResponseErrorReporter = (
-  err: unknown,
-  operation: ChatResponseErrorOperation,
-  extra?: Record<string, unknown>,
-) => void;
 
 export interface RetryOptions {
   isRateLimited: (err: Error) => boolean;

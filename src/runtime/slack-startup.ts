@@ -1,14 +1,9 @@
+import { bindDestination } from "./registered-notice.js";
 import {
   assertSessionKeyBelongsToConversation,
   platformThreadOf,
 } from "../sessions/session-key.js";
-import type {
-  ConversationRuntimeOptions,
-  ConversationMessage,
-  NoticeRoute,
-  RegisteredDestination,
-  QueueOutcome,
-} from "./types.js";
+import type { ConversationRuntimeOptions, ConversationMessage, QueueOutcome } from "./types.js";
 
 export function installSlackStartup(
   enumerate: NonNullable<ConversationRuntimeOptions["startupTranscripts"]>,
@@ -18,8 +13,7 @@ export function installSlackStartup(
     current: () => Promise<boolean>,
   ) => Promise<string | undefined>,
 ) {
-  const routes = new WeakMap<RegisteredDestination, NoticeRoute>();
-  const targetFor = port.bind((actual) => routes.get(actual));
+  const targetFor = bindDestination((lookup) => port.bind(lookup));
   let boot: Promise<void> | undefined;
   port.install(function ready() {
     if (arguments.length) return Promise.resolve();
@@ -38,15 +32,7 @@ export function installSlackStartup(
     } of enumerate()) {
       assertSessionKeyBelongsToConversation(sessionKey, address.conversationId);
       const thread = platformThreadOf(sessionKey);
-      const actual = Object.freeze({}) as RegisteredDestination;
-      routes.set(actual, Object.freeze({ address, sessionKey, thread }));
-      const target = (() => {
-        try {
-          return targetFor(actual);
-        } finally {
-          routes.delete(actual);
-        }
-      })();
+      const target = targetFor(Object.freeze({ address, sessionKey, thread }));
       if (!target) continue;
       let used = false,
         outcome: QueueOutcome = "closed";

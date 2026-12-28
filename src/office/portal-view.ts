@@ -8,13 +8,9 @@ import {
   updateSkillPatterns,
 } from "../settings/index.js";
 
-type WithBrowser = <T>(
-  root: string,
-  current: () => boolean,
-  consume: (browser: ReturnType<AdminOfficeScope["workspaceBrowser"]>) => T,
-) => T;
+import type { withWorkspaceBrowser } from "../infrastructure/workspace-browser.js";
 
-type SkillChange = { action: "save"; content: string } | { action: "delete" };
+import type { mutateOfficeSkill, SkillChange } from "../infrastructure/skill-tree.js";
 interface PortalPrincipal extends OfficeAddress {
   platformUserId: string;
   platformUserName?: string;
@@ -28,35 +24,30 @@ interface PortalOptions<Row> {
   registeredModel: (provider: string, model: string) => boolean;
   runtime?: Parameters<typeof applyConversationSettings>[0];
 }
-function sessionLinkIssuer(
-  workspace: Workspace,
-  authenticate: (bearer: string) => PortalPrincipal | undefined,
-  issue: PortalOptions<never>["sessionLink"],
-) {
-  if (!issue) return undefined;
-  return async (bearer: string) => {
-    const principal = authenticate(bearer);
-    if (!principal) throw new Error("Office portal authorization expired");
-    const token = await issue(workspace.office(principal), principal);
-    if (authenticate(bearer) !== principal) throw new Error("Office portal authorization changed");
-    return token;
-  };
-}
 export function portalOfficeAccess<Row = never>(
   workspace: Workspace,
   authenticate: (bearer: string) => PortalPrincipal | undefined,
-  mutate: (root: string, directory: string, change: SkillChange) => boolean,
-  withBrowser: WithBrowser,
+  mutate: typeof mutateOfficeSkill,
+  withBrowser: typeof withWorkspaceBrowser,
   settings: PortalOptions<Row>,
 ) {
-  function authenticatedOffice(bearer: string) {
+  function principal(bearer: string) {
     const address = authenticate(bearer);
     if (!address) throw new Error("Office portal authorization expired");
-    return workspace.office(address);
+    return address;
   }
-  const schedules = settings.schedules;
+  const authenticatedOffice = (bearer: string) => workspace.office(principal(bearer));
+  const { schedules, sessionLink } = settings;
   return {
-    issueSessionLink: sessionLinkIssuer(workspace, authenticate, settings.sessionLink),
+    issueSessionLink: sessionLink
+      ? async (bearer: string) => {
+          const address = principal(bearer);
+          const token = await sessionLink(workspace.office(address), address);
+          if (authenticate(bearer) !== address)
+            throw new Error("Office portal authorization changed");
+          return token;
+        }
+      : undefined,
     schedules: schedules
       ? Object.freeze({
           async list(bearer: string) {

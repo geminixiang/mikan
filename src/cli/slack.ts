@@ -9,7 +9,7 @@ import {
 } from "../adapters/slack/app-config.js";
 import type { SlackAppApi, SlackAppCustomization } from "../adapters/slack/types.js";
 import { errorMessage } from "../unknown-values.js";
-import { cliCommand, commandExitCode, stateDirPath } from "./arg-grammar.js";
+import { cliProgram, stateDirPath } from "./arg-grammar.js";
 
 interface SlackCommandDeps {
   stateDir: string;
@@ -97,30 +97,21 @@ export async function runSlackCommand(
     apps: overrides.apps ?? slackAppApi(),
     readSecret: overrides.readSecret ?? readSecretLine,
   };
-  const command = cliCommand("mikan slack").description(
+  const { subcommand, run } = cliProgram(
+    "mikan slack",
     "Configure the Slack app that mikan keeps in sync on start",
   );
-  let result = 1;
-  command
-    .command("token")
-    .description("Store a Slack app configuration token so mikan can update the app")
-    .action(async () => {
-      result = await storeToken(deps);
-    });
-  command
-    .command("set")
-    .description("Customize the app's name and description (saved in slack.json)")
+  subcommand("token", "Store a Slack app configuration token so mikan can update the app", () =>
+    storeToken(deps),
+  );
+  subcommand(
+    "set",
+    "Customize the app's name and description (saved in slack.json)",
+    (options: SetOptions) => setDisplay(deps.stateDir, options),
+  )
     .option("--name <name>", "App and bot name, up to 35 characters")
     .option("--description <text>", "Short description, up to 140 characters")
     .option("--long-description <text>", "Long description, up to 4000 characters")
-    .option("--background-color <hex>", "Background color such as #4d5673")
-    .action((options: SetOptions) => {
-      result = setDisplay(deps.stateDir, options);
-    });
-  try {
-    await command.parseAsync(argv, { from: "user" });
-    return result;
-  } catch (error) {
-    return commandExitCode(error, command);
-  }
+    .option("--background-color <hex>", "Background color such as #4d5673");
+  return run(argv);
 }

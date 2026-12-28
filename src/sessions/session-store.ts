@@ -1,40 +1,32 @@
-import { SessionIndexDoc, type SessionIndexRecord, listIndex } from "./session-index.js";
+import {
+  SessionIndexDoc,
+  type SessionIndexRecord,
+  listIndex,
+  startSession,
+  writeSessionIndex,
+} from "./session-index.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { chmodSync, existsSync, mkdirSync, statSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { dirname } from "node:path";
-import type { JsonValue } from "@earendil-works/chord/json";
-import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
-import {
-  contentText as extractContentText,
-  type AssistantMessage,
-  type Message,
-  type Models,
-  type Usage,
-} from "@earendil-works/pi-ai";
+import { BACKGROUND_CONTEXT as context, withAbortSignal } from "@earendil-works/chord/context";
+import type { Message, Models, Usage } from "@earendil-works/pi-ai";
 import { calculateContextTokens } from "@earendil-works/pi-ai/utils/estimate";
 import {
   AssistantEntry,
-  ResetEntry,
-  CompactionEntry,
   ConversationBusy,
   Harness,
   LiveDoc,
   MemoryStorage,
   ProviderDoc,
-  ToolResultEntry,
   UsageDoc,
-  UserEntry,
   createRegistry,
   defineDoc,
-  defineEntry,
   type Conversation,
   type ConversationId,
-  type Cursor,
-  type EntryRecord,
+  type ConversationInit,
   type HarnessOptions,
   type HarnessSettings,
-  type Registry,
   type Storage,
   type SubmissionId,
   type TaskId,
@@ -48,25 +40,30 @@ import type { Office } from "../office/types.js";
 type BoundSessionStorage = Readonly<Record<string, never>>;
 import type {
   AttachedSessionHarness,
-  ChatHistoryMessageIdentity,
   ImportedSession,
   ImportedSessionEntry,
   SessionHarnessBinding,
   SessionContext,
   SessionEntry,
-  SessionHeader,
   TaskFence,
   SessionInspection,
   SessionListing,
   SessionExecution,
   SessionSpend,
-  ResponseUsage,
 } from "./types.js";
 import { loadMcpTools } from "../harness/mcp.js";
-import { addUsage, createEmptyUsage, sumUsageState } from "../harness/session.js";
+import { addUsage, createEmptyUsage, sumUsageState } from "../harness/usage.js";
+import {
+  appendSessionEntry,
+  appendSessionEntries,
+  readContext,
+  readSessionEntries,
+  readTranscript,
+  scanPages,
+  toSessionEntry,
+} from "./transcript.js";
 import type { McpServerConfig, McpServerSummary, McpToolsResult } from "../harness/types.js";
 import * as log from "../log.js";
-import { compactionSummaryOf, wrapCompactionSummary } from "./compaction-summary.js";
 import { isThreadSessionKey } from "./session-key.js";
 import { continuedRunId } from "../harness/continued-run.js";
 import {
@@ -75,10 +72,7 @@ import {
   ownsInvocationTask,
 } from "./interrupted-submission.js";
 import { SlotPool } from "./slot-pool.js";
-import { errorMessage, isRecord, toJsonValue } from "../unknown-values.js";
-
-const context = BACKGROUND_CONTEXT;
-const ENTRY_PAGE_SIZE = 500;
+import { errorMessage, isRecord } from "../unknown-values.js";
 
 type SessionDocState = Partial<{
   name: string;
@@ -103,6 +97,10 @@ export function personalToolInvocations() {
     occurrence: object;
     cleanup: Set<() => Promise<void>>;
   }>();
+  function current() {
+    const call = executing.getStore();
+    return call?.open ? call : undefined;
+  }
   return Object.freeze({
     wrap(tool: ToolRegistration): ToolRegistration {
       return {
@@ -125,21 +123,19 @@ export function personalToolInvocations() {
       };
     },
     onInvocationEnd(close: () => Promise<void>) {
-      const call = executing.getStore();
-      if (!call?.open) throw new Error("No live tool invocation");
+      const call = current();
+      if (!call) throw new Error("No live tool invocation");
       call.cleanup.add(close);
     },
     currentTask() {
-      const call = executing.getStore();
-      return call?.open ? call.api.taskId : undefined;
+      return current()?.api.taskId;
     },
     currentOccurrence() {
-      const call = executing.getStore();
-      return call?.open ? call.occurrence : undefined;
+      return current()?.occurrence;
     },
     async proof(signal?: AbortSignal) {
-      const call = executing.getStore();
-      if (!call?.open) return undefined;
+      const call = current();
+      if (!call) return undefined;
       const { api, callContext } = call;
       return api
         .commit(
@@ -159,7 +155,7 @@ export function personalToolInvocations() {
             return {
               occurrence: call.occurrence,
               workId,
-              instance: record.instanceId ?? record.id,
+              instance: instanceOf(record),
               conversation: api.conversationId,
             };
           },
@@ -170,103 +166,9 @@ export function personalToolInvocations() {
   });
 }
 
-const ChatHistoryEntry = defineEntry<Readonly<ChatHistoryMessageIdentity>>("mikan.chat_history");
-
-const CustomSessionEntry = defineEntry<{
-  customType: string;
-  data: JsonValue;
-  timestamp: number;
-}>("mikan.custom");
-
 interface BoundSessionHarness {
   binding: SessionHarnessBinding;
   providerSessionId: string;
-}
-
-function durableMessage(message: Message): Message {
-  const copy: Message = JSON.parse(JSON.stringify(message));
-  return copy;
-}
-
-function messageTimestamp(message: Message | undefined): number {
-  return message && "timestamp" in message && typeof message.timestamp === "number"
-    ? message.timestamp
-    : 0;
-}
-
-function contentText(message: Message | undefined): string {
-  if (!message || !("content" in message)) return "";
-  return extractContentText(message.content);
-}
-
-function toSessionEntry(record: EntryRecord, sessionId: string): SessionEntry | undefined {
-  const id = `${sessionId}:${record.id}`;
-  const message = record.model?.[0];
-  if (
-    UserEntry.is(record) ||
-    ChatHistoryEntry.is(record) ||
-    AssistantEntry.is(record) ||
-    ToolResultEntry.is(record)
-  ) {
-    if (!message) return undefined;
-    return {
-      type: "message",
-      id,
-      timestamp: messageTimestamp(message),
-      message,
-      history: ChatHistoryEntry.is(record) ? record.data : undefined,
-    };
-  }
-  if (CompactionEntry.is(record)) {
-    return {
-      type: "compaction",
-      id,
-      timestamp: messageTimestamp(message),
-      summary: (message && compactionSummaryOf(message)) ?? contentText(message),
-    };
-  }
-  if (CustomSessionEntry.is(record)) {
-    return {
-      type: "custom",
-      id,
-      timestamp: record.data.timestamp,
-      customType: record.data.customType,
-      data: record.data.data ?? undefined,
-    };
-  }
-  return undefined;
-}
-
-function toSessionEntries(records: readonly EntryRecord[], sessionId: string): SessionEntry[] {
-  return records.flatMap((record) => toSessionEntry(record, sessionId) ?? []);
-}
-
-async function readRecords(conversation: Conversation): Promise<EntryRecord[]> {
-  const records: EntryRecord[] = [];
-  let cursor: Parameters<Conversation["entries"]>[2];
-  do {
-    const page = await conversation.entries({}, ENTRY_PAGE_SIZE, cursor, context);
-    records.push(...page.items);
-    cursor = page.next;
-  } while (cursor !== undefined);
-  return records.toReversed();
-}
-
-async function readContext(conversation: Conversation): Promise<SessionContext> {
-  const view = await conversation.context(context);
-  const messages: Message[] = view.messages
-    .filter((message) => message.role !== "system")
-    .map(durableMessage);
-  return { messages };
-}
-
-function noModels(): Models {
-  throw new Error("This harness was opened to read or import sessions and runs no model");
-}
-
-function bindModels(models: Models, property: PropertyKey): unknown {
-  const value = Reflect.get(models, property, models) as unknown;
-  return typeof value === "function" ? value.bind(models) : value;
 }
 
 function requestSessionId(options: unknown): string | undefined {
@@ -278,8 +180,6 @@ function protectStorageFiles(path: string): void {
     if (existsSync(file)) chmodSync(file, 0o600);
   }
 }
-
-const REQUEST_METHODS = new Set<PropertyKey>(["streamSimple", "completeSimple"]);
 
 const CONTINUATION_WINDOW_MS = 24 * 60 * 60 * 1000;
 const CONTINUATION_BIND_TIMEOUT_MS = 60_000;
@@ -295,21 +195,24 @@ interface PlannedContinuation {
   timer: ReturnType<typeof setTimeout>;
 }
 
-function lastWriteMs(path: string): number {
-  return Math.max(
+function outsideContinuationWindow(path: string): boolean {
+  if (!existsSync(path)) return true;
+  const now = Date.now();
+  const lastWrite = Math.max(
     ...[path, `${path}-wal`].map((file) => (existsSync(file) ? statSync(file).mtimeMs : 0)),
   );
+  return now - lastWrite > CONTINUATION_WINDOW_MS;
 }
 
 class OfficeStorage {
   private static readonly pool = new Map<string, Promise<OfficeStorage>>();
-  readonly registry: Registry = createRegistry();
+  private readonly registry = createRegistry();
   private opened: Harness | undefined;
   private refs = 0;
   private continuation: PlannedContinuation | undefined;
   private readonly bindings = new Map<ConversationId, BoundSessionHarness>();
   private readonly writers = new Set<ConversationId>();
-  private readonly ownedSlots = new SlotPool(MAX_OWNED_CONVERSATIONS);
+  readonly ownedSlots = new SlotPool(MAX_OWNED_CONVERSATIONS);
   private readonly owners = new Map<ConversationId, ConversationId>();
   private readonly ownedProviderSessions = new Map<string, ConversationId>();
 
@@ -370,7 +273,7 @@ class OfficeStorage {
     });
     const timer = setTimeout(() => void this.startContinuation(), CONTINUATION_BIND_TIMEOUT_MS);
     this.continuation = {
-      unbound: new Set(sessions),
+      unbound: sessions,
       pins,
       finishing: false,
       started,
@@ -464,15 +367,16 @@ class OfficeStorage {
   private harnessOptions(): HarnessOptions {
     const latest = (): SessionHarnessBinding | undefined =>
       [...this.bindings.values()].at(-1)?.binding;
-    const fallback = (): Models => {
-      const models = latest()?.models;
-      if (!models) throw new Error("Session has no model binding; start a run to use the model");
-      return models;
-    };
     const models = new Proxy({} as Models, {
       get: (_target, property) => {
-        if (!REQUEST_METHODS.has(property)) return bindModels(fallback(), property);
-        return (...args: unknown[]) => {
+        if (property !== "streamSimple" && property !== "completeSimple") {
+          const target = latest()?.models;
+          if (!target)
+            throw new Error("Session has no model binding; start a run to use the model");
+          const value: unknown = Reflect.get(target, property);
+          return typeof value === "function" ? value.bind(target) : value;
+        }
+        return (...args: Parameters<Models["streamSimple"]>) => {
           const sessionId = requestSessionId(args[2]);
           const binding =
             [...this.bindings.values()].find((bound) => bound.providerSessionId === sessionId)
@@ -481,38 +385,33 @@ class OfficeStorage {
               sessionId === undefined ? undefined : this.ownedProviderSessions.get(sessionId),
             );
           if (!binding) throw new Error("Provider request has no active session binding");
-          const target = binding.requestModels ?? binding.models;
-          const method = Reflect.get(target, property, target) as (...input: unknown[]) => unknown;
-          return method.apply(target, args);
+          if (property === "completeSimple") return binding.models.completeSimple(...args);
+          return binding.streamSimple
+            ? binding.streamSimple(...args)
+            : binding.models.streamSimple(...args);
         };
       },
     });
-    const settings = (): HarnessSettings | undefined => latest()?.settings;
+    const settings: HarnessSettings = { extensions: [] };
+    for (const key of [
+      "stream",
+      "retry",
+      "compaction",
+      "toolExecution",
+      "steeringMode",
+      "followUpMode",
+    ] as const) {
+      Object.defineProperty(settings, key, {
+        enumerable: true,
+        configurable: true,
+        get: () => latest()?.settings?.[key],
+      });
+    }
     return {
       models: () => models,
       identity: { attribution: null },
       registry: this.registry,
-      settings: {
-        extensions: [],
-        get stream() {
-          return settings()?.stream;
-        },
-        get retry() {
-          return settings()?.retry;
-        },
-        get compaction() {
-          return settings()?.compaction;
-        },
-        get toolExecution() {
-          return settings()?.toolExecution;
-        },
-        get steeringMode() {
-          return settings()?.steeringMode;
-        },
-        get followUpMode() {
-          return settings()?.followUpMode;
-        },
-      },
+      settings,
       env: (target, envContext) => this.bindingOf(target.conversationId)?.env?.(target, envContext),
       conversationCreated: async (tx, conversation) => {
         if (!conversation.owner) return;
@@ -527,13 +426,11 @@ class OfficeStorage {
     };
   }
 
-  private async unfinishedWork(): Promise<Array<{ id: TaskId; conversationId: ConversationId }>> {
+  private async unfinishedWork() {
     const { tasks } = await this.harness.inspect(context);
     return tasks
-      .filter(
-        (task) => !task.record.owner && !task.record.background && !task.record.abortRequested,
-      )
-      .map((task) => ({ id: task.record.id, conversationId: task.record.conversationId }));
+      .map(({ record }) => record)
+      .filter((task) => !task.owner && !task.background && !task.abortRequested);
   }
 
   private async abortUnfinishedWork(aborts: (id: ConversationId) => boolean): Promise<void> {
@@ -557,10 +454,18 @@ class OfficeStorage {
   }
 
   releaseWriter(conversationId: ConversationId): void {
+    if (this.bindings.has(conversationId)) {
+      this.registry.uninstall({ name: `mikan.${conversationId}` });
+      this.bindings.delete(conversationId);
+    }
     this.writers.delete(conversationId);
   }
 
-  async bind(conversationId: ConversationId, binding: SessionHarnessBinding): Promise<string> {
+  async bind(
+    conversation: Conversation,
+    binding: SessionHarnessBinding,
+  ): Promise<AttachedSessionHarness> {
+    const { id: conversationId } = conversation;
     if (this.bindings.has(conversationId)) {
       throw new Error("Session already has an attached harness");
     }
@@ -571,15 +476,21 @@ class OfficeStorage {
         context,
       ));
     this.bindings.set(conversationId, { binding, providerSessionId });
-    return providerSessionId;
+    return {
+      harness: this.harness,
+      conversation,
+      registry: this.registry,
+      extensionName: `mikan.${conversationId}`,
+      providerSessionId,
+    };
   }
 
-  unbind(conversationId: ConversationId): void {
-    this.bindings.delete(conversationId);
+  submission(id: ConversationId, requestId: string) {
+    return this.harness.commit((tx) => tx.submissionByRequest(id, requestId), context);
   }
 
-  acquireOwnedSlot(signal?: AbortSignal): Promise<() => void> {
-    return this.ownedSlots.acquire(signal);
+  async admitted(id: ConversationId, requestId: string) {
+    return (await this.submission(id, requestId)) !== undefined;
   }
 
   async release(): Promise<void> {
@@ -590,114 +501,101 @@ class OfficeStorage {
   }
 }
 
-async function readExecution(
-  storage: OfficeStorage,
-  conversationId: ConversationId,
-): Promise<SessionExecution> {
-  const live = await storage.harness.snapshot(LiveDoc, conversationId, context);
-  return { open: live?.run !== undefined };
+interface StoredSession {
+  conversation: Conversation;
+  record: SessionIndexRecord;
 }
 
-function writeSessionIndex(tx: Tx, key: string, record: SessionIndexRecord): Promise<void> {
-  return tx.doc(SessionIndexDoc).then((doc) => {
-    doc.sessions[key] = record;
-  });
+function newSessionRecord(conversationId: ConversationId): SessionIndexRecord {
+  return { conversationId, id: randomUUID(), createdAt: Date.now() };
+}
+
+function conversationOf(record: SessionIndexRecord) {
+  return record.conversationId as ConversationId;
+}
+
+function instanceOf(record: SessionIndexRecord) {
+  return record.instanceId ?? record.id;
 }
 
 async function lookupSession(
   storage: OfficeStorage,
   key: string,
-): Promise<{ conversation: Conversation; record: SessionIndexRecord } | undefined> {
+): Promise<StoredSession | undefined> {
   const record = (await storage.index())[key];
   if (!record) return undefined;
-  const conversation = await storage.harness.conversation(
-    record.conversationId as ConversationId,
-    context,
-  );
+  const conversation = await storage.harness.conversation(conversationOf(record), context);
   return conversation ? { conversation, record } : undefined;
+}
+
+interface HistoryBootstrap {
+  entries: readonly ImportedSessionEntry[];
+  check(initialize?: true): void;
 }
 
 async function createSession(
   storage: OfficeStorage,
   key: string,
-): Promise<{ conversation: Conversation; record: SessionIndexRecord }> {
-  let record: SessionIndexRecord | undefined;
-  const init = async (tx: Tx, conversationId: ConversationId) => {
-    record = { conversationId, id: randomUUID(), createdAt: Date.now() };
-    await writeSessionIndex(tx, key, record);
-  };
-  const conversation = isThreadSessionKey(key)
-    ? await storage.harness.createConversation({ ownership: { kind: "ownerless" }, init }, context)
-    : await storage.harness.root(context, { init });
-  if (!record) {
-    record = { conversationId: conversation.id, id: randomUUID(), createdAt: Date.now() };
-    const created = record;
-    await conversation.commit((tx) => writeSessionIndex(tx, key, created), context);
+  seed?: ConversationInit,
+): Promise<StoredSession> {
+  const registrationRace = new Error(`Session was registered while opening: ${key}`);
+  async function register(tx: Tx, id: ConversationId) {
+    const { sessions } = await tx.doc(SessionIndexDoc);
+    if (Object.hasOwn(sessions, key)) throw registrationRace;
+    const record = newSessionRecord(id);
+    if (seed) await seed(tx, id);
+    sessions[key] = record;
+    return record;
   }
-  return { conversation, record };
+  try {
+    let created: SessionIndexRecord | undefined;
+    const conversation = await startSession(
+      storage.harness,
+      !isThreadSessionKey(key),
+      async (tx, id) => {
+        created = await register(tx, id);
+      },
+    );
+    const record =
+      created ?? (await conversation.commit((tx) => register(tx, conversation.id), context));
+    return { conversation, record };
+  } catch (error) {
+    if (error !== registrationRace) throw error;
+    const registered = await lookupSession(storage, key);
+    if (!registered) throw error;
+    return registered;
+  }
 }
 
-async function parentSessionId(
-  storage: OfficeStorage,
-  conversationId: ConversationId,
-): Promise<string | undefined> {
-  const parent = await storage.harness.commit(
-    async (tx) => (await tx.conversation(conversationId))?.parent,
+async function forkAt(
+  parent: StoredSession,
+  entryId: string,
+  init: ConversationInit,
+  beforeFork?: () => void,
+) {
+  const { conversation, record } = parent;
+  const entries = await readTranscript(conversation);
+  const at = entries.find((entry) => `${record.id}:${entry.id}` === entryId)?.id;
+  if (at === undefined) return false;
+  beforeFork?.();
+  await conversation.fork(at, { ownership: { kind: "ownerless" }, init }, context);
+  return true;
+}
+
+function noModels(): Models {
+  throw new Error("This harness was opened to read or import sessions and runs no model");
+}
+
+async function withImportHarness<T>(path: string, run: (harness: Harness) => Promise<T>) {
+  const harness = await Harness.open(
+    await openNodeSqliteStorage(path),
+    { models: noModels, registry: createRegistry(), settings: { extensions: [] } },
     context,
   );
-  if (!parent) return undefined;
-  const records = Object.values(await storage.index());
-  return records.find((record) => record.conversationId === parent.conversationId)?.id;
-}
-
-async function appendSessionEntry(
-  tx: Tx,
-  conversationId: ConversationId,
-  entry: ImportedSessionEntry,
-): Promise<EntryRecord> {
-  switch (entry.type) {
-    case "message": {
-      const model = [durableMessage(entry.message)];
-      if (entry.history !== undefined) {
-        if (entry.message.role !== "user") {
-          throw new Error("Chat history must enter as an attributed user message");
-        }
-        return tx.appendEntry(ChatHistoryEntry, conversationId, { model, data: entry.history });
-      }
-      switch (entry.message.role) {
-        case "user":
-          return tx.appendEntry(UserEntry, conversationId, { model });
-        case "assistant":
-          return tx.appendEntry(AssistantEntry, conversationId, { model });
-        case "toolResult":
-          return tx.appendEntry(ToolResultEntry, conversationId, {
-            model,
-            data: { diagnostics: [] },
-          });
-        default:
-          throw new Error("Only user, assistant, and tool result messages enter a session");
-      }
-    }
-    case "compaction":
-      return tx.appendEntry(CompactionEntry, conversationId, {
-        model: [
-          {
-            role: "user",
-            content: [{ type: "text", text: wrapCompactionSummary(entry.summary) }],
-            timestamp: entry.timestamp,
-          },
-        ],
-        data: { reason: "manual" },
-        head: "self",
-      });
-    case "custom":
-      return tx.appendEntry(CustomSessionEntry, conversationId, {
-        data: {
-          customType: entry.customType,
-          data: toJsonValue(entry.data),
-          timestamp: entry.timestamp,
-        },
-      });
+  try {
+    return await run(harness);
+  } finally {
+    await harness.close(context);
   }
 }
 
@@ -706,15 +604,10 @@ export async function importOfficeSessions(
   sessions: readonly ImportedSession[],
 ): Promise<void> {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  const harness = await Harness.open(
-    await openNodeSqliteStorage(path),
-    { models: noModels, registry: createRegistry(), settings: { extensions: [] } },
-    context,
-  );
-  try {
+  await withImportHarness(path, async (harness) => {
     for (const session of sessions) {
-      const init = async (tx: Tx, conversationId: ConversationId) => {
-        for (const entry of session.entries) await appendSessionEntry(tx, conversationId, entry);
+      const init: ConversationInit = async (tx, conversationId) => {
+        await appendSessionEntries(tx, conversationId, session.entries);
         if (session.name) (await tx.doc(SessionDoc, conversationId)).name = session.name;
         await writeSessionIndex(tx, session.key, {
           conversationId,
@@ -722,38 +615,28 @@ export async function importOfficeSessions(
           createdAt: session.createdAt,
         });
       };
-      if (session.root) await harness.root(context, { init });
-      else await harness.createConversation({ ownership: { kind: "ownerless" }, init }, context);
+      await startSession(harness, session.root, init);
     }
-  } finally {
-    await harness.close(context);
-  }
+  });
   protectStorageFiles(path);
 }
 
 export async function backfillImportedUsage(path: string, dryRun: boolean): Promise<number> {
-  const harness = await Harness.open(
-    await openNodeSqliteStorage(path),
-    { models: noModels, registry: createRegistry(), settings: { extensions: [] } },
-    context,
-  );
-  try {
+  return withImportHarness(path, async (harness) => {
     let backfilled = 0;
-    let cursor: Cursor | undefined;
-    do {
-      const page = await harness.commit((tx) => tx.scanConversations({}, 100, cursor), context);
-      for (const conversation of page.items) {
+    const pages = scanPages((cursor) =>
+      harness.commit((tx) => tx.scanConversations({}, 100, cursor), context),
+    );
+    for await (const page of pages) {
+      for (const conversation of page) {
         const imported = await importedUsage(harness, conversation.id);
         if (imported.size === 0) continue;
         backfilled += 1;
         if (!dryRun) await recordImportedUsage(harness, conversation.id, imported);
       }
-      cursor = page.next;
-    } while (cursor !== undefined);
+    }
     return backfilled;
-  } finally {
-    await harness.close(context);
-  }
+  });
 }
 
 async function importedUsage(
@@ -762,19 +645,18 @@ async function importedUsage(
 ): Promise<Map<string, Usage>> {
   const byModel = new Map<string, Usage>();
   if ((await harness.snapshot(SessionDoc, conversationId, context))?.importedUsage) return byModel;
-  let cursor: Cursor | undefined;
-  do {
-    const page = await harness.commit(
-      (tx) => tx.scanEntries({ conversationId }, ENTRY_PAGE_SIZE, cursor),
-      context,
-    );
-    for (const record of page.items) {
+  const pages = scanPages((cursor) =>
+    harness.commit((tx) => tx.scanEntries({ conversationId }, 500, cursor), context),
+  );
+  for await (const page of pages) {
+    for (const record of page) {
       const message = record.model?.[0];
       if (
         record.conversationId !== conversationId ||
         record.byTaskId !== undefined ||
         !AssistantEntry.is(record) ||
-        !recordsUsage(message)
+        message?.role !== "assistant" ||
+        !isRecord(message.usage)
       ) {
         continue;
       }
@@ -783,13 +665,8 @@ async function importedUsage(
       addUsage(total, message.usage);
       byModel.set(key, total);
     }
-    cursor = page.next;
-  } while (cursor !== undefined);
+  }
   return byModel;
-}
-
-function recordsUsage(message: Message | undefined): message is AssistantMessage {
-  return message?.role === "assistant" && isRecord(message.usage);
 }
 
 async function recordImportedUsage(
@@ -812,53 +689,53 @@ async function recordImportedUsage(
   }, context);
 }
 
-class CachedSessionInspection implements SessionInspection {
-  constructor(
-    private readonly header: SessionHeader,
-    private readonly entries: SessionEntry[],
-    private readonly name: string | undefined,
-    private readonly sessionContext: SessionContext,
-  ) {}
-
-  getHeader(): SessionHeader {
-    return structuredClone(this.header);
-  }
-
-  async getEntries(): Promise<SessionEntry[]> {
-    return structuredClone(this.entries);
-  }
-
-  async getSessionName(): Promise<string | undefined> {
-    return this.name;
-  }
-
-  async buildSessionContext(): Promise<SessionContext> {
-    return structuredClone(this.sessionContext);
-  }
-}
-
-async function admitted(
-  storage: OfficeStorage,
-  conversationId: ConversationId,
-  requestId: string,
-): Promise<boolean> {
-  const submission = await storage.harness.commit(
-    (tx) => tx.submissionByRequest(conversationId, requestId),
-    context,
-  );
-  return submission !== undefined;
-}
-
-async function withOfficeStorage<T>(
-  office: Pick<Office, "sessionsPath">,
+async function withStorage<T>(
+  pending: Promise<OfficeStorage>,
   read: (storage: OfficeStorage) => Promise<T>,
 ): Promise<T> {
-  const storage = await OfficeStorage.acquire(office.sessionsPath);
+  const storage = await pending;
   try {
     return await read(storage);
   } finally {
     await storage.release();
   }
+}
+
+function withExistingStorage<T, M>(
+  path: string,
+  missing: M,
+  read: (storage: OfficeStorage) => Promise<T>,
+): Promise<T> | M {
+  return existsSync(path) ? withStorage(OfficeStorage.acquire(path), read) : missing;
+}
+
+function withSession<T, M>(
+  office: Pick<Office, "sessionsPath">,
+  key: string,
+  missing: M,
+  read: (session: StoredSession, storage: OfficeStorage) => Promise<T>,
+): Promise<T | M> | M {
+  return withExistingStorage(office.sessionsPath, missing, async (storage) => {
+    const session = await lookupSession(storage, key);
+    return session ? read(session, storage) : missing;
+  });
+}
+
+function readRegistration<T>(
+  path: string,
+  key: string,
+  recheck: () => void,
+  read: (tx: Tx, record: SessionIndexRecord, conversation: ConversationId) => Promise<T>,
+) {
+  return withStorage(OfficeStorage.acquire(path, true), async ({ harness }) => {
+    recheck();
+    const result = await harness.commit(async (tx) => {
+      const record = (await tx.doc(SessionIndexDoc)).sessions[key];
+      return record ? read(tx, record, conversationOf(record)) : undefined;
+    }, context);
+    recheck();
+    return result;
+  });
 }
 
 const viewerOrigins = new WeakMap<
@@ -927,7 +804,7 @@ async function matchesTranscriptPin(tx: Tx, pin: TranscriptPin) {
   const record = (await tx.doc(SessionIndexDoc)).sessions[pin.sessionKey];
   return (
     record?.conversationId === pin.conversation &&
-    (record.instanceId ?? record.id) === pin.instance &&
+    instanceOf(record) === pin.instance &&
     (await pinnedTask(tx, pin.conversation)) === pin.task
   );
 }
@@ -941,12 +818,7 @@ export function interruptedTranscripts(
   return async function* read(ref: object) {
     if (arguments.length !== 1) return;
     const office = lookup(ref);
-    if (
-      !office ||
-      !existsSync(office.sessionsPath) ||
-      Date.now() - lastWriteMs(office.sessionsPath) > CONTINUATION_WINDOW_MS
-    )
-      return;
+    if (!office || outsideContinuationWindow(office.sessionsPath)) return;
     const storage = await OfficeStorage.acquire(office.sessionsPath, true);
     try {
       const { pins, privateRuns: preserved } = await storage.harness.commit(async (tx) => {
@@ -955,7 +827,7 @@ export function interruptedTranscripts(
         for (const [sessionKey, record] of Object.entries(
           (await tx.doc(SessionIndexDoc)).sessions,
         )) {
-          const conversation = record.conversationId as ConversationId,
+          const conversation = conversationOf(record),
             task = await pinnedTask(tx, conversation);
           if (!task) continue;
           if (ownsPrivateWork) {
@@ -968,7 +840,7 @@ export function interruptedTranscripts(
           snapshot.push({
             storage,
             sessionKey,
-            instance: record.instanceId ?? record.id,
+            instance: instanceOf(record),
             conversation,
             task,
           });
@@ -1000,12 +872,10 @@ export function interruptedTranscripts(
           current: async (handle: BoundSessionStorage) => {
             const path = sessionDatabase(handle, sessionKey);
             if (!path || path !== office.sessionsPath) return false;
-            const active = await OfficeStorage.acquire(path, true);
-            try {
-              return active === storage && (await currentPin(facts));
-            } finally {
-              await active.release();
-            }
+            return withStorage(
+              OfficeStorage.acquire(path, true),
+              async (active) => active === storage && (await currentPin(facts)),
+            );
           },
         };
       }
@@ -1018,50 +888,67 @@ export class SessionStore implements SessionInspection {
   private mcp: McpToolsResult | undefined;
   private mutationTail: Promise<void> = Promise.resolve();
   private closePromise: Promise<void> | undefined;
-  private closed = false;
-  private bound = false;
 
   private constructor(
     private readonly storage: OfficeStorage,
     private readonly conversation: Conversation,
-    private readonly header: SessionHeader,
+    private readonly sessionId: string,
   ) {}
 
   static open(office: Office, key: string): Promise<SessionStore> {
-    return SessionStore.openOrCreate(office.sessionsPath, key, (storage) =>
-      createSession(storage, key),
-    );
+    return SessionStore.openOrCreate(office.sessionsPath, key);
   }
 
   private static async openOrCreate(
     path: string,
     key: string,
-    create: (
-      storage: OfficeStorage,
-    ) => Promise<{ conversation: Conversation; record: SessionIndexRecord }>,
+    bootstrap?: HistoryBootstrap,
   ): Promise<SessionStore> {
     const storage = await OfficeStorage.acquire(path);
+    let claimed: ConversationId | undefined;
+    const claim = (id: ConversationId) => {
+      storage.claimWriter(id, key);
+      claimed = id;
+    };
     try {
-      const session = (await lookupSession(storage, key)) ?? (await create(storage));
-      storage.claimWriter(session.conversation.id, key);
-      return new SessionStore(storage, session.conversation, {
-        id: session.record.id,
-        createdAt: session.record.createdAt,
-        parentSessionId: await parentSessionId(storage, session.conversation.id),
-      });
+      let session = await lookupSession(storage, key);
+      if (!session) {
+        bootstrap?.check(true);
+        session = await createSession(
+          storage,
+          key,
+          bootstrap &&
+            (async (tx, id) => {
+              claim(id);
+              bootstrap.check();
+              await appendSessionEntries(tx, id, bootstrap.entries);
+            }),
+        );
+      }
+      if (claimed === undefined) {
+        claim(session.conversation.id);
+        bootstrap?.check();
+      }
+      return new SessionStore(storage, session.conversation, session.record.id);
     } catch (error) {
-      await storage.release();
+      if (claimed !== undefined) storage.releaseWriter(claimed);
+      try {
+        await storage.release();
+      } catch (cleanupError) {
+        throw new AggregateError(
+          [error, cleanupError],
+          "Opening and releasing session storage failed",
+          { cause: cleanupError },
+        );
+      }
       throw error;
     }
   }
 
   static async sessionEntries(office: Office, key: string): Promise<SessionEntry[] | undefined> {
-    if (!existsSync(office.sessionsPath)) return undefined;
-    return withOfficeStorage(office, async (storage) => {
-      const session = await lookupSession(storage, key);
-      if (!session) return undefined;
-      return toSessionEntries(await readRecords(session.conversation), session.record.id);
-    });
+    return withSession(office, key, undefined, ({ conversation, record }) =>
+      readSessionEntries(conversation, record.id),
+    );
   }
 
   static async forkRegistered(handle: BoundSessionStorage, key: string, point: RegisteredFork) {
@@ -1080,49 +967,31 @@ export class SessionStore implements SessionInspection {
     }
     const path = current();
     if (!path) return false;
-    const storage = await OfficeStorage.acquire(path, true);
-    try {
+    return withStorage(OfficeStorage.acquire(path, true), async (storage) => {
       const index = await storage.index();
       if (Object.hasOwn(index, key)) return false;
       const parents = Object.entries(index).filter(
-        ([, record]) => (record.instanceId ?? record.id) === parentInstance,
+        ([, record]) => instanceOf(record) === parentInstance,
       );
       if (parents.length !== 1) return false;
       const [parentKey, parent] = parents[0]!;
-      const conversation = await storage.harness.conversation(
-        parent.conversationId as ConversationId,
-        context,
-      );
+      const conversation = await storage.harness.conversation(conversationOf(parent), context);
       if (!conversation) return false;
-      const at = (await readRecords(conversation)).find(
-        (record) => `${parent.id}:${record.id}` === entryId,
-      )?.id;
-      if (at === undefined) return false;
-      current();
-      await conversation.fork(
-        at,
-        {
-          ownership: { kind: "ownerless" },
-          init: async (tx, conversationId) => {
-            const { sessions } = await tx.doc(SessionIndexDoc);
-            const original = sessions[parentKey];
-            current();
-            if (
-              !original ||
-              original.conversationId !== parent.conversationId ||
-              (original.instanceId ?? original.id) !== parentInstance ||
-              Object.hasOwn(sessions, key)
-            )
-              throw new Error("Transcript fork changed");
-            sessions[key] = { conversationId, id: randomUUID(), createdAt: Date.now() };
-          },
-        },
-        context,
-      );
-      return true;
-    } finally {
-      await storage.release();
-    }
+      const init: ConversationInit = async (tx, conversationId) => {
+        const { sessions } = await tx.doc(SessionIndexDoc);
+        const original = sessions[parentKey];
+        current();
+        if (
+          !original ||
+          original.conversationId !== parent.conversationId ||
+          instanceOf(original) !== parentInstance ||
+          Object.hasOwn(sessions, key)
+        )
+          throw new Error("Transcript fork changed");
+        sessions[key] = newSessionRecord(conversationId);
+      };
+      return forkAt({ conversation, record: parent }, entryId, init, current);
+    });
   }
 
   static async forkRun(
@@ -1132,71 +1001,49 @@ export class SessionStore implements SessionInspection {
     entryId: string,
     entries: readonly ImportedSessionEntry[],
   ): Promise<boolean> {
-    return withOfficeStorage(office, async (storage) => {
+    return withStorage(OfficeStorage.acquire(office.sessionsPath), async (storage) => {
       if ((await storage.index())[key]) return false;
       const parent = await lookupSession(storage, parentKey);
       if (!parent) return false;
-      const prefix = `${parent.record.id}:`;
-      if (!entryId.startsWith(prefix)) return false;
-      const records = await readRecords(parent.conversation);
-      const at = records.find((record) => `${prefix}${record.id}` === entryId)?.id;
-      if (at === undefined) return false;
-      await parent.conversation.fork(
-        at,
-        {
-          ownership: { kind: "ownerless" },
-          init: async (tx, conversationId) => {
-            for (const entry of entries) await appendSessionEntry(tx, conversationId, entry);
-            await writeSessionIndex(tx, key, {
-              conversationId,
-              id: randomUUID(),
-              createdAt: Date.now(),
-            });
-          },
-        },
-        context,
-      );
-      return true;
+      if (!entryId.startsWith(`${parent.record.id}:`)) return false;
+      return forkAt(parent, entryId, async (tx, conversationId) => {
+        await appendSessionEntries(tx, conversationId, entries);
+        await writeSessionIndex(tx, key, newSessionRecord(conversationId));
+      });
     });
   }
 
   static async inMemory(): Promise<SessionStore> {
     const storage = await OfficeStorage.inMemory();
     const conversation = await storage.harness.root(context);
-    return new SessionStore(storage, conversation, { id: randomUUID(), createdAt: Date.now() });
+    return new SessionStore(storage, conversation, randomUUID());
   }
 
   static async receiptSubmission(handle: BoundSessionStorage, key: string, request: string) {
     if (!key || !request) throw new Error("Missing Slack submission binding");
     const path = sessionDatabase(handle, key);
     if (!path) return undefined;
-    const storage = await OfficeStorage.acquire(path, true);
-    try {
+    return withStorage(OfficeStorage.acquire(path, true), async (storage) => {
       const row = (await storage.index())[key];
       const result = row
         ? {
-            instance: row.instanceId ?? row.id,
-            admitted: await admitted(storage, row.conversationId as ConversationId, request),
+            instance: instanceOf(row),
+            admitted: await storage.admitted(conversationOf(row), request),
           }
         : undefined;
       sessionDatabase(handle, key);
       return result;
-    } finally {
-      await storage.release();
-    }
+    });
   }
   static async historyExists(handle: BoundSessionStorage, key: string) {
     if (!key) throw new Error("Missing admitted session");
     const path = sessionDatabase(handle, key);
     if (!path) return false;
-    const storage = await OfficeStorage.acquire(path, true);
-    try {
+    return withStorage(OfficeStorage.acquire(path, true), async (storage) => {
       const index = await storage.index();
       sessionDatabase(handle, key);
       return index[key] !== undefined;
-    } finally {
-      await storage.release();
-    }
+    });
   }
   static async bootstrapHistory(
     handle: BoundSessionStorage,
@@ -1205,54 +1052,36 @@ export class SessionStore implements SessionInspection {
   ) {
     const path = sessionDatabase(handle, key, undefined, true);
     if (!path) throw new Error("Missing history bootstrap admission");
-    let created = false;
-    const session = await SessionStore.openOrCreate(path, key, (storage) => {
-      sessionDatabase(handle, key, undefined, true);
-      created = true;
-      return createSession(storage, key);
+    const session = await SessionStore.openOrCreate(path, key, {
+      entries,
+      check: (initialize) => {
+        sessionDatabase(handle, key, undefined, initialize);
+      },
     });
-    try {
-      sessionDatabase(handle, key);
-      if (created) await session.appendEntries(entries);
-    } finally {
-      await session.close();
-    }
+    await session.close();
   }
   static async whileCheckingInterruption(handle: BoundSessionStorage, run: () => Promise<void>) {
     const path = sessionDatabase(handle);
     if (!path) return;
-    const storage = await OfficeStorage.acquire(path, true);
-    try {
+    await withStorage(OfficeStorage.acquire(path, true), () => {
       sessionDatabase(handle);
-      await run();
-    } finally {
-      await storage.release();
-    }
+      return run();
+    });
   }
 
   static async settledAnswer(handle: BoundSessionStorage, key: string, work: string) {
-    const path = sessionDatabase(handle, key, work);
+    const current = () => sessionDatabase(handle, key, work);
+    const path = current();
     if (!path) return undefined;
-    const storage = await OfficeStorage.acquire(path, true);
-    try {
-      sessionDatabase(handle, key, work);
-      const pin = await storage.harness.commit(async (tx) => {
-        const record = (await tx.doc(SessionIndexDoc)).sessions[key];
-        if (!record) return undefined;
-        const conversation = record.conversationId as ConversationId;
-        const submitted = await tx.submissionByRequest(conversation, work);
-        if (submitted?.type !== "input" || submitted.status !== "done") return undefined;
-        return {
-          instance: record.instanceId ?? record.id,
-          conversation,
-          entryId: `${record.id}:${submitted.answer}`,
-        };
-      }, context);
-      sessionDatabase(handle, key, work);
-      return pin;
-    } finally {
-      await storage.release();
-    }
+    return readRegistration(path, key, current, async (tx, record, conversation) => {
+      const submitted = await tx.submissionByRequest(conversation, work);
+      if (submitted?.type !== "input" || submitted.status !== "done") return undefined;
+      return {
+        instance: instanceOf(record),
+        conversation,
+        entryId: `${record.id}:${submitted.answer}`,
+      };
+    });
   }
 
   static async engineRegistration(
@@ -1263,25 +1092,15 @@ export class SessionStore implements SessionInspection {
     if (!key) throw new Error("Missing session key");
     const path = sessionDatabase(handle, key, interruptedWork);
     if (!path) return undefined;
-    const storage = await OfficeStorage.acquire(path, true);
-    try {
-      sessionDatabase(handle);
-      const registration = await storage.harness.commit(async (tx) => {
-        const record = (await tx.doc(SessionIndexDoc)).sessions[key];
-        if (!record) return undefined;
-        const conversation = record.conversationId as ConversationId;
-        if (
-          interruptedWork !== undefined &&
-          (await interruptedSubmissionTask(tx, conversation, interruptedWork)) === undefined
-        )
-          return undefined;
-        return { instance: record.instanceId ?? record.id, conversation };
-      }, context);
-      sessionDatabase(handle);
-      return registration;
-    } finally {
-      await storage.release();
-    }
+    const current = () => sessionDatabase(handle);
+    return readRegistration(path, key, current, async (tx, record, conversation) => {
+      if (
+        interruptedWork !== undefined &&
+        (await interruptedSubmissionTask(tx, conversation, interruptedWork)) === undefined
+      )
+        return undefined;
+      return { instance: instanceOf(record), conversation };
+    });
   }
 
   static async admittedViewer(handle: BoundSessionStorage, key: string) {
@@ -1294,9 +1113,7 @@ export class SessionStore implements SessionInspection {
     const item = Object.entries(await this.storage.index()).find(
       ([, r]) => r.conversationId === this.conversation.id,
     );
-    return item
-      ? viewerOrigin(this.storage.path, item[0], item[1].instanceId ?? item[1].id)
-      : undefined;
+    return item ? viewerOrigin(this.storage.path, item[0], instanceOf(item[1])) : undefined;
   }
   static connectVerifiedViewers<L extends object>(
     verify: (link: L) => { office?: Office; origin?: object; sessionKey: string } | undefined,
@@ -1312,10 +1129,10 @@ export class SessionStore implements SessionInspection {
       if (!source) throw new Error("Missing session instance");
       const office = source;
       async function instance() {
-        if ((pin && !pin.currentFile()) || !existsSync(office.sessionsPath)) return undefined;
-        return withOfficeStorage(office, async (storage) => {
+        if (pin && !pin.currentFile()) return undefined;
+        return withExistingStorage(office.sessionsPath, undefined, async (storage) => {
           const row = (await storage.index())[key];
-          return row && (row.instanceId ?? row.id);
+          return row && instanceOf(row);
         });
       }
       const captured = pin ? pin.instance : instance().catch(() => undefined);
@@ -1332,139 +1149,91 @@ export class SessionStore implements SessionInspection {
         current,
         async inspect() {
           if (!(await current())) return undefined;
-          const snapshot = await SessionStore.inspectTranscript(office, key, true);
-          return (await current()) ? snapshot : undefined;
+          const entries = await withSession(office, key, undefined, ({ conversation, record }) =>
+            readSessionEntries(conversation, record.id, "current-instance"),
+          );
+          if (!(await current()) || !entries) return undefined;
+          return { getEntries: async () => structuredClone(entries) };
         },
       };
     };
   }
   static async exists(office: Office, key: string): Promise<boolean> {
-    if (!existsSync(office.sessionsPath)) return false;
-    return withOfficeStorage(office, async (storage) => (await storage.index())[key] !== undefined);
+    return withExistingStorage(
+      office.sessionsPath,
+      false,
+      async (storage) => (await storage.index())[key] !== undefined,
+    );
   }
 
   static async hasRequest(office: Office, key: string, requestId: string): Promise<boolean> {
-    if (!existsSync(office.sessionsPath)) return false;
-    return withOfficeStorage(office, async (storage) => {
-      const session = await lookupSession(storage, key);
-      return session !== undefined && admitted(storage, session.conversation.id, requestId);
-    });
+    return withSession(office, key, false, ({ conversation }, storage) =>
+      storage.admitted(conversation.id, requestId),
+    );
   }
 
   async submissionByRequest(requestId: string) {
-    const record = await this.storage.harness.commit(
-      (tx) => tx.submissionByRequest(this.conversation.id, requestId),
-      context,
-    );
+    const record = await this.storage.submission(this.conversation.id, requestId);
     if (record && record.type !== "input") throw new Error("Request is not an input");
     return record;
   }
 
   static async list(office: Office): Promise<SessionListing[]> {
-    if (!existsSync(office.sessionsPath)) return [];
-    return withOfficeStorage(office, async (storage) => {
-      return listIndex(await storage.index(), (id) =>
+    return withExistingStorage(office.sessionsPath, [], async (storage) =>
+      listIndex(await storage.index(), (id) =>
         storage.harness.commit((tx) => tx.conversation(id), context),
-      );
-    });
+      ),
+    );
   }
 
-  static inspect(office: Office, key: string) {
-    return SessionStore.inspectTranscript(office, key, false);
-  }
-  private static async inspectTranscript(
-    office: Pick<Office, "sessionsPath">,
-    key: string,
-    onlyCurrentInstance: boolean,
-  ): Promise<SessionInspection | undefined> {
-    if (!existsSync(office.sessionsPath)) return undefined;
-    return withOfficeStorage(office, async (storage) => {
-      const session = await lookupSession(storage, key);
-      if (!session) return undefined;
+  static async inspect(office: Office, key: string): Promise<SessionInspection | undefined> {
+    return withSession(office, key, undefined, async (session, storage) => {
       const { conversation, record } = session;
       const name = (await storage.harness.snapshot(SessionDoc, conversation.id, context))?.name;
-      const records = await readRecords(conversation);
-      const start = onlyCurrentInstance
-        ? records.findLastIndex((entry) => ResetEntry.is(entry)) + 1
-        : 0;
-      return new CachedSessionInspection(
-        {
-          id: record.id,
-          createdAt: record.createdAt,
-          parentSessionId: await parentSessionId(storage, conversation.id),
-        },
-        toSessionEntries(records.slice(start), record.id),
-        name,
-        await readContext(conversation),
-      );
+      const entries = await readSessionEntries(conversation, record.id);
+      const snapshot = await readContext(conversation);
+      return {
+        getEntries: async () => structuredClone(entries),
+        getSessionName: async () => name,
+        buildSessionContext: async () => structuredClone(snapshot),
+      };
     });
   }
 
   static async continueInterrupted(office: Office): Promise<string[]> {
     const path = office.sessionsPath;
-    if (!existsSync(path) || Date.now() - lastWriteMs(path) > CONTINUATION_WINDOW_MS) return [];
-    const storage = await OfficeStorage.acquire(path, true);
-    try {
-      const keyOf = new Map(
-        Object.entries(await storage.index()).map(([key, record]) => [
-          record.conversationId as ConversationId,
-          key,
-        ]),
-      );
+    if (outsideContinuationWindow(path)) return [];
+    return withStorage(OfficeStorage.acquire(path, true), async (storage) => {
+      const keyOf = new Map<number, string>();
+      for (const [key, record] of Object.entries(await storage.index()))
+        keyOf.set(record.conversationId, key);
       const continued = await storage.planContinuation((id) => keyOf.has(id));
       return continued.flatMap((id) => keyOf.get(id) ?? []);
-    } finally {
-      await storage.release();
-    }
+    });
   }
 
   static async inspectExecution(office: Office, key: string): Promise<SessionExecution> {
-    if (!existsSync(office.sessionsPath)) return { open: false };
-    return withOfficeStorage(office, async (storage) => {
-      const session = await lookupSession(storage, key);
-      if (!session) return { open: false };
-      return readExecution(storage, session.conversation.id);
+    return withSession(office, key, { open: false }, async ({ conversation }, storage) => {
+      const live = await storage.harness.snapshot(LiveDoc, conversation.id, context);
+      return { open: live?.run !== undefined };
     });
   }
 
   static async spend(office: Office, key: string): Promise<SessionSpend | undefined> {
-    if (!existsSync(office.sessionsPath)) return undefined;
-    return withOfficeStorage(office, async (storage) => {
-      const session = await lookupSession(storage, key);
-      if (!session) return undefined;
-      const ledger = await storage.harness.snapshot(UsageDoc, session.conversation.id, context);
-      const newest = (await session.conversation.entries({}, 1, undefined, context)).items[0];
-      const timestamp = newest && toSessionEntry(newest, session.record.id)?.timestamp;
+    return withSession(office, key, undefined, async ({ conversation, record }, storage) => {
+      const ledger = await storage.harness.snapshot(UsageDoc, conversation.id, context);
+      const newest = (await conversation.entries({}, 1, undefined, context)).items[0];
+      const timestamp = newest && toSessionEntry(newest, record.id)?.timestamp;
       return {
-        usage: sumUsageState(ledger ?? { models: {}, tools: {} }),
-        updatedAt: timestamp || session.record.createdAt,
+        usage: ledger ? sumUsageState(ledger) : createEmptyUsage(),
+        updatedAt: timestamp || record.createdAt,
       };
     });
   }
 
-  static async ownResponseUsage(office: Office, key: string): Promise<ResponseUsage[]> {
-    if (!existsSync(office.sessionsPath)) return [];
-    return withOfficeStorage(office, async (storage) => {
-      const session = await lookupSession(storage, key);
-      if (!session) return [];
-      const id = session.conversation.id;
-      return (await readRecords(session.conversation)).flatMap((record) => {
-        const message = record.model?.[0];
-        return record.conversationId === id && recordsUsage(message)
-          ? [{ timestamp: message.timestamp, usage: message.usage }]
-          : [];
-      });
-    });
-  }
-
-  getHeader(): SessionHeader {
-    this.assertOpen();
-    return structuredClone(this.header);
-  }
-
   async ownsToolInvocation(fence: TaskFence, api: ToolExecutionApi, callContext: typeof context) {
     if (
-      this.closed ||
+      this.closePromise ||
       fence.conversation !== this.conversation.id ||
       api.conversationId !== this.conversation.id
     )
@@ -1474,8 +1243,8 @@ export class SessionStore implements SessionInspection {
       if (
         !Object.values(index.sessions).some(
           (record) =>
-            record.id === this.header.id &&
-            (record.instanceId ?? record.id) === fence.instance &&
+            record.id === this.sessionId &&
+            instanceOf(record) === fence.instance &&
             record.conversationId === api.conversationId,
         )
       )
@@ -1486,12 +1255,12 @@ export class SessionStore implements SessionInspection {
 
   getSessionId(): string {
     this.assertOpen();
-    return this.header.id;
+    return this.sessionId;
   }
 
   async getEntries(): Promise<SessionEntry[]> {
     this.assertOpen();
-    return toSessionEntries(await readRecords(this.conversation), this.header.id);
+    return readSessionEntries(this.conversation, this.sessionId);
   }
 
   async getContextTokens(): Promise<number | undefined> {
@@ -1561,30 +1330,15 @@ export class SessionStore implements SessionInspection {
   }
 
   acquireOwnedSlot(signal?: AbortSignal): Promise<() => void> {
-    return this.storage.acquireOwnedSlot(signal);
+    return this.storage.ownedSlots.acquire(signal);
   }
 
   async bindHarness(binding: SessionHarnessBinding): Promise<AttachedSessionHarness> {
-    return this.mutate(async () => {
-      const providerSessionId = await this.storage.bind(this.conversation.id, binding);
-      this.bound = true;
-      const conversationId = this.conversation.id;
-      return {
-        harness: this.storage.harness,
-        conversation: this.conversation,
-        registry: this.storage.registry,
-        extensionName: `mikan.${conversationId}`,
-        providerSessionId,
-      };
-    });
+    return this.mutate(() => this.storage.bind(this.conversation, binding));
   }
 
   async appendEntries(entries: readonly ImportedSessionEntry[]): Promise<void> {
-    await this.mutate(() =>
-      this.conversation.commit(async (tx) => {
-        for (const entry of entries) await appendSessionEntry(tx, this.conversation.id, entry);
-      }, context),
-    );
+    await this.write((tx, id) => appendSessionEntries(tx, id, entries));
   }
 
   async appendMessage(message: Message): Promise<string> {
@@ -1604,14 +1358,8 @@ export class SessionStore implements SessionInspection {
   }
 
   private async appendEntry(entry: ImportedSessionEntry): Promise<string> {
-    return this.mutate(async () => {
-      const conversationId = this.conversation.id;
-      const record = await this.conversation.commit(
-        (tx) => appendSessionEntry(tx, conversationId, entry),
-        context,
-      );
-      return `${this.header.id}:${record.id}`;
-    });
+    const record = await this.write((tx, id) => appendSessionEntry(tx, id, entry));
+    return `${this.sessionId}:${record.id}`;
   }
 
   async reset(): Promise<void> {
@@ -1619,7 +1367,7 @@ export class SessionStore implements SessionInspection {
       await this.conversation.commit(async (tx) => {
         const index = await tx.doc(SessionIndexDoc);
         for (const record of Object.values(index.sessions))
-          if (record.id === this.header.id && record.conversationId === this.conversation.id)
+          if (record.id === this.sessionId && record.conversationId === this.conversation.id)
             record.instanceId = randomUUID();
       }, context);
       await this.conversation.reset(undefined, context);
@@ -1630,23 +1378,19 @@ export class SessionStore implements SessionInspection {
   }
 
   async setSessionName(name: string): Promise<void> {
-    await this.updateSessionDoc((doc) => {
+    await this.write(async (tx, id) => {
+      const doc = await tx.doc(SessionDoc, id);
       doc.name = name.trim() || undefined;
     });
   }
 
   async close(): Promise<void> {
     if (this.closePromise) return this.closePromise;
-    this.closed = true;
     const conversationId = this.conversation.id;
     this.closePromise = this.mutationTail.then(async () => {
       try {
         await this.mcp?.dispose();
       } finally {
-        if (this.bound) {
-          this.storage.registry.uninstall({ name: `mikan.${conversationId}` });
-          this.storage.unbind(conversationId);
-        }
         this.storage.releaseWriter(conversationId);
         await this.storage.release();
       }
@@ -1654,17 +1398,14 @@ export class SessionStore implements SessionInspection {
     return this.closePromise;
   }
 
-  private async updateSessionDoc(change: (doc: SessionDocState) => void): Promise<void> {
-    await this.mutate(async () => {
-      const conversation = this.conversation;
-      await conversation.commit(async (tx) => {
-        change(await tx.doc(SessionDoc, conversation.id));
-      }, context);
-    });
+  private assertOpen(): void {
+    if (this.closePromise) throw new Error("SessionStore is closed");
   }
 
-  private assertOpen(): void {
-    if (this.closed) throw new Error("SessionStore is closed");
+  private write<T>(change: (tx: Tx, id: ConversationId) => Promise<T>) {
+    return this.mutate(() =>
+      this.conversation.commit((tx) => change(tx, this.conversation.id), context),
+    );
   }
 
   private mutate<T>(operation: () => Promise<T>): Promise<T> {

@@ -15,21 +15,6 @@ export interface SessionViewInteractiveOptions {
   runEvents: Pick<RunEventHub, "subscribe">;
 }
 
-export interface SessionViewItem {
-  kind: "user" | "assistant" | "tool" | "system";
-  title: string;
-  body?: string;
-  meta?: string;
-  tone?: "default" | "ok" | "err" | "muted";
-}
-
-export interface SessionViewModel {
-  sessionKey: string;
-  title: string;
-  entryCount: number;
-  items: SessionViewItem[];
-}
-
 export interface SessionViewToken extends TokenRecord {
   platform: PlatformName;
   platformUserId: string;

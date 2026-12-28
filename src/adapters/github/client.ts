@@ -37,9 +37,18 @@ export const githubRetry = <T>(fn: () => Promise<T>): Promise<T> =>
 
 export const GITHUB_MAX_COMMENT_LENGTH = 60000;
 
-interface GithubRequestOptions {
-  body?: unknown;
-  responseText?: boolean;
+function issuePath(owner: string, repo: string, number: number) {
+  return `/repos/${owner}/${repo}/issues/${number}`;
+}
+
+function pullPath(owner: string, repo: string, number: number) {
+  return `/repos/${owner}/${repo}/pulls/${number}`;
+}
+
+interface PullPages {
+  files: GithubPullRequestFile[];
+  reviews: GithubPullRequestReview[];
+  comments: GithubReviewComment[];
 }
 
 export class GithubClient {
@@ -53,11 +62,7 @@ export class GithubClient {
     this.fetchImpl = options.fetchImpl ?? fetch;
   }
 
-  private async send(
-    method: string,
-    path: string,
-    options: GithubRequestOptions,
-  ): Promise<Response> {
+  private async send(method: string, path: string, body?: unknown): Promise<Response> {
     const response = await this.fetchImpl(`${this.baseUrl}${path}`, {
       method,
       headers: {
@@ -66,7 +71,7 @@ export class GithubClient {
         "User-Agent": "mikan",
         Authorization: `Bearer ${this.token}`,
       },
-      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
     });
     if (!response.ok) {
       const detail = (await response.text().catch(() => "")).slice(0, 300);
@@ -75,36 +80,29 @@ export class GithubClient {
     return response;
   }
 
-  private async request(
-    method: string,
-    path: string,
-    options: GithubRequestOptions = {},
-  ): Promise<void> {
-    await this.send(method, path, options);
+  private async write(method: "POST" | "PATCH" | "DELETE", path: string, body?: unknown) {
+    await this.send(method, path, body);
   }
 
-  private async requestBody<T>(
-    method: string,
-    path: string,
-    options: GithubRequestOptions = {},
-  ): Promise<T> {
-    const response = await this.send(method, path, options);
-    if (!options.responseText && response.status === 204) {
+  private async text(path: string) {
+    const response = await this.send("GET", path);
+    return await response.text();
+  }
+
+  private async json<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
+    const response = await this.send(method, path, body);
+    if (response.status === 204) {
       throw new Error(`GitHub ${method} ${path} returned no body (${response.status})`);
     }
-    return (await (options.responseText ? response.text() : response.json())) as T;
+    return (await response.json()) as T;
   }
 
-  async getAuthenticatedUser(): Promise<{ login: string; id: number }> {
-    return this.requestBody<{ login: string; id: number }>("GET", "/user");
+  async getAuthenticatedUser() {
+    return this.json<{ login: string; id: number }>("GET", "/user");
   }
 
-  async getRepository(owner: string, repo: string): Promise<GithubRepositoryDetails> {
-    const details = await this.requestBody<GithubRepositoryDetails>(
-      "GET",
-      `/repos/${owner}/${repo}`,
-    );
-    return details;
+  async getRepository(owner: string, repo: string) {
+    return await this.json<GithubRepositoryDetails>("GET", `/repos/${owner}/${repo}`);
   }
 
   async getCollaboratorPermission(
@@ -113,11 +111,10 @@ export class GithubClient {
     username: string,
   ): Promise<GithubCollaboratorPermission> {
     try {
-      const data = await this.requestBody<GithubCollaboratorPermission>(
+      return await this.json(
         "GET",
         `/repos/${owner}/${repo}/collaborators/${encodeURIComponent(username)}/permission`,
       );
-      return data;
     } catch (err) {
       if (err instanceof GithubApiError && err.status === 404) {
         return { permission: "none" };
@@ -130,62 +127,38 @@ export class GithubClient {
     owner: string,
     repo: string,
     params: { title: string; head: string; base: string; body?: string; draft?: boolean },
-  ): Promise<GithubPullRequest> {
-    const pr = await this.requestBody<GithubPullRequest>("POST", `/repos/${owner}/${repo}/pulls`, {
-      body: params,
-    });
-    return pr;
+  ) {
+    return await this.json<GithubPullRequest>("POST", `/repos/${owner}/${repo}/pulls`, params);
   }
 
-  async getPullRequest(owner: string, repo: string, number: number): Promise<GithubPullRequest> {
-    const pr = await this.requestBody<GithubPullRequest>(
-      "GET",
-      `/repos/${owner}/${repo}/pulls/${number}`,
-    );
-    return pr;
+  async getPullRequest(owner: string, repo: string, number: number) {
+    return await this.json<GithubPullRequest>("GET", pullPath(owner, repo, number));
   }
 
-  async listPullRequestFiles(
-    owner: string,
-    repo: string,
-    number: number,
-  ): Promise<GithubPullRequestFile[]> {
-    const files = await this.requestBody<GithubPullRequestFile[]>(
-      "GET",
-      `/repos/${owner}/${repo}/pulls/${number}/files?per_page=100`,
-    );
-    return files;
+  private pullPage<K extends keyof PullPages>(path: string, page: K) {
+    return this.json<PullPages[K]>("GET", `${path}/${page}?per_page=100`);
   }
 
-  async listPullRequestReviews(
-    owner: string,
-    repo: string,
-    number: number,
-  ): Promise<GithubPullRequestReview[]> {
-    const reviews = await this.requestBody<GithubPullRequestReview[]>(
-      "GET",
-      `/repos/${owner}/${repo}/pulls/${number}/reviews?per_page=100`,
-    );
-    return reviews;
+  async listPullRequestFiles(owner: string, repo: string, number: number) {
+    return await this.pullPage(pullPath(owner, repo, number), "files");
   }
 
-  async listIssueComments(
-    owner: string,
-    repo: string,
-    number: number,
-  ): Promise<GithubIssueComment[]> {
-    const comments = await this.requestBody<GithubIssueComment[]>(
+  async listPullRequestReviews(owner: string, repo: string, number: number) {
+    return await this.pullPage(pullPath(owner, repo, number), "reviews");
+  }
+
+  async listIssueComments(owner: string, repo: string, number: number) {
+    return await this.json<GithubIssueComment[]>(
       "GET",
-      `/repos/${owner}/${repo}/issues/${number}/comments?per_page=30`,
+      `${issuePath(owner, repo, number)}/comments?per_page=30`,
     );
-    return comments;
   }
 
   async listIssues(
     owner: string,
     repo: string,
     filters: { state?: string; labels?: string; creator?: string } = {},
-  ): Promise<GithubIssue[]> {
+  ) {
     const params = new URLSearchParams({
       state: filters.state ?? "open",
       sort: "updated",
@@ -194,11 +167,7 @@ export class GithubClient {
     });
     if (filters.labels) params.set("labels", filters.labels);
     if (filters.creator) params.set("creator", filters.creator);
-    const issues = await this.requestBody<GithubIssue[]>(
-      "GET",
-      `/repos/${owner}/${repo}/issues?${params}`,
-    );
-    return issues;
+    return await this.json<GithubIssue[]>("GET", `/repos/${owner}/${repo}/issues?${params}`);
   }
 
   async findOpenPullRequestByBranch(
@@ -206,112 +175,65 @@ export class GithubClient {
     repo: string,
     branch: string,
   ): Promise<GithubPullRequest | null> {
-    const prs = await this.requestBody<GithubPullRequest[]>(
+    const prs = await this.json<GithubPullRequest[]>(
       "GET",
       `/repos/${owner}/${repo}/pulls?state=open&head=${encodeURIComponent(`${owner}:${branch}`)}&per_page=1`,
     );
     return prs[0] ?? null;
   }
 
-  async getCombinedStatus(owner: string, repo: string, ref: string): Promise<GithubCombinedStatus> {
-    return this.requestBody<GithubCombinedStatus>(
+  async getCombinedStatus(owner: string, repo: string, ref: string) {
+    return this.json<GithubCombinedStatus>(
       "GET",
       `/repos/${owner}/${repo}/commits/${encodeURIComponent(ref)}/status?per_page=100`,
     );
   }
 
-  async listWorkflowRuns(
-    owner: string,
-    repo: string,
-    headSha: string,
-  ): Promise<GithubWorkflowRun[]> {
-    const data = await this.requestBody<{ workflow_runs: GithubWorkflowRun[] }>(
+  async listWorkflowRuns(owner: string, repo: string, headSha: string) {
+    const data = await this.json<{ workflow_runs: GithubWorkflowRun[] }>(
       "GET",
       `/repos/${owner}/${repo}/actions/runs?head_sha=${encodeURIComponent(headSha)}&per_page=20`,
     );
     return data.workflow_runs;
   }
 
-  async listWorkflowJobs(owner: string, repo: string, runId: number): Promise<GithubWorkflowJob[]> {
-    const data = await this.requestBody<{ jobs: GithubWorkflowJob[] }>(
+  async listWorkflowJobs(owner: string, repo: string, runId: number) {
+    const data = await this.json<{ jobs: GithubWorkflowJob[] }>(
       "GET",
       `/repos/${owner}/${repo}/actions/runs/${runId}/jobs?per_page=100`,
     );
     return data.jobs;
   }
 
-  async getJobLog(owner: string, repo: string, jobId: number): Promise<string> {
-    const text = await this.requestBody<string>(
-      "GET",
-      `/repos/${owner}/${repo}/actions/jobs/${jobId}/logs`,
-      { responseText: true },
-    );
-    return text;
+  async getJobLog(owner: string, repo: string, jobId: number) {
+    return await this.text(`/repos/${owner}/${repo}/actions/jobs/${jobId}/logs`);
   }
 
-  async listPullReviewComments(
-    owner: string,
-    repo: string,
-    number: number,
-  ): Promise<GithubReviewComment[]> {
-    const comments = await this.requestBody<GithubReviewComment[]>(
-      "GET",
-      `/repos/${owner}/${repo}/pulls/${number}/comments?per_page=100`,
-    );
-    return comments;
+  async listPullReviewComments(owner: string, repo: string, number: number) {
+    return await this.pullPage(pullPath(owner, repo, number), "comments");
   }
 
-  async getIssue(owner: string, repo: string, number: number): Promise<GithubIssue> {
-    const issue = await this.requestBody<GithubIssue>(
-      "GET",
-      `/repos/${owner}/${repo}/issues/${number}`,
-    );
-    return issue;
+  async getIssue(owner: string, repo: string, number: number) {
+    return await this.json<GithubIssue>("GET", issuePath(owner, repo, number));
   }
 
-  async addIssueLabels(
-    owner: string,
-    repo: string,
-    number: number,
-    labels: string[],
-  ): Promise<void> {
-    await this.request("POST", `/repos/${owner}/${repo}/issues/${number}/labels`, {
-      body: { labels },
-    });
+  async addIssueLabels(owner: string, repo: string, number: number, labels: string[]) {
+    await this.write("POST", `${issuePath(owner, repo, number)}/labels`, { labels });
   }
 
-  async removeIssueLabel(
-    owner: string,
-    repo: string,
-    number: number,
-    label: string,
-  ): Promise<void> {
-    await this.request(
+  async removeIssueLabel(owner: string, repo: string, number: number, label: string) {
+    await this.write(
       "DELETE",
-      `/repos/${owner}/${repo}/issues/${number}/labels/${encodeURIComponent(label)}`,
+      `${issuePath(owner, repo, number)}/labels/${encodeURIComponent(label)}`,
     );
   }
 
-  async addIssueAssignees(
-    owner: string,
-    repo: string,
-    number: number,
-    assignees: string[],
-  ): Promise<void> {
-    await this.request("POST", `/repos/${owner}/${repo}/issues/${number}/assignees`, {
-      body: { assignees },
-    });
+  async addIssueAssignees(owner: string, repo: string, number: number, assignees: string[]) {
+    await this.write("POST", `${issuePath(owner, repo, number)}/assignees`, { assignees });
   }
 
-  async removeIssueAssignees(
-    owner: string,
-    repo: string,
-    number: number,
-    assignees: string[],
-  ): Promise<void> {
-    await this.request("DELETE", `/repos/${owner}/${repo}/issues/${number}/assignees`, {
-      body: { assignees },
-    });
+  async removeIssueAssignees(owner: string, repo: string, number: number, assignees: string[]) {
+    await this.write("DELETE", `${issuePath(owner, repo, number)}/assignees`, { assignees });
   }
 
   async updateIssueState(
@@ -320,38 +242,25 @@ export class GithubClient {
     number: number,
     state: "open" | "closed",
     stateReason?: string,
-  ): Promise<void> {
-    await this.request("PATCH", `/repos/${owner}/${repo}/issues/${number}`, {
-      body: { state, state_reason: stateReason || undefined },
+  ) {
+    await this.write("PATCH", issuePath(owner, repo, number), {
+      state,
+      state_reason: stateReason || undefined,
     });
   }
 
-  async createIssueComment(
-    owner: string,
-    repo: string,
-    number: number,
-    body: string,
-  ): Promise<GithubIssueComment> {
-    return this.requestBody<GithubIssueComment>(
-      "POST",
-      `/repos/${owner}/${repo}/issues/${number}/comments`,
-      { body: { body } },
-    );
-  }
-
-  async updateIssueComment(
-    owner: string,
-    repo: string,
-    commentId: number,
-    body: string,
-  ): Promise<void> {
-    await this.request("PATCH", `/repos/${owner}/${repo}/issues/comments/${commentId}`, {
-      body: { body },
+  async createIssueComment(owner: string, repo: string, number: number, body: string) {
+    return this.json<GithubIssueComment>("POST", `${issuePath(owner, repo, number)}/comments`, {
+      body,
     });
   }
 
-  async deleteIssueComment(owner: string, repo: string, commentId: number): Promise<void> {
-    await this.request("DELETE", `/repos/${owner}/${repo}/issues/comments/${commentId}`);
+  async updateIssueComment(owner: string, repo: string, commentId: number, body: string) {
+    await this.write("PATCH", `/repos/${owner}/${repo}/issues/comments/${commentId}`, { body });
+  }
+
+  async deleteIssueComment(owner: string, repo: string, commentId: number) {
+    await this.write("DELETE", `/repos/${owner}/${repo}/issues/comments/${commentId}`);
   }
 
   async createCommentReaction(
@@ -359,9 +268,9 @@ export class GithubClient {
     repo: string,
     commentId: number,
     content: GithubReactionContent,
-  ): Promise<void> {
-    await this.request("POST", `/repos/${owner}/${repo}/issues/comments/${commentId}/reactions`, {
-      body: { content },
+  ) {
+    await this.write("POST", `/repos/${owner}/${repo}/issues/comments/${commentId}/reactions`, {
+      content,
     });
   }
 
@@ -371,11 +280,13 @@ export class GithubClient {
     number: number,
     commentId: number,
     body: string,
-  ): Promise<GithubReviewComment> {
-    return this.requestBody<GithubReviewComment>(
+  ) {
+    return this.json<GithubReviewComment>(
       "POST",
-      `/repos/${owner}/${repo}/pulls/${number}/comments/${commentId}/replies`,
-      { body: { body } },
+      `${pullPath(owner, repo, number)}/comments/${commentId}/replies`,
+      {
+        body,
+      },
     );
   }
 
@@ -384,9 +295,9 @@ export class GithubClient {
     repo: string,
     commentId: number,
     content: GithubReactionContent,
-  ): Promise<void> {
-    await this.request("POST", `/repos/${owner}/${repo}/pulls/comments/${commentId}/reactions`, {
-      body: { content },
+  ) {
+    await this.write("POST", `/repos/${owner}/${repo}/pulls/comments/${commentId}/reactions`, {
+      content,
     });
   }
 
@@ -395,9 +306,7 @@ export class GithubClient {
     repo: string,
     number: number,
     content: GithubReactionContent,
-  ): Promise<void> {
-    await this.request("POST", `/repos/${owner}/${repo}/issues/${number}/reactions`, {
-      body: { content },
-    });
+  ) {
+    await this.write("POST", `${issuePath(owner, repo, number)}/reactions`, { content });
   }
 }

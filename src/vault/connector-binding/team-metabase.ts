@@ -1,3 +1,4 @@
+import { teamPlan } from "./team-plan.js";
 import type { TeamMetabaseCall } from "./types.js";
 import { isRecord } from "../../unknown-values.js";
 
@@ -45,56 +46,24 @@ export function teamMetabasePlan(request: TeamMetabaseCall) {
   const call = providerCall(request);
   if (!/^T[A-Z0-9]+$/.test(installation)) throw Error("Invalid team Metabase request");
   const scope = `team:slack:${installation}`;
-  return (app: unknown) => {
-    if (
-      !isRecord(app) ||
-      app.id !== connection ||
-      app.service !== "metabase" ||
-      app.scope !== scope ||
-      app.status !== "active" ||
-      app.authType !== "api_key" ||
-      app.marketplace !== undefined ||
-      typeof app.alias !== "string" ||
-      !app.alias ||
-      app.alias.trim() !== app.alias
-    )
-      throw Error("A team-scoped Metabase API key connection is required");
-    const alias = app.alias;
-    const body = JSON.stringify({
-      jsonrpc: "2.0",
-      id: 1,
-      method: "tools/call",
-      params: {
-        name: "execute_action",
-        arguments: { actionId: call.action, connectionName: alias, input: call.input },
-      },
-    });
-    return {
+  return (app: unknown) => ({
+    ...teamPlan(app, {
       scope,
+      connection,
+      service: "metabase",
       action: call.action,
-      body,
-      read(result: unknown) {
-        if (
-          !isRecord(result) ||
-          result.ok !== true ||
-          !isRecord(result.connection) ||
-          result.connection.id !== connection ||
-          result.connection.service !== "metabase" ||
-          result.connection.authType !== "api_key" ||
-          result.connection.connectionName !== alias ||
-          !isRecord(result.data) ||
-          !Object.hasOwn(result.data, "result")
-        )
-          throw Error("Unconfirmed Metabase response");
-        return render(call.name, result.data);
+      input: call.input,
+      render(data) {
+        if (!Object.hasOwn(data, "result")) throw Error("Unconfirmed Metabase response");
+        return render(call.name, data);
       },
-      refusal(result: unknown) {
-        const error = isRecord(result) && result.ok === false ? result.error : undefined;
-        if (!isRecord(error) || typeof error.code !== "string" || typeof error.message !== "string")
-          throw Error("Unconfirmed Metabase response");
-        const text = `${error.code}: ${error.message}`.slice(0, NOTES_LIMIT);
-        return `Metabase ${call.name} was refused. ${untrusted}\n${text}`;
-      },
-    };
-  };
+    }),
+    refusal(result: unknown) {
+      const error = isRecord(result) && result.ok === false ? result.error : undefined;
+      if (!isRecord(error) || typeof error.code !== "string" || typeof error.message !== "string")
+        throw Error("Unconfirmed Metabase response");
+      const text = `${error.code}: ${error.message}`.slice(0, NOTES_LIMIT);
+      return `Metabase ${call.name} was refused. ${untrusted}\n${text}`;
+    },
+  });
 }

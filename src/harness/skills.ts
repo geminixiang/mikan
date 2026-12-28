@@ -7,22 +7,12 @@ import type {
   SkillScope,
 } from "./types.js";
 import type { Office } from "../office/types.js";
-import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync, statSync, type Dirent } from "node:fs";
 import { basename, dirname, join, matchesGlob, relative, sep } from "node:path";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { isRecord } from "../unknown-values.js";
 
 import * as log from "../log.js";
-
-function skippedSymlinkPaths(diagnostics: SkillDiagnostic[]): string[] {
-  const skipped: string[] = [];
-  for (const diagnostic of diagnostics) {
-    if (diagnostic.code !== "symlink") continue;
-    log.logWarning("Skipping conversation skill entry (symlink)", diagnostic.path);
-    skipped.push(diagnostic.path);
-  }
-  return skipped;
-}
 
 function normalizePattern(pattern: string): string {
   return pattern.replace(/^\.\//, "").replace(/\/+$/, "");
@@ -91,36 +81,29 @@ interface LoadOfficeSkillsOptions {
   patterns: SkillPatterns;
 }
 
-export function loadOfficeSkills(options: LoadOfficeSkillsOptions): {
-  skills: MikanSkill[];
-  skippedSkillLinks: string[];
-} {
+export function loadOfficeSkills({
+  globalSkillsDir,
+  conversationSkillsDir,
+  patterns,
+}: LoadOfficeSkillsOptions) {
   const byName = new Map<string, MikanSkill>();
-  if (options.globalSkillsDir) {
-    const loaded = loadSkillsFromDir({ dir: options.globalSkillsDir });
-    for (const skill of scopedSkills(
-      options.globalSkillsDir,
-      "global",
-      loaded.skills,
-      options.patterns,
-    ))
-      byName.set(skill.name, skill);
+  const skippedSkillLinks: string[] = [];
+  function loadScope(dir: string, scope: SkillScope) {
+    const { skills, diagnostics } = loadSkillsFromDir({
+      dir,
+      rejectSymlinks: scope === "conversation",
+    });
+    for (const skill of scopedSkills(dir, scope, skills, patterns)) byName.set(skill.name, skill);
+    if (scope !== "conversation") return;
+    for (const diagnostic of diagnostics) {
+      if (diagnostic.code !== "symlink") continue;
+      log.logWarning("Skipping conversation skill entry (symlink)", diagnostic.path);
+      skippedSkillLinks.push(diagnostic.path);
+    }
   }
-  const conversation = loadSkillsFromDir({
-    dir: options.conversationSkillsDir,
-    rejectSymlinks: true,
-  });
-  for (const skill of scopedSkills(
-    options.conversationSkillsDir,
-    "conversation",
-    conversation.skills,
-    options.patterns,
-  ))
-    byName.set(skill.name, skill);
-  return {
-    skills: [...byName.values()],
-    skippedSkillLinks: skippedSymlinkPaths(conversation.diagnostics),
-  };
+  if (globalSkillsDir) loadScope(globalSkillsDir, "global");
+  loadScope(conversationSkillsDir, "conversation");
+  return { skills: [...byName.values()], skippedSkillLinks };
 }
 
 export function loadMikanSkills(
@@ -214,15 +197,15 @@ export function describeSkillDocuments(
   documents: readonly { ref: string; text: string }[],
   conversation: string[],
 ) {
-  const rows = documents.flatMap((doc) => parseSkillDocument(doc.ref, doc.text).skills);
-  const skills = [
-    ...new Map(
-      scopedSkills("skills", "conversation", rows, { global: [], conversation }).map((skill) => [
-        skill.name,
-        skill,
-      ]),
-    ).values(),
-  ];
+  const loaded: LoadSkillsResult = { skills: [], diagnostics: [] };
+  for (const { ref, text } of documents) parseSkillDocument(ref, text, loaded);
+  const byName = new Map<string, ReturnType<typeof scopedSkills>[number]>();
+  for (const skill of scopedSkills("skills", "conversation", loaded.skills, {
+    global: [],
+    conversation,
+  }))
+    byName.set(skill.name, skill);
+  const skills = [...byName.values()];
   return {
     skills: skills.map(({ name, description, enabled, directory, source }) => ({
       name,
@@ -238,8 +221,11 @@ export function describeSkillDocuments(
     },
   };
 }
-function parseSkillDocument(filePath: string, raw: string): LoadSkillsResult {
-  const diagnostics: SkillDiagnostic[] = [];
+function parseSkillDocument(
+  filePath: string,
+  raw: string,
+  { skills, diagnostics }: LoadSkillsResult,
+): void {
   const { values, body } = parseFrontmatter(raw);
   const skillDir = dirname(filePath);
   const name = values.name || basename(skillDir);
@@ -247,37 +233,30 @@ function parseSkillDocument(filePath: string, raw: string): LoadSkillsResult {
 
   if (!description.trim()) {
     diagnostics.push({ type: "warning", message: "description is required", path: filePath });
-    return { skills: [], diagnostics };
+    return;
   }
   for (const error of validateSkill(name, description)) {
     diagnostics.push({ type: "warning", message: error, path: filePath });
   }
 
-  return {
-    skills: [
-      {
-        name,
-        description,
-        content: body.trim(),
-        filePath,
-        baseDir: skillDir,
-        disableModelInvocation: values["disable-model-invocation"] === "true",
-      },
-    ],
-    diagnostics,
-  };
+  skills.push({
+    name,
+    description,
+    content: body.trim(),
+    filePath,
+    baseDir: skillDir,
+    disableModelInvocation: values["disable-model-invocation"] === "true",
+  });
 }
-function loadSkillFromFile(filePath: string): LoadSkillsResult {
-  const diagnostics: SkillDiagnostic[] = [];
+function loadSkillFromFile(filePath: string, result: LoadSkillsResult): void {
   try {
-    return parseSkillDocument(filePath, readFileSync(filePath, "utf8"));
+    parseSkillDocument(filePath, readFileSync(filePath, "utf8"), result);
   } catch (error) {
-    diagnostics.push({
+    result.diagnostics.push({
       type: "warning",
       message: error instanceof Error ? error.message : "failed to parse skill file",
       path: filePath,
     });
-    return { skills: [], diagnostics };
   }
 }
 
@@ -287,21 +266,14 @@ interface LoadSkillsFromDirOptions {
 }
 
 export function loadSkillsFromDir(options: LoadSkillsFromDirOptions): LoadSkillsResult {
-  const rejectSymlinks = options.rejectSymlinks === true;
-  if (rejectSymlinks && isSymlink(options.dir)) {
-    return {
-      skills: [],
-      diagnostics: [
-        {
-          type: "warning",
-          code: "symlink",
-          message: "Skills directory is a symlink; skipped",
-          path: options.dir,
-        },
-      ],
-    };
+  const { dir } = options;
+  const result: LoadSkillsResult = { skills: [], diagnostics: [] };
+  if (options.rejectSymlinks === true && isSymlink(dir)) {
+    result.diagnostics.push(symlinkDiagnostic(dir, "Skills directory is a symlink; skipped"));
+  } else {
+    walkSkills(dir, options, result);
   }
-  return loadSkillsFromDirInternal(options.dir, true, rejectSymlinks);
+  return result;
 }
 
 function isSymlink(path: string): boolean {
@@ -312,81 +284,53 @@ function isSymlink(path: string): boolean {
   }
 }
 
-function symlinkDiagnostic(path: string): SkillDiagnostic {
-  return {
-    type: "warning",
-    code: "symlink",
-    message: "Skill entry is a symlink; skipped",
-    path,
-  };
+function symlinkDiagnostic(
+  path: string,
+  message = "Skill entry is a symlink; skipped",
+): SkillDiagnostic {
+  return { type: "warning", code: "symlink", message, path };
 }
 
-function loadSkillsFromDirInternal(
-  dir: string,
-  includeRootFiles: boolean,
-  rejectSymlinks: boolean,
-): LoadSkillsResult {
-  const skills: LoadSkillsResult["skills"] = [];
-  const diagnostics: SkillDiagnostic[] = [];
-  if (!existsSync(dir)) return { skills, diagnostics };
-
-  let entries;
+function walkSkills(dir: string, root: LoadSkillsFromDirOptions, result: LoadSkillsResult): void {
+  let entries: Dirent[];
   try {
     entries = readdirSync(dir, { withFileTypes: true });
   } catch {
-    return { skills, diagnostics };
+    return;
   }
-
-  const skillFile = entries.find((entry) => entry.name === "SKILL.md" && isFileLike(dir, entry));
+  const rejectSymlinks = root.rejectSymlinks === true;
+  const skillFile = entries.find(
+    (entry) => entry.name === "SKILL.md" && isLike(dir, entry, "file"),
+  );
   if (skillFile) {
-    if (rejectSymlinks && skillFile.isSymbolicLink()) {
-      diagnostics.push(symlinkDiagnostic(join(dir, skillFile.name)));
-      return { skills, diagnostics };
-    }
-    return loadSkillFromFile(join(dir, skillFile.name));
+    const path = join(dir, skillFile.name);
+    if (rejectSymlinks && skillFile.isSymbolicLink())
+      result.diagnostics.push(symlinkDiagnostic(path));
+    else loadSkillFromFile(path, result);
+    return;
   }
-
   for (const entry of entries) {
     if (entry.name.startsWith(".") || entry.name === "node_modules") continue;
     const fullPath = join(dir, entry.name);
-
-    const directory = isDirectoryLike(dir, entry);
-    if (!directory && !(includeRootFiles && entry.name.endsWith(".md") && isFileLike(dir, entry)))
+    const directory = isLike(dir, entry, "directory");
+    if (
+      !directory &&
+      !(dir === root.dir && entry.name.endsWith(".md") && isLike(dir, entry, "file"))
+    )
       continue;
-    if (rejectSymlinks && entry.isSymbolicLink()) {
-      diagnostics.push(symlinkDiagnostic(fullPath));
-      continue;
-    }
-    const result = directory
-      ? loadSkillsFromDirInternal(fullPath, false, rejectSymlinks)
-      : loadSkillFromFile(fullPath);
-    skills.push(...result.skills);
-    diagnostics.push(...result.diagnostics);
-  }
-  return { skills, diagnostics };
-}
-
-function isFileLike(
-  dir: string,
-  entry: { name: string; isFile(): boolean; isSymbolicLink(): boolean },
-): boolean {
-  if (entry.isFile()) return true;
-  if (!entry.isSymbolicLink()) return false;
-  try {
-    return statSync(join(dir, entry.name)).isFile();
-  } catch {
-    return false;
+    if (rejectSymlinks && entry.isSymbolicLink())
+      result.diagnostics.push(symlinkDiagnostic(fullPath));
+    else if (directory) walkSkills(fullPath, root, result);
+    else loadSkillFromFile(fullPath, result);
   }
 }
 
-function isDirectoryLike(
-  dir: string,
-  entry: { name: string; isDirectory(): boolean; isSymbolicLink(): boolean },
-): boolean {
-  if (entry.isDirectory()) return true;
+function isLike(dir: string, entry: Dirent, kind: "file" | "directory"): boolean {
+  const check = kind === "file" ? "isFile" : "isDirectory";
+  if (entry[check]()) return true;
   if (!entry.isSymbolicLink()) return false;
   try {
-    return statSync(join(dir, entry.name)).isDirectory();
+    return statSync(join(dir, entry.name))[check]();
   } catch {
     return false;
   }

@@ -8,6 +8,7 @@ import type {
   Models,
   Usage,
 } from "@earendil-works/pi-ai";
+import type { JsonValue } from "@earendil-works/chord/json";
 import { builtinModels } from "@earendil-works/pi-ai/providers/all";
 import { readEnv } from "../env-manifest.js";
 import { isRecord } from "../unknown-values.js";
@@ -25,7 +26,7 @@ const preferredProviders = [
 const JEV_TIMEOUT_MS = 30_000;
 const JEV_MAX_RETRIES = 2;
 
-export type JevEntry = string | number | boolean | null | JevEntry[] | { [key: string]: JevEntry };
+export type JevEntry = JsonValue;
 
 export type JevQuestion =
   | {
@@ -38,16 +39,9 @@ export type JevQuestion =
 
 export type JevQuestions = Record<string, JevQuestion>;
 
-type JevAnswer<QUESTION extends JevQuestion> = QUESTION extends { type: "choice" }
-  ? {
-      type: "choice";
-      choice: string;
-      probabilities: Record<string, number>;
-      confidence: number;
-    }
-  : QUESTION extends { type: "score" }
-    ? { type: "score"; score: number; confidence: number }
-    : { type: "boolean"; probability: number };
+type JevAnswer<QUESTION extends JevQuestion> = QUESTION extends { type: "boolean" }
+  ? { type: "boolean"; probability: number }
+  : Extract<ClassifierAnswer, { type: QUESTION["type"] }>;
 
 export interface JevResult<QUESTIONS extends JevQuestions> {
   readonly answers: { [ID in keyof QUESTIONS]: JevAnswer<QUESTIONS[ID]> };
@@ -202,12 +196,17 @@ export async function evaluateWithJev<const QUESTIONS extends JevQuestions>(
     return fail(new JevRequestError(result.errorMessage ?? `Jev request ${result.stopReason}`));
   }
 
+  const usage = {
+    inputTokens: result.usage?.input,
+    outputTokens: result.usage?.output,
+    cost: result.usage?.cost.total,
+  };
   recordJevOutcome({
     caller: options.caller,
     status: "ok",
-    inputTokens: result.usage?.input,
-    outputTokens: result.usage?.output,
-    costUsd: result.usage?.cost.total,
+    inputTokens: usage.inputTokens,
+    outputTokens: usage.outputTokens,
+    costUsd: usage.cost,
     durationMs: Date.now() - startedAt,
   });
 
@@ -220,11 +219,7 @@ export async function evaluateWithJev<const QUESTIONS extends JevQuestions>(
 
   return {
     answers,
-    usage: {
-      inputTokens: result.usage?.input,
-      outputTokens: result.usage?.output,
-      cost: result.usage?.cost.total,
-    },
+    usage,
     spend: result.usage,
     model: result.model,
   };

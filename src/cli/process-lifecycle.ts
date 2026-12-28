@@ -1,3 +1,8 @@
+import type { ConversationRuntime } from "../runtime/types.js";
+import { rejectionReasons } from "../unknown-values.js";
+
+const CONVERSATION_DRAIN_TIMEOUT_MS = 5 * 60_000;
+
 interface ProcessShutdownOptions {
   stop: () => Promise<void>;
   shutdownObservability: () => Promise<boolean>;
@@ -70,4 +75,27 @@ export function createProcessShutdownHandler(
     })();
     return shutdown;
   };
+}
+
+export async function drainConversationWork(
+  intakeStop: Promise<void>,
+  runtime: Pick<ConversationRuntime, "shutdown">,
+): Promise<void> {
+  const drain = Promise.allSettled([intakeStop]);
+  let timeout: NodeJS.Timeout | undefined;
+  const intake = await Promise.race([
+    drain,
+    new Promise<undefined>((resolve) => {
+      timeout = setTimeout(() => resolve(undefined), CONVERSATION_DRAIN_TIMEOUT_MS);
+    }),
+  ]);
+  clearTimeout(timeout);
+  const result = await Promise.allSettled([
+    runtime.shutdown(intake ? CONVERSATION_DRAIN_TIMEOUT_MS : 0),
+  ]);
+  const failures = intake
+    ? rejectionReasons(intake)
+    : [new Error(`Conversation work did not drain within ${CONVERSATION_DRAIN_TIMEOUT_MS}ms`)];
+  failures.push(...rejectionReasons(result));
+  if (failures.length > 0) throw new AggregateError(failures, "Failed to drain conversation work");
 }

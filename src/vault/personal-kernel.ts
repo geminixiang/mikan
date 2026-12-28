@@ -1,70 +1,54 @@
 import type { VerifiedInteraction } from "../identity/types.js";
-import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
+import { createHmac, randomUUID } from "node:crypto";
 import { githubComputerBindings, type ComputerAdmission } from "./github-computer-bindings.js";
 import {
   bindOwnerMcp,
   forwardCloudDownload,
   googleCloudService,
+  validConnectorId,
   prepareOpenConnector,
 } from "./connector-binding/transport.js";
-import { Type } from "typebox";
+import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 
-const intentSchema = Type.Object(
-  {
-    nonce: Type.String(),
-    ownerScope: Type.String({ pattern: "^p2:[a-f0-9]{64}$" }),
-    platform: Type.String(),
-    installation: Type.String(),
-    user: Type.String(),
-    office: Type.String(),
-    family: Type.String(),
-    service: Type.String(),
-    expiresAt: Type.Number(),
-  },
-  { additionalProperties: false },
-);
+import { enrollmentPages, enrollmentResponse } from "./enrollment-pages.js";
+import { readIntent, openConnectionIntents, type PollStatus } from "./connection-intents.js";
+import { enrollmentNotices } from "./enrollment-notices.js";
+import type { Intent, NoticeDestination, Owner, GrantMarker } from "./types.js";
+import { consentJournal } from "./consent-journal.js";
+import { githubContinuations } from "./github-continuations.js";
+import { ownerScopes } from "./owner-scopes.js";
+import {
+  equalHexDigest,
+  signedDatabase,
+  withImmediateTransaction,
+  failVaultSetup,
+} from "./private-database.js";
+
 const bindingFields = [Type.String(), Type.String(), Type.String(), Type.String()] as const;
 const connectionSchema = Type.Tuple([...bindingFields]);
 const cloudBinding = Type.Tuple([...bindingFields, Type.String()]);
 const confirmedSchema = Type.Union([connectionSchema, cloudBinding]);
-import { enrollmentPages, enrollmentResponse } from "./enrollment-pages.js";
-import { openConnectionIntents } from "./connection-intents.js";
-import { enrollmentNotices } from "./enrollment-notices.js";
-import type { NoticeDestination } from "./types.js";
-import { consentJournal } from "./consent-journal.js";
-import { githubContinuations } from "./github-continuations.js";
-import { ownerScopes } from "./owner-scopes.js";
-import { privateDatabase, withImmediateTransaction } from "./private-database.js";
 
-interface Owner {
-  platform: string;
-  installation: string;
-  user: string;
-}
-interface Scope {
+interface OwnerOffice {
   person: Owner;
   office: string;
+}
+interface Scope extends OwnerOffice {
   peer: string;
 }
-interface Receipt extends Scope {
+type LoginTarget = Pick<NoticeDestination, "office" | "thread" | "occurrence">;
+interface Enrollment extends Scope, LoginTarget {
   githubWork?: string;
-  thread: string | null;
+  command: string;
+}
+interface Receipt extends Enrollment {
   kind: string;
   origin: string;
-  occurrence: string;
   family: string;
-  command: string;
   confirmation?: string;
 }
-interface Family {
-  label?: string;
-  family: string;
-  service: string;
-}
-export interface InstallAdmission {
-  person: Owner;
-  office: string;
+export interface InstallAdmission extends OwnerOffice {
   account: string;
   generation: string;
   allows(segments: readonly string[]): boolean;
@@ -74,47 +58,39 @@ export interface InstallAdmission {
 interface OwnerAdmission {
   person: Owner;
   reconnect?: { office: string; send(service: string, valid: () => boolean): Promise<void> };
-  githubPrompt?: {
+  githubPrompt?: LoginTarget & {
     work: string;
-    office: string;
-    thread: string | null;
-    occurrence: string;
     send(url: string): Promise<void>;
   };
   current(): boolean;
   onClose(close: () => Promise<void>): void | (() => void);
 }
-interface Options extends ParametersOfJournal {
-  issuerIdentity: string;
+interface Options extends IntentOptions, ConnectorOptions, VaultHooks, VaultReceipts {
+  pageOrigin: string;
+}
+export interface VaultReceipts {
+  installReceipt(receive: (handle: object) => Promise<string | undefined>): void;
+  readReceipt(actual: object): Receipt | undefined;
+}
+export interface VaultHooks {
   ownerAdmission?(work: object): OwnerAdmission | undefined;
   installAdmission?(holder: object): InstallAdmission | undefined;
   computerAdmission?(projection: object): ComputerAdmission | undefined;
-  pageOrigin: string;
   issueLinkToken: () => string;
-  journalFiles: Parameters<typeof prepareOpenConnector>[0]["journalFiles"];
-  publicJournalFiles?: Parameters<typeof prepareOpenConnector>[0]["journalFiles"];
-  signingKey: Uint8Array;
   connectNotices(port: ReturnType<typeof enrollmentNotices>["delivery"]): {
     hasRoute(platform: string, installation: string): boolean;
     retry(): Promise<void>;
     close(): void;
   };
-  installReceipt(receive: (handle: object) => Promise<string | undefined>): void;
-  readReceipt(actual: object): Receipt | undefined;
-  readGitHubDecision?(actual: VerifiedInteraction):
-    | {
-        installation: string;
-        user: string;
-        office: string;
-        thread: string | null;
-        occurrence: string;
-        message: string;
-        version: string;
-        decision: "confirm" | "cancel";
-      }
-    | undefined;
+  readGitHubDecision?(actual: VerifiedInteraction): GitHubDecision | undefined;
 }
-type ParametersOfJournal = Parameters<typeof openConnectionIntents>[0];
+interface GitHubDecision extends LoginTarget, Pick<Owner, "installation" | "user"> {
+  message: string;
+  version: string;
+  decision: "confirm" | "cancel";
+}
+type ConnectorOptions = Parameters<typeof prepareOpenConnector>[0];
+type IntentOptions = Parameters<typeof openConnectionIntents>[0];
 function officeKey(scope: Scope | undefined) {
   if (
     !scope?.person ||
@@ -125,96 +101,95 @@ function officeKey(scope: Scope | undefined) {
     !scope.person.installation
   )
     return;
-  return JSON.stringify([
-    scope.person.platform,
-    scope.person.installation,
-    scope.person.user,
-    scope.office,
-  ]);
+  const { platform, installation, user } = scope.person;
+  return JSON.stringify([platform, installation, user, scope.office]);
+}
+function loginCommand(platform: string) {
+  return platform === "slack" ? "/pi-login" : "/login";
 }
 const issuerInterrupted =
   "Login is not ready. Ask the operator to check OpenConnector before trying /login again. Do not retry a write.";
 function grantStore(options: Options) {
-  const key = Buffer.from(options.signingKey);
-  if (key.length < 32) throw new Error("Missing installation signing key");
-  const { db, current } = privateDatabase(options.stateDir, "personal-vault.sqlite");
-
-  const scopes = ownerScopes(db, key, options.issuerIdentity);
-  db.exec(
-    `CREATE TABLE IF NOT EXISTS commands(receipt TEXT PRIMARY KEY); CREATE TABLE IF NOT EXISTS generations(scope TEXT,family TEXT,version TEXT UNIQUE NOT NULL,PRIMARY KEY(scope,family));CREATE TABLE IF NOT EXISTS families(version TEXT PRIMARY KEY,phase TEXT NOT NULL,body TEXT NOT NULL,marker TEXT NOT NULL);`,
-  );
-  let closed = false;
-  function marker(scope: string, family: string, version: string, phase: string, body: string) {
-    return (
-      "v2." +
-      createHmac("sha256", key)
-        .update(
-          JSON.stringify([
-            "v2",
-            options.issuerIdentity,
-            options.endpoint,
-            scope,
-            family,
-            version,
-            phase,
-            body,
-          ]),
-        )
-        .digest("base64url")
+  return signedDatabase(options, "installation", ({ db, key, current: databaseCurrent, close }) => {
+    const scopes = ownerScopes(db, key, options.issuerIdentity);
+    db.exec(
+      `CREATE TABLE IF NOT EXISTS commands(receipt TEXT PRIMARY KEY); CREATE TABLE IF NOT EXISTS generations(scope TEXT,family TEXT,version TEXT UNIQUE NOT NULL,PRIMARY KEY(scope,family));CREATE TABLE IF NOT EXISTS families(version TEXT PRIMARY KEY,phase TEXT NOT NULL,body TEXT NOT NULL,marker TEXT NOT NULL);`,
     );
-  }
-  function row(scope: string, family: string, phase: string) {
-    if (closed || !current()) return;
-    const r = db
-      .prepare(
-        "SELECT g.version,f.phase,f.body,f.marker FROM generations g JOIN families f ON f.version=g.version WHERE scope=? AND family=? AND phase=?",
+    let closed = false;
+    const current = () => !closed && databaseCurrent();
+    const marker: GrantMarker = (...fields) => {
+      const payload = ["v2", options.issuerIdentity, options.endpoint, ...fields];
+      const digest = createHmac("sha256", key).update(JSON.stringify(payload)).digest("base64url");
+      return `v2.${digest}`;
+    };
+    function row(scope: string, family: string, phase: string) {
+      if (!current()) return;
+      const r = db
+        .prepare(
+          "SELECT g.version,f.phase,f.body,f.marker FROM generations g JOIN families f ON f.version=g.version WHERE scope=? AND family=? AND phase=?",
+        )
+        .get(scope, family, phase);
+      if (
+        typeof r?.marker !== "string" ||
+        typeof r.version !== "string" ||
+        typeof r.body !== "string" ||
+        !equalHexDigest(r.marker, marker(scope, family, r.version, phase, r.body))
       )
-      .get(scope, family, phase);
-    if (
-      typeof r?.marker !== "string" ||
-      typeof r.version !== "string" ||
-      typeof r.body !== "string"
-    )
-      return;
-    const a = Buffer.from(r.marker),
-      b = Buffer.from(marker(scope, family, r.version, phase, r.body));
-    if (a.length === b.length && timingSafeEqual(a, b)) return { version: r.version, body: r.body };
-    return undefined;
-  }
-  const github = githubContinuations({
-    db,
-    marker,
-    row,
-    clock: options.clock,
-    current: () => !closed && current(),
-  });
-  return {
-    github,
-    consents: consentJournal(db, marker),
-    db,
-    scopes,
-    row,
-    marker,
-    notices: enrollmentNotices(
-      db,
-      () => !closed && current(),
-      (version, phase) => {
-        const g = db.prepare("SELECT scope,family FROM generations WHERE version=?").get(version);
-        return (
-          typeof g?.scope === "string" &&
-          typeof g.family === "string" &&
-          row(g.scope, g.family, phase)?.version === version
-        );
+        return;
+      return { version: r.version, body: r.body };
+    }
+    const github = githubContinuations({ db, marker, row, clock: options.clock, current });
+    return {
+      github,
+      consents: consentJournal(db, marker),
+      hasEnrollment(scope: string, family: string) {
+        return !!db
+          .prepare(
+            "SELECT 1 FROM generations JOIN families USING(version) WHERE scope=? AND family=?",
+          )
+          .get(scope, family);
       },
-      github.approval,
-    ),
-    current: () => !closed && current(),
-    close() {
-      closed = true;
-      db.close();
-      key.fill(0);
-    },
-  };
+      applyCommand(scope: string, occurrence: string, apply: () => boolean) {
+        return withImmediateTransaction(db, () => {
+          const inserted = db
+            .prepare("INSERT OR IGNORE INTO commands VALUES(?)")
+            .run(JSON.stringify([scope, occurrence]));
+          if (inserted.changes && apply()) return true;
+          db.exec("ROLLBACK");
+          return false;
+        });
+      },
+      confirmed(scope: string, family: string) {
+        const signed = row(scope, family, "confirmed");
+        if (!signed) return;
+        const binding: unknown = JSON.parse(signed.body);
+        if (!Value.Check(confirmedSchema, binding)) return;
+        return { version: signed.version, binding };
+      },
+      db,
+      scopes,
+      row,
+      marker,
+      notices: enrollmentNotices(
+        db,
+        current,
+        (version, phase) => {
+          const g = db.prepare("SELECT scope,family FROM generations WHERE version=?").get(version);
+          return (
+            typeof g?.scope === "string" &&
+            typeof g.family === "string" &&
+            row(g.scope, g.family, phase)?.version === version
+          );
+        },
+        github.approval,
+      ),
+      current,
+      close() {
+        closed = true;
+        close();
+      },
+    };
+  });
 }
 interface VaultLease {
   kind: "computer" | "owner-mcp" | "download";
@@ -224,12 +199,26 @@ interface Kernel {
   signal: AbortSignal;
   outbox: ReturnType<Options["connectNotices"]>;
   pages: ReturnType<typeof enrollmentPages>;
-  notices: Map<string, { destination: NoticeDestination; expiresAt: number; lastStatus?: string }>;
+  notices: Map<
+    string,
+    { destination: NoticeDestination; expiresAt: number; lastStatus?: PollStatus }
+  >;
   options: Options;
   intents: ReturnType<typeof openConnectionIntents>;
   store: ReturnType<typeof grantStore>;
   deployment: Awaited<ReturnType<typeof prepareOpenConnector>>;
   leases: Map<string, Set<VaultLease>>;
+}
+function reserveLease(leases: Kernel["leases"], key: string) {
+  const set = leases.get(key) ?? new Set<VaultLease>();
+  leases.set(key, set);
+  return (lease: VaultLease) => {
+    set.add(lease);
+    return () => {
+      set.delete(lease);
+      if (!set.size && leases.get(key) === set) leases.delete(key);
+    };
+  };
 }
 async function invalidate(leases: Kernel["leases"], scope: string, family: string) {
   await Promise.all([
@@ -248,72 +237,51 @@ async function invalidateKey(leases: Kernel["leases"], id: string) {
   );
   if (!set.size) leases.delete(id);
 }
-interface GrantCommit {
-  scope: string;
-  family: Family;
-  version: string;
-  expiresAt: number;
-  connection: {
-    id: string;
-    alias: string;
-    identity?: string;
-    ownerScope: string;
-    principal: string;
-  };
-}
+type Connection = NonNullable<Awaited<ReturnType<Kernel["intents"]["connection"]>>>;
 async function requestOwnerConfirmation(
   kernel: Kernel,
-  { scope, family, version, expiresAt, connection }: GrantCommit,
+  scope: string,
+  intent: Intent,
+  connection: Connection,
+  appExpiresAt: number,
 ) {
+  const { nonce: version, family, service } = intent;
   const { db, row, marker } = kernel.store;
   const target = kernel.notices.get(version);
-  if (kernel.signal.aborted || !target || row(scope, family.family, "pending")?.version !== version)
-    return false;
-  if (!kernel.outbox.hasRoute(target.destination.platform, target.destination.installation))
-    return false;
-  const until = Math.min(expiresAt, target.expiresAt);
-  const identity = connection.identity;
-  const binding = [connection.id, connection.alias, connection.ownerScope, connection.principal];
-  const body = JSON.stringify({
-    binding,
-    until,
-    identity,
-    destination: target.destination,
-  });
-  const label = family.label ?? family.service;
-  const login = target.destination.platform === "slack" ? "/pi-login" : "/login";
+  if (kernel.signal.aborted || !target || row(scope, family, "pending")?.version !== version)
+    return;
+  const { destination } = target;
+  if (!kernel.outbox.hasRoute(destination.platform, destination.installation)) return;
+  const until = Math.min(intent.expiresAt, appExpiresAt, target.expiresAt);
+  const { id, alias, ownerScope, principal, identity } = connection;
+  const binding: Static<typeof connectionSchema> = [id, alias, ownerScope, principal];
+  const body = JSON.stringify({ binding, until, identity, destination });
+  const login = loginCommand(destination.platform);
   const message = identity
-    ? `Provider-verified account identifier: ${identity}. Confirm this is your ${label} account. In this DM send ${login} confirm ${family.family} ${version}. If it is not yours, send ${login} forget ${family.family}.`
-    : `Account connected (identity not reported) for ${label}. If you completed this login, send ${login} confirm ${family.family} ${version} in this DM. Otherwise send ${login} forget ${family.family}.`;
+    ? `Provider-verified account identifier: ${identity}. Confirm this is your ${service} account. In this DM send ${login} confirm ${family} ${version}. If it is not yours, send ${login} forget ${family}.`
+    : `Account connected (identity not reported) for ${service}. If you completed this login, send ${login} confirm ${family} ${version} in this DM. Otherwise send ${login} forget ${family}.`;
   const updated = withImmediateTransaction(db, () => {
-    const committed = db
-      .prepare(
-        "UPDATE families SET phase='confirmation',body=?,marker=? WHERE version=? AND phase='pending' AND ? < ?",
-      )
-      .run(
-        body,
-        marker(scope, family.family, version, "confirmation", body),
-        version,
-        kernel.options.clock(),
-        Math.min(expiresAt, target.expiresAt),
-      );
+    const update = db.prepare(
+      "UPDATE families SET phase='confirmation',body=?,marker=? WHERE version=? AND phase='pending' AND ? < ?",
+    );
+    const signature = marker(scope, family, version, "confirmation", body);
+    const committed = update.run(body, signature, version, kernel.options.clock(), until);
     if (!committed.changes) {
       db.exec("ROLLBACK");
       return false;
     }
-    const interactive = target.destination.githubWork && family.family === "github" && identity;
+    const interactive = destination.githubWork && family === "github" && identity;
     kernel.store.notices.enqueue(
       interactive ? `github:${version}` : randomUUID(),
-      target.destination,
+      destination,
       interactive ? `${message} Confirming will continue the original request if safe.` : message,
     );
     kernel.store.consents.forget(version);
     return true;
   });
-  if (!updated) return false;
+  if (!updated) return;
   kernel.notices.delete(version);
   await kernel.outbox.retry();
-  return !kernel.signal.aborted;
 }
 async function githubDecision(kernel: Kernel, actual: VerifiedInteraction) {
   const d = kernel.options.readGitHubDecision?.(actual);
@@ -349,27 +317,25 @@ async function githubDecision(kernel: Kernel, actual: VerifiedInteraction) {
       : unavailable;
   }
   if (d.decision !== "confirm") return unavailable;
-  return confirmAccount(
-    kernel,
-    scope,
-    { family: "github", service: "github" },
-    {
-      ...owner,
-      kind: "direct",
-      origin: "owner_action",
-      occurrence: d.occurrence,
-      thread: d.thread,
-      command: "confirm",
-      family: "github",
-      confirmation: d.version,
-    },
-  );
+  return confirmAccount(kernel, scope, "github", {
+    ...owner,
+    occurrence: d.occurrence,
+    thread: d.thread,
+    confirmation: d.version,
+  });
 }
-async function confirmAccount(kernel: Kernel, scope: string, family: Family, receipt: Receipt) {
+type Confirmation = Pick<Receipt, "person" | "peer" | "thread" | "occurrence" | "confirmation">;
+async function confirmAccount(
+  kernel: Kernel,
+  scope: string,
+  service: string,
+  receipt: Confirmation,
+) {
   const { store } = kernel;
-  const prior = store.row(scope, family.family, "confirmation");
+  const prior = store.row(scope, service, "confirmation");
   const unavailable = "No matching account confirmation is pending in this DM. Start /login again.";
   if (kernel.signal.aborted || !prior || prior.version !== receipt.confirmation) return unavailable;
+  const { version } = prior;
   const { binding, until, destination, identity } = JSON.parse(prior.body);
   if (
     !Value.Check(connectionSchema, binding) ||
@@ -380,74 +346,55 @@ async function confirmAccount(kernel: Kernel, scope: string, family: Family, rec
     return unavailable;
   const [id, alias, ownerScope, principal] = binding;
   if (store.scopes.existing(receipt.person) !== ownerScope) return unavailable;
-  const detail = await kernel.intents.connection(id, family.service, ownerScope);
+  const detail = await kernel.intents.connection(id, service, ownerScope);
   if (
     !detail ||
     detail.alias !== alias ||
     detail.principal !== principal ||
     detail.identity !== identity ||
     kernel.signal.aborted ||
-    store.row(scope, family.family, "confirmation")?.version !== prior.version ||
+    store.row(scope, service, "confirmation")?.version !== version ||
     kernel.options.clock() >= until
   )
     return unavailable;
-  if (family.family === googleCloudService && !detail.identity) return unavailable;
-  const body = JSON.stringify(
-    family.family === googleCloudService && detail.identity
-      ? [
-          ...binding,
-          store.marker(scope, googleCloudService, prior.version, "verified-email", detail.identity),
-        ]
-      : binding,
-  );
-  const confirmed = withImmediateTransaction(store.db, () => {
-    if (
-      !store.db
-        .prepare("INSERT OR IGNORE INTO commands VALUES(?)")
-        .run(JSON.stringify([scope, receipt.occurrence])).changes
-    ) {
-      store.db.exec("ROLLBACK");
-      return false;
-    }
+  let confirmedBinding: Static<typeof confirmedSchema> = binding;
+  if (service === googleCloudService) {
+    if (!detail.identity) return unavailable;
+    const proof = store.marker(scope, service, version, "verified-email", detail.identity);
+    confirmedBinding = [...binding, proof];
+  }
+  const body = JSON.stringify(confirmedBinding);
+  const confirmed = store.applyCommand(scope, receipt.occurrence, () => {
     const changed = store.db
       .prepare(
         "UPDATE families SET phase='confirmed',body=?,marker=? WHERE version=? AND phase='confirmation'",
       )
-      .run(
-        body,
-        store.marker(scope, family.family, prior.version, "confirmed", body),
-        prior.version,
-      );
-    if (!changed.changes) {
-      store.db.exec("ROLLBACK");
-      return false;
-    }
-    if (destination.githubWork && identity && family.family === "github")
-      store.github.stage(scope, prior.version, destination);
+      .run(body, store.marker(scope, service, version, "confirmed", body), version);
+    if (!changed.changes) return false;
+    if (destination.githubWork && identity && service === "github")
+      store.github.stage(scope, version, destination);
     store.notices.enqueue(
-      `ready:${prior.version}`,
+      `ready:${version}`,
       destination,
-      `Connected to ${family.label ?? family.service}${identity ? ` as ${identity}` : ""}.`,
+      `Connected to ${service}${identity ? ` as ${identity}` : ""}.`,
     );
     return true;
   });
-  if (!confirmed) return;
-  await kernel.outbox.retry();
+  if (confirmed) await kernel.outbox.retry();
   return undefined;
 }
 async function preparePage(
   kernel: Kernel,
   body: string,
   scope: string,
-  family: Family,
   destination: NoticeDestination,
 ) {
-  const parsed: unknown = JSON.parse(body);
-  if (!Value.Check(intentSchema, parsed)) return;
-  const { nonce, expiresAt } = parsed;
+  const parsed = readIntent(body);
+  if (!parsed) return;
+  const { nonce, expiresAt, service } = parsed;
   const intent = kernel.intents.bind(parsed);
   const isCurrent = () =>
-    !kernel.signal.aborted && kernel.store.row(scope, family.family, "pending")?.version === nonce;
+    !kernel.signal.aborted && kernel.store.row(scope, service, "pending")?.version === nonce;
   if (!isCurrent()) return;
   kernel.store.consents.record(scope, { intent: parsed, destination, redeemed: false });
   const link = await intent.start();
@@ -456,15 +403,10 @@ async function preparePage(
       ? issuerInterrupted
       : "This login was replaced or disconnected. Start /login again in your DM.";
   if (!link)
-    return `Couldn't start ${family.service} login on this installation. Ask the operator to check its setup.`;
+    return `Couldn't start ${service} login on this installation. Ask the operator to check its setup.`;
   if (typeof link !== "string") {
-    const service =
-      family.service === "github"
-        ? "GitHub"
-        : family.service === "sentry"
-          ? "Sentry"
-          : (family.label ?? family.service);
-    return `${service} sign-in isn't set up on this installation yet (the OAuth app is missing in OpenConnector). Operator guide: https://geminixiang.github.io/sandbox/vault/#configure-a-provider-oauth-app`;
+    const label = service === "github" ? "GitHub" : service === "sentry" ? "Sentry" : service;
+    return `${label} sign-in isn't set up on this installation yet (the OAuth app is missing in OpenConnector). Operator guide: https://geminixiang.github.io/sandbox/vault/#configure-a-provider-oauth-app`;
   }
   return {
     expiresAt,
@@ -494,11 +436,9 @@ async function reconnectHint(
   const matches = new Map<string, string>();
   for (const service of new Set(services)) {
     if (signal.aborted || !enrollmentCurrent(kernel)) break;
-    const record = store.row(scope, service, "confirmed");
-    if (!record) continue;
-    const binding: unknown = JSON.parse(record.body);
-    if (!Value.Check(confirmedSchema, binding) || binding[2] !== ownerScope) continue;
-    const [id, alias, tenant, principal] = binding;
+    const record = store.confirmed(scope, service);
+    if (!record || record.binding[2] !== ownerScope) continue;
+    const [id, alias, tenant, principal] = record.binding;
     if (await intents.needsReauth(service, [id, alias, tenant, principal], signal))
       matches.set(service, record.version);
   }
@@ -517,7 +457,7 @@ async function usage(kernel: Kernel, receipt: Receipt, scope: string) {
     : services.length
       ? "Configured local OAuth services: " + services.join(", ")
       : "No local OAuth services are configured.";
-  const login = receipt.person.platform === "slack" ? "/pi-login" : "/login";
+  const login = loginCommand(receipt.person.platform);
   const hint = services?.length
     ? await reconnectHint(kernel, receipt, scope, services, login).catch(() => "")
     : "";
@@ -536,7 +476,7 @@ async function githubOAuthReady(kernel: Kernel) {
     return false;
   }
 }
-function githubOffer(kernel: Kernel, scope: string, receipt: Receipt) {
+function githubOffer(kernel: Kernel, scope: string, receipt: Enrollment) {
   const { store, options } = kernel;
   const generation = () =>
     store.db.prepare("SELECT version FROM generations WHERE scope=? AND family='github'").get(scope)
@@ -550,12 +490,7 @@ function githubOffer(kernel: Kernel, scope: string, receipt: Receipt) {
     async redeem() {
       if (!(await githubOAuthReady(kernel))) return enrollmentResponse(503);
       if (!isCurrent() || options.clock() >= expiresAt) return enrollmentResponse(410);
-      const result = await replaceEnrollment(
-        kernel,
-        scope,
-        { family: "github", service: "github" },
-        receipt,
-      );
+      const result = await replaceEnrollment(kernel, scope, "github", receipt);
       if (!result || typeof result === "string") return enrollmentResponse(503);
       if (!result.isCurrent() || options.clock() >= result.expiresAt)
         return enrollmentResponse(410);
@@ -581,22 +516,13 @@ async function requestGitHubLogin(kernel: Kernel, work: object) {
   if (!scope || !occurrence) throw Error("Missing GitHub login destination");
   if (kernel.store.row(scope, "github", "confirmed"))
     return "GitHub is already connected. Do not request another login.";
-  if (
-    kernel.store.db
-      .prepare(
-        "SELECT 1 FROM generations JOIN families USING(version) WHERE scope=? AND family='github'",
-      )
-      .get(scope)
-  )
+  if (kernel.store.hasEnrollment(scope, "github"))
     return "A GitHub login is already in progress. Finish it in this DM, or use /pi-login github to start over.";
   const page = githubOffer(kernel, scope, {
     ...owner,
     githubWork: prompt.work,
     thread,
     occurrence,
-    kind: "direct",
-    origin: "own_message",
-    family: "github",
     command: "enroll",
   });
   const configured = await githubOAuthReady(kernel);
@@ -609,17 +535,14 @@ async function requestGitHubLogin(kernel: Kernel, work: object) {
   return "Private GitHub sign-in button sent. Wait for the owner to confirm the account in this DM.";
 }
 function mountReceipts(kernel: Kernel) {
-  const {
-    options,
-    store: { current },
-  } = kernel;
+  const { options, store } = kernel;
   options.installReceipt(async (actual) => {
     const receipt = options.readReceipt(actual);
     const scope = officeKey(receipt);
     if (
       !receipt ||
       !scope ||
-      !current() ||
+      !store.current() ||
       !receipt.occurrence ||
       receipt.kind !== "direct" ||
       receipt.origin !== "own_message" ||
@@ -629,9 +552,8 @@ function mountReceipts(kernel: Kernel) {
     if (kernel.signal.aborted) return issuerInterrupted;
     if (receipt.command === "usage") return usage(kernel, receipt, scope);
     const service = receipt.family;
-    if (!/^[a-zA-Z0-9_-]{1,256}$/.test(service)) return "Invalid personal service name.";
-    const family = { family: service, service };
-    if (receipt.command === "confirm") return confirmAccount(kernel, scope, family, receipt);
+    if (!validConnectorId(service)) return "Invalid personal service name.";
+    if (receipt.command === "confirm") return confirmAccount(kernel, scope, service, receipt);
     try {
       if (receipt.command === "enroll") {
         const auth = await kernel.deployment.enrollment(service);
@@ -641,7 +563,7 @@ function mountReceipts(kernel: Kernel) {
             : "This issuer does not support OAuth login for that service. Check the service name and its setup.";
         if (!enrollmentCurrent(kernel)) return;
       }
-      const result = await replaceEnrollment(kernel, scope, family, receipt);
+      const result = await replaceEnrollment(kernel, scope, service, receipt);
       return typeof result === "object" ? kernel.pages.issue(result) : result;
     } catch {
       return "Account setup or disconnect could not be confirmed. Do not retry a write. Ask the installation operator to reconcile the connection.";
@@ -654,75 +576,56 @@ function unlinkReply(service: string, pending: boolean) {
     : "The account connection still exists";
   return `Mikan can no longer use ${service} for you. ${retained} in your team’s OpenConnector. Ask the operator if you want it removed.`;
 }
-async function replaceEnrollment(kernel: Kernel, scope: string, family: Family, receipt: Receipt) {
-  const {
-    options,
-    leases,
-    store: { db, row, marker },
-  } = kernel;
+async function replaceEnrollment(
+  kernel: Kernel,
+  scope: string,
+  service: string,
+  receipt: Enrollment,
+) {
+  const { options, leases, store } = kernel;
+  const { db, row, marker, scopes } = store;
   const version = randomUUID(),
     expiresAt = options.clock() + 600000;
+  const enroll = receipt.command === "enroll";
   const body = JSON.stringify({
     nonce: version,
     ...receipt.person,
-    ownerScope:
-      receipt.command === "enroll"
-        ? kernel.store.scopes.enroll(receipt.person)
-        : kernel.store.scopes.existing(receipt.person),
+    ownerScope: enroll ? scopes.enroll(receipt.person) : scopes.existing(receipt.person),
     office: receipt.office,
-    family: family.family,
-    service: family.service,
+    family: service,
+    service,
     expiresAt,
   });
-  const enroll = receipt.command === "enroll";
-  const pending = row(scope, family.family, "pending");
-  const candidate = row(scope, family.family, "confirmation");
+  const pending = row(scope, service, "pending");
+  const candidate = row(scope, service, "confirmation");
   const linked =
-    row(scope, family.family, "confirmed") ??
+    row(scope, service, "confirmed") ??
     (candidate && {
       version: candidate.version,
       body: JSON.stringify(JSON.parse(candidate.body).binding),
     });
-  if (
-    !linked &&
-    !pending &&
-    db
-      .prepare("SELECT 1 FROM generations JOIN families USING(version) WHERE scope=? AND family=?")
-      .get(scope, family.family)
-  )
+  if (!linked && !pending && store.hasEnrollment(scope, service))
     throw Error("Unverified enrollment");
-  const replaced = withImmediateTransaction(db, () => {
-    if (
-      !db
-        .prepare("INSERT OR IGNORE INTO commands VALUES(?)")
-        .run(JSON.stringify([scope, receipt.occurrence])).changes
-    ) {
-      db.exec("ROLLBACK");
-      return false;
-    }
+  const replaced = store.applyCommand(scope, receipt.occurrence, () => {
     db.prepare(
       "DELETE FROM families WHERE version=(SELECT version FROM generations WHERE scope=? AND family=?)",
-    ).run(scope, family.family);
-    db.prepare("INSERT OR REPLACE INTO generations VALUES(?,?,?)").run(
-      scope,
-      family.family,
-      version,
-    );
+    ).run(scope, service);
+    db.prepare("INSERT OR REPLACE INTO generations VALUES(?,?,?)").run(scope, service, version);
     if (enroll)
       db.prepare("INSERT INTO families VALUES(?,?,?,?)").run(
         version,
         "pending",
         body,
-        marker(scope, family.family, version, "pending", body),
+        marker(scope, service, version, "pending", body),
       );
     return true;
   });
   if (!replaced) return;
-  await invalidate(leases, scope, family.family);
+  await invalidate(leases, scope, service);
   if (kernel.signal.aborted) return issuerInterrupted;
-  if (!enroll) return unlinkReply(family.service, !!pending);
-  if (row(scope, family.family, "pending")?.version !== version) return;
-  return preparePage(kernel, body, scope, family, {
+  if (!enroll) return unlinkReply(service, !!pending);
+  if (row(scope, service, "pending")?.version !== version) return;
+  return preparePage(kernel, body, scope, {
     platform: receipt.person.platform,
     installation: receipt.person.installation,
     office: receipt.office,
@@ -746,7 +649,7 @@ function finishConsent(
   kernel.notices.delete(version);
 }
 function expiredLogin(destination: NoticeDestination, family: string) {
-  const login = destination.platform === "slack" ? "/pi-login" : "/login";
+  const login = loginCommand(destination.platform);
   return `Login expired. Start ${login} ${family} in this DM for a fresh link.`;
 }
 async function recoverConsents(kernel: Kernel, reopening: boolean) {
@@ -780,13 +683,7 @@ async function recoverConsents(kernel: Kernel, reopening: boolean) {
     const detail = await intents.connection(app.id, service, ownerScope);
     if (!detail || !store.current() || kernel.signal.aborted) continue;
     if (redeemed && pending() && kernel.options.clock() < app.expiresAt) {
-      await requestOwnerConfirmation(kernel, {
-        scope,
-        family: { family, service },
-        version: nonce,
-        expiresAt: Math.min(expiresAt, app.expiresAt),
-        connection: detail,
-      });
+      await requestOwnerConfirmation(kernel, scope, intent, detail, app.expiresAt);
     } else {
       store.consents.forget(nonce);
     }
@@ -794,10 +691,8 @@ async function recoverConsents(kernel: Kernel, reopening: boolean) {
   if (expired && !reopening) await kernel.outbox.retry();
 }
 function pollEnrollments(kernel: Kernel) {
-  const {
-    store: { db, row },
-    intents,
-  } = kernel;
+  const { db, row } = kernel.store;
+  const { intents } = kernel;
   return async function poll() {
     if (!enrollmentCurrent(kernel)) return;
     await recoverConsents(kernel, false);
@@ -811,11 +706,9 @@ function pollEnrollments(kernel: Kernel) {
       if (typeof scope !== "string" || typeof family !== "string") continue;
       const expected = row(scope, family, "pending");
       if (!expected || !kernel.notices.has(expected.version)) continue;
-      const intent: unknown = JSON.parse(expected.body);
-      if (!Value.Check(intentSchema, intent)) continue;
-      const progress = async (
-        status: "denied" | "expired" | "unavailable" | "waiting" | "unverified",
-      ) => {
+      const intent = readIntent(expected.body);
+      if (!intent) continue;
+      const progress = async (status: PollStatus) => {
         const target = kernel.notices.get(expected.version);
         if (
           !target ||
@@ -841,22 +734,19 @@ function pollEnrollments(kernel: Kernel) {
       };
       const app = await intents.bind(intent).poll();
       if (!app) continue;
-      if (app.status) {
-        await progress(app.status);
-        continue;
-      }
-      const connection = await intents.connection(app.id, intent.service, intent.ownerScope);
+      const connection =
+        !app.status && (await intents.connection(app.id, intent.service, intent.ownerScope));
       if (!connection) {
-        await progress("unverified");
+        await progress(app.status ?? "unverified");
         continue;
       }
-      await requestOwnerConfirmation(kernel, {
+      await requestOwnerConfirmation(
+        kernel,
         scope,
-        family: { family, service: intent.service },
-        version: expected.version,
-        expiresAt: Math.min(intent.expiresAt, app.expiresAt),
+        { ...intent, family, nonce: expected.version },
         connection,
-      });
+        app.expiresAt,
+      );
     }
   };
 }
@@ -888,12 +778,11 @@ function actionReconnect(
   const { store, intents } = kernel;
   return async (service: string, alias?: string, caller?: AbortSignal) => {
     const signal = AbortSignal.any([stop, AbortSignal.timeout(5000), ...(caller ? [caller] : [])]);
-    if (signal.aborted || !current() || !/^[a-zA-Z0-9_-]{1,256}$/.test(service)) return;
-    const record = store.row(key, service, "confirmed");
-    if (!record) return;
-    const binding: unknown = JSON.parse(record.body);
-    if (!Value.Check(connectionSchema, binding) || (alias !== undefined && alias !== binding[1]))
-      return;
+    if (signal.aborted || !current() || !validConnectorId(service)) return;
+    const record = store.confirmed(key, service);
+    if (!record || record.binding.length !== 4) return;
+    const { binding } = record;
+    if (alias !== undefined && alias !== binding[1]) return;
     const valid = () =>
       !signal.aborted &&
       current() &&
@@ -938,18 +827,17 @@ function mountOwnerMcp(kernel: Kernel) {
         if (typeof r.family !== "string") return;
         managed.add(r.family);
         if (r.phase === null) continue;
-        if (typeof r.scope !== "string" || typeof r.family !== "string" || r.phase !== "confirmed")
-          return;
-        const record = store.row(r.scope, r.family, "confirmed");
-        const c: unknown = record && JSON.parse(record.body);
-        if (!Value.Check(confirmedSchema, c) || c[2] !== scope) return;
+        if (typeof r.scope !== "string" || r.phase !== "confirmed") return;
+        const record = store.confirmed(r.scope, r.family);
+        if (!record || record.binding[2] !== scope) return;
         if (r.family === googleCloudService) continue;
-        if (c.length !== 4) return;
-        if (!apps.some((app) => app.id === c[0] && app.service === r.family)) continue;
-        const detail = await intents.connection(c[0], r.family, scope, deadline);
-        if (!detail || detail.alias !== c[1] || detail.principal !== c[3]) continue;
-        if (store.row(r.scope, r.family, "confirmed")?.version !== record?.version) return;
-        ids.set(c[0], r.family);
+        if (record.binding.length !== 4) return;
+        const [id, alias, , principal] = record.binding;
+        if (!apps.some((app) => app.id === id && app.service === r.family)) continue;
+        const detail = await intents.connection(id, r.family, scope, deadline);
+        if (!detail || detail.alias !== alias || detail.principal !== principal) continue;
+        if (store.row(r.scope, r.family, "confirmed")?.version !== record.version) return;
+        ids.set(id, r.family);
       }
       return apps
         .filter(
@@ -961,21 +849,14 @@ function mountOwnerMcp(kernel: Kernel) {
     };
     if (!current()) return;
     const key = JSON.stringify(["owner-mcp", owner.platform, owner.installation, owner.user]);
-    const set = leases.get(key) ?? new Set();
-    leases.set(key, set);
+    const track = reserveLease(leases, key);
     const mint = bindOwnerMcp(deployment, scope, current, stop, confirmed);
     let closing: Promise<void> | undefined;
     const revoke = () => {
       controller.abort();
-      return (closing ??= mint
-        .then((h) => h?.revoke())
-        .finally(() => {
-          set.delete(lease);
-          if (!set.size && leases.get(key) === set) leases.delete(key);
-        }));
+      return (closing ??= mint.then((h) => h?.revoke()).finally(untrack));
     };
-    const lease: VaultLease = { kind: "owner-mcp", revoke };
-    set.add(lease);
+    const untrack = track({ kind: "owner-mcp", revoke });
     admission.onClose(revoke);
     const handle = await mint;
     if (!handle || !current()) {
@@ -1000,27 +881,30 @@ type DownloadRequest = Pick<
   Parameters<typeof forwardCloudDownload>[0],
   "segments" | "signal" | "write" | "maxBytes"
 >;
-function cloudRecord({ store }: Kernel, person: Owner, office: string) {
+function ownerRecord(store: Kernel["store"], { person, office }: OwnerOffice, service: string) {
   const scope = officeKey({ person, peer: person.user, office });
   if (!scope) return;
-  const row = store.row(scope, googleCloudService, "confirmed");
-  const binding: unknown = row && JSON.parse(row.body);
-  if (!row || !Value.Check(cloudBinding, binding) || binding[2] !== store.scopes.existing(person))
-    return;
-  return { scope, row, binding };
-}
-function cloudAccount(kernel: Kernel) {
-  return (person: Owner, office: string) => {
-    if (kernel.signal.aborted || kernel.store.consents.pendingFor(person)) return;
-    const found = cloudRecord(kernel, person, office);
-    return (
-      found && { account: found.binding[0], generation: found.row.version, label: found.binding[1] }
-    );
+  const record = store.confirmed(scope, service);
+  if (!record || record.binding.length !== (service === googleCloudService ? 5 : 4)) return;
+  const [id, alias, ownerScope, principal, proof] = record.binding;
+  if (ownerScope !== store.scopes.existing(person)) return;
+  return {
+    scope,
+    version: record.version,
+    proof,
+    connection: { id, alias, scope: ownerScope, principal, service },
   };
 }
-function mountCloudDownload(kernel: Kernel) {
-  const { options, store, intents, leases, signal, deployment } = kernel;
-  return async (holder: object, request: DownloadRequest) => {
+function cloudDownloads({ options, store, intents, leases, signal, deployment }: Kernel) {
+  const service = googleCloudService;
+  function cloudAccount(person: Owner, office: string) {
+    if (signal.aborted || store.consents.pendingFor(person)) return;
+    const found = ownerRecord(store, { person, office }, service);
+    if (!found) return;
+    const { id, alias } = found.connection;
+    return { account: id, generation: found.version, label: alias };
+  }
+  async function downloadCloud(holder: object, request: DownloadRequest) {
     const admission = options.installAdmission?.(holder);
     if (
       !admission ||
@@ -1030,20 +914,19 @@ function mountCloudDownload(kernel: Kernel) {
     )
       throw Error("No install admission");
     const { person, office } = admission;
-    const found = cloudRecord(kernel, person, office);
+    const found = ownerRecord(store, { person, office }, service);
     if (!found) throw Error("Missing Cloud binding");
-    const { scope, row: active } = found;
-    const [id, alias, ownerScope, principal, proof] = found.binding;
+    const { scope, version, proof, connection } = found;
+    const { id, alias, scope: ownerScope, principal } = connection;
     const artifact = request.segments.at(-1) ?? "";
     if (
       id !== admission.account ||
-      active.version !== admission.generation ||
+      version !== admission.generation ||
       !(artifact.endsWith(".tgz") || artifact.endsWith(".whl")) ||
       !admission.allows(request.segments)
     )
       throw Error("Unapproved download");
-    const record = () => store.row(scope, googleCloudService, "confirmed");
-    const key = JSON.stringify([scope, googleCloudService]);
+    const key = JSON.stringify([scope, service]);
     const controller = new AbortController();
     const lifetime = AbortSignal.any([controller.signal, request.signal, signal]);
     const current = () =>
@@ -1052,7 +935,7 @@ function mountCloudDownload(kernel: Kernel) {
       store.current() &&
       !store.consents.pendingFor(person) &&
       store.scopes.existing(person) === ownerScope &&
-      record()?.version === active.version;
+      store.row(scope, service, "confirmed")?.version === version;
     let revoke: (() => Promise<void>) | undefined;
     const detach = admission.onClose(async () => {
       controller.abort();
@@ -1061,7 +944,7 @@ function mountCloudDownload(kernel: Kernel) {
     try {
       await forwardCloudDownload({
         deployment,
-        connection: { service: googleCloudService, id, scope: ownerScope },
+        connection: { service, id, scope: ownerScope },
         segments: request.segments,
         maxBytes: request.maxBytes,
         write: request.write,
@@ -1069,38 +952,29 @@ function mountCloudDownload(kernel: Kernel) {
         current,
         async verify() {
           if (!current()) return false;
-          const detail = await intents.connection(id, googleCloudService, ownerScope, lifetime);
+          const detail = await intents.connection(id, service, ownerScope, lifetime);
           return (
             current() &&
             detail?.principal === principal &&
             detail.alias === alias &&
             !!detail.identity &&
-            store.marker(
-              scope,
-              googleCloudService,
-              active.version,
-              "verified-email",
-              detail.identity,
-            ) === proof
+            store.marker(scope, service, version, "verified-email", detail.identity) === proof
           );
         },
         trackRevoke(remove) {
           revoke = remove;
-          const set = leases.get(key) ?? new Set<VaultLease>();
-          const lease: VaultLease = { kind: "download", revoke: remove };
-          set.add(lease);
-          leases.set(key, set);
+          const untrack = reserveLease(leases, key)({ kind: "download", revoke: remove });
           return () => {
             revoke = undefined;
-            set.delete(lease);
-            if (!set.size && leases.get(key) === set) leases.delete(key);
+            untrack();
           };
         },
       });
     } finally {
       detach();
     }
-  };
+  }
+  return { cloudDownloads: deployment.cloudDownloads, cloudAccount, downloadCloud };
 }
 function mountComputerBindings({ options, intents, store, deployment, leases }: Kernel) {
   return githubComputerBindings({
@@ -1112,37 +986,10 @@ function mountComputerBindings({ options, intents, store, deployment, leases }: 
         !!detail && detail.principal === connection.principal && detail.alias === connection.alias
       );
     },
-    read(admission) {
-      const scope = officeKey({
-        office: admission.office,
-        person: admission.person,
-        peer: admission.person.user,
-      });
-      if (!scope) return;
-      const row = store.row(scope, "github", "confirmed");
-      if (!row) return;
-      const c: unknown = JSON.parse(row.body);
-      if (!Value.Check(connectionSchema, c) || c[2] !== store.scopes.existing(admission.person))
-        return;
-      return {
-        scope,
-        version: row.version,
-        connection: { id: c[0], alias: c[1], scope: c[2], principal: c[3], service: "github" },
-      };
-    },
+    read: (admission) => ownerRecord(store, admission, "github"),
     track(scope, lease) {
       const id = JSON.stringify([scope, "github"]);
-      let set = leases.get(id);
-      if (!set) {
-        set = new Set();
-        leases.set(id, set);
-      }
-      const tracked: VaultLease = { kind: "computer", revoke: lease.revoke };
-      set.add(tracked);
-      return () => {
-        set.delete(tracked);
-        if (!set.size && leases.get(id) === set) leases.delete(id);
-      };
+      return reserveLease(leases, id)({ kind: "computer", revoke: lease.revoke });
     },
   });
 }
@@ -1190,90 +1037,81 @@ function githubLoginHandlers(kernel: Kernel) {
 }
 export async function mountPersonalVault(options: Options) {
   const store = grantStore(options);
-  const controller = new AbortController();
-  const intents = openConnectionIntents(options, controller.signal);
-  const deployment = await prepareOpenConnector(options).catch((error: unknown) => {
-    intents.close();
-    store.close();
-    throw error;
-  });
-  const leases: Kernel["leases"] = new Map();
-  const pages = enrollmentPages(options.pageOrigin, options.clock, options.issueLinkToken);
-  const outbox = options.connectNotices(store.notices.delivery);
-  const kernel: Kernel = {
-    options,
-    store,
-    intents,
-    deployment,
-    leases,
-    pages,
-    notices: new Map(),
-    outbox,
-    signal: controller.signal,
-  };
-  const computers = mountComputerBindings(kernel);
-  const team = teamReads(kernel);
+  let cleanup = [store.close];
   try {
+    const controller = new AbortController();
+    const intents = openConnectionIntents(options, controller.signal);
+    cleanup.unshift(intents.close);
+    const deployment = await prepareOpenConnector(options);
+    const kernel: Kernel = {
+      options,
+      store,
+      intents,
+      deployment,
+      leases: new Map(),
+      pages: enrollmentPages(options.pageOrigin, options.clock, options.issueLinkToken),
+      outbox: options.connectNotices(store.notices.delivery),
+      notices: new Map(),
+      signal: controller.signal,
+    };
+    const { leases, pages, outbox } = kernel;
+    cleanup = [() => controller.abort(), () => outbox.close(), store.close, intents.close];
+    const computers = mountComputerBindings(kernel);
+    const team = teamReads(kernel);
     await recoverConsents(kernel, true);
     await outbox.retry();
-  } catch (error) {
-    controller.abort();
-    kernel.outbox.close();
-    store.close();
-    intents.close();
-    throw error;
-  }
-  mountReceipts(kernel);
-  return Object.freeze({
-    ...githubLoginHandlers(kernel),
-    readTeamGitHub: team.read,
-    callTeamMetabase: team.metabase,
-    openOwnerMcp: mountOwnerMcp(kernel),
-    cloudDownloads: deployment.cloudDownloads,
-    cloudAccount: cloudAccount(kernel),
-    downloadCloud: mountCloudDownload(kernel),
-    githubOwnerFor: computers.ownerFor,
-    handlePage: pages.handle,
-    poll: pollEnrollments(kernel),
-    async close() {
-      controller.abort();
-      pages.clear();
-      kernel.notices.clear();
-      kernel.outbox.close();
-      const batch = [...leases.values()].flatMap((set) =>
-        [...set].filter((lease) => lease.kind !== "computer"),
-      );
-      await team.drain();
-      const failedKinds = new Set<VaultLease["kind"]>();
-      try {
-        await computers.close();
-      } catch {
-        failedKinds.add("computer");
-      }
-      for (const set of leases.values()) {
-        for (const lease of set) if (lease.kind === "computer") batch.push(lease);
-      }
-      const results = await Promise.allSettled(batch.map(async (lease) => lease.revoke(true)));
-      for (const [index, lease] of batch.entries()) {
-        if (results[index]?.status === "rejected") failedKinds.add(lease.kind);
-      }
-      const failures: Error[] = [];
-      for (const kind of ["computer", "owner-mcp", "download"] as const) {
-        if (failedKinds.has(kind))
-          failures.push(new Error(`Personal vault ${kind} lease revocation failed`));
-      }
-      leases.clear();
-      for (const [name, close] of [
-        ["grant", () => store.close()],
-        ["connection intent", () => intents.close()],
-      ] as const) {
+    mountReceipts(kernel);
+    return Object.freeze({
+      ...githubLoginHandlers(kernel),
+      readTeamGitHub: team.read,
+      callTeamMetabase: team.metabase,
+      openOwnerMcp: mountOwnerMcp(kernel),
+      ...cloudDownloads(kernel),
+      githubOwnerFor: computers.ownerFor,
+      handlePage: pages.handle,
+      poll: pollEnrollments(kernel),
+      async close() {
+        controller.abort();
+        pages.clear();
+        kernel.notices.clear();
+        outbox.close();
+        const batch = [...leases.values()].flatMap((set) =>
+          [...set].filter((lease) => lease.kind !== "computer"),
+        );
+        await team.drain();
+        const failedKinds = new Set<VaultLease["kind"]>();
         try {
-          close();
+          await computers.close();
         } catch {
-          failures.push(new Error(`Personal vault ${name} store close failed`));
+          failedKinds.add("computer");
         }
-      }
-      if (failures.length) throw new AggregateError(failures, "Personal vault close failed");
-    },
-  });
+        for (const set of leases.values()) {
+          for (const lease of set) if (lease.kind === "computer") batch.push(lease);
+        }
+        const results = await Promise.allSettled(batch.map(async (lease) => lease.revoke(true)));
+        for (const [index, lease] of batch.entries()) {
+          if (results[index]?.status === "rejected") failedKinds.add(lease.kind);
+        }
+        const failures: Error[] = [];
+        for (const kind of ["computer", "owner-mcp", "download"] as const) {
+          if (failedKinds.has(kind))
+            failures.push(new Error(`Personal vault ${kind} lease revocation failed`));
+        }
+        leases.clear();
+        for (const [name, close] of [
+          ["grant", () => store.close()],
+          ["connection intent", () => intents.close()],
+        ] as const) {
+          try {
+            close();
+          } catch {
+            failures.push(new Error(`Personal vault ${name} store close failed`));
+          }
+        }
+        if (failures.length) throw new AggregateError(failures, "Personal vault close failed");
+      },
+    });
+  } catch (error) {
+    failVaultSetup(error, cleanup);
+  }
 }

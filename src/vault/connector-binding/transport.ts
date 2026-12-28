@@ -1,16 +1,17 @@
 import { mediaType } from "../../media-type.js";
 import { createParser } from "eventsource-parser";
 import { githubGitRoute, gitRename } from "../../github-smart-http.js";
-import type { TeamGitHubRead, TeamMetabaseCall } from "./types.js";
+import type { TeamGitHubRead, TeamMetabaseCall, TeamAccess } from "./types.js";
+import type { teamPlan } from "./team-plan.js";
 import { teamAction } from "./team-github.js";
 import { teamMetabasePlan } from "./team-metabase.js";
 import { randomUUID } from "node:crypto";
 import { isRecord } from "../../unknown-values.js";
-import { isHttpsOrLoopbackUrl } from "../private-database.js";
+import { validatedIssuer } from "../private-database.js";
 import { MintJournalFailure } from "../startup-diagnostic.js";
 import { isTokenId, mintJournal } from "./journal.js";
 
-interface ConnectorEndpoint {
+export interface ConnectorEndpoint {
   endpoint: string;
   adminToken: string;
   fetch?: typeof globalThis.fetch;
@@ -22,22 +23,21 @@ interface PrepareOpenConnectorOptions extends ConnectorEndpoint {
   publicJournalFiles?: Parameters<typeof mintJournal>[0];
 }
 
+export function validConnectorId(id: string) {
+  return /^[a-zA-Z0-9_-]{1,256}$/.test(id);
+}
 export const googleCloudService = "google_cloud";
 const deploymentBrand = Symbol("OpenConnector deployment");
-export type ConnectorDeployment = Readonly<{
-  localOAuthServices(signal?: AbortSignal): Promise<string[]>;
-  enrollment(service: string): Promise<unknown[]>;
-  [deploymentBrand]: true;
-  githubSmartHttp: boolean;
-  cloudDownloads: boolean;
-  readTeamGitHub(request: TeamGitHubRead): Promise<string>;
-  callTeamMetabase(request: TeamMetabaseCall): Promise<string>;
-}>;
+export type ConnectorDeployment = ReturnType<typeof publicDeployment>;
 const deployments = new WeakMap<ConnectorDeployment, Awaited<ReturnType<typeof startDeployment>>>();
 const authProbe = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" });
 
 const MAX_REPLY_BYTES = 4 * 1024 * 1024;
 
+function deadline(signal?: AbortSignal, ms = 10_000) {
+  const timeout = AbortSignal.timeout(ms);
+  return signal ? AbortSignal.any([signal, timeout]) : timeout;
+}
 const requireDenied = (response: Response) => {
   void response.body?.cancel().catch(() => undefined);
   if (response.status !== 401) throw Error("OpenConnector runtime authentication is not enforced");
@@ -62,22 +62,13 @@ function mcpHeaders(token?: string) {
 }
 function connectorEndpoint(options: ConnectorEndpoint) {
   const { endpoint, adminToken, fetch: fetchFn = globalThis.fetch } = options;
-  const url = URL.parse(endpoint);
-  if (
-    !adminToken.trim() ||
-    !url ||
-    url.username ||
-    url.password ||
-    url.search ||
-    url.hash ||
-    !isHttpsOrLoopbackUrl(url)
-  ) {
+  const url = validatedIssuer(URL.parse(endpoint), adminToken);
+  if (!url) {
     throw new Error("Invalid OpenConnector deployment configuration");
   }
 
   if (url.pathname !== "/mcp") throw new Error("OpenConnector endpoint must target /mcp");
   const origin = url.origin;
-  const runtimeUrl = url;
 
   async function request(
     target: URL,
@@ -103,22 +94,16 @@ function connectorEndpoint(options: ConnectorEndpoint) {
       {
         method,
         headers: { Authorization: `Bearer ${adminToken}`, "Content-Type": "application/json" },
-        body: body === undefined ? undefined : JSON.stringify(body),
-        signal: signal
-          ? AbortSignal.any([signal, AbortSignal.timeout(10_000)])
-          : AbortSignal.timeout(10_000),
+        body: JSON.stringify(body),
+        signal: deadline(signal),
       },
       "token administration",
     );
   }
 
-  function mcpRequest(body: string, signal: AbortSignal, operation: string, token?: string) {
-    return request(
-      runtimeUrl,
-      { method: "POST", headers: mcpHeaders(token), body, signal },
-      operation,
-    );
-  }
+  const mcpRequest = (body: string, signal: AbortSignal, operation: string, token?: string) => {
+    return request(url, { method: "POST", headers: mcpHeaders(token), body, signal }, operation);
+  };
 
   return {
     url: url.href,
@@ -128,25 +113,25 @@ function connectorEndpoint(options: ConnectorEndpoint) {
       return request(new URL(path, origin), init, "GitHub forwarding", "manual");
     },
     async checkAuthentication(signal?: AbortSignal) {
-      const timeout = AbortSignal.timeout(10000);
-      const stop = signal ? AbortSignal.any([signal, timeout]) : timeout;
+      const stop = deadline(signal);
       for (const token of [undefined, `oct_invalid-${randomUUID()}`]) {
         requireDenied(await mcpRequest(authProbe, stop, "runtime authentication probe", token));
       }
     },
     mcp(token: string, body: string, signal?: AbortSignal) {
-      const timeout = AbortSignal.timeout(120_000);
-      return mcpRequest(
-        body,
-        signal ? AbortSignal.any([signal, timeout]) : timeout,
-        "MCP request",
-        token,
-      );
+      return mcpRequest(body, deadline(signal, 120_000), "MCP request", token);
     },
   };
 }
 
 const schemaField = (value: unknown, key: string) => (isRecord(value) ? value[key] : undefined);
+export function connectorData(reply: unknown) {
+  return isRecord(reply) && reply.success === true && isRecord(reply.data) ? reply.data : undefined;
+}
+function advertisesBinary(paths: unknown, path: string, method: string, type: string) {
+  const schema = [path, method, "responses", "200", "content", type, "schema", "format"];
+  return schema.reduce<unknown>(schemaField, paths) === "binary";
+}
 async function detectContracts(endpoint: Endpoint) {
   try {
     const res = await endpoint.admin("GET", "/openapi.json");
@@ -160,39 +145,26 @@ async function detectContracts(endpoint: Endpoint) {
       : advertisesGithubGit(paths, "github")
         ? "legacy"
         : undefined;
-    const downloads =
-      [
-        "/v1/download/{service}/{connection}/{path}",
-        "get",
-        "responses",
-        "200",
-        "content",
-        "application/octet-stream",
-        "schema",
-        "format",
-      ].reduce<unknown>(schemaField, paths) === "binary";
+    const downloads = advertisesBinary(
+      paths,
+      "/v1/download/{service}/{connection}/{path}",
+      "get",
+      binary,
+    );
     return { git, downloads };
   } catch {
     return;
   }
 }
+function gitReplyType(service: string, discovery: boolean) {
+  return `application/x-${service}-${discovery ? "advertisement" : "result"}`;
+}
 function advertisesGithubGit(paths: unknown, servicePath: "{service}" | "github") {
   return ["git-upload-pack", "git-receive-pack"].every((service) =>
     [true, false].every((discovery) => {
       const path = `/v1/git/${servicePath}/{connection}/{owner}/{repo}/${discovery ? "info/refs" : service}`;
-      const type = `application/x-${service}-${discovery ? "advertisement" : "result"}`;
-      return (
-        [
-          path,
-          discovery ? "get" : "post",
-          "responses",
-          "200",
-          "content",
-          type,
-          "schema",
-          "format",
-        ].reduce<unknown>(schemaField, paths) === "binary"
-      );
+      const type = gitReplyType(service, discovery);
+      return advertisesBinary(paths, path, discovery ? "get" : "post", type);
     }),
   );
 }
@@ -242,9 +214,8 @@ function singleEvent(text: string) {
 async function json(
   response: Response,
   operation: string,
-  limit = MAX_REPLY_BYTES,
   signal?: AbortSignal,
-  parse: (wire: string) => unknown = JSON.parse,
+  limit = MAX_REPLY_BYTES,
 ): Promise<unknown> {
   if (!response.ok) {
     void response.body?.cancel().catch(() => undefined);
@@ -253,7 +224,7 @@ async function json(
   try {
     const text = (await boundedBytes(response, limit, signal)).toString();
     const sse = mediaType(response.headers.get("content-type"))?.essence === "text/event-stream";
-    return parse(sse ? singleEvent(text) : text);
+    return JSON.parse(sse ? singleEvent(text) : text);
   } catch {
     throw new Error(`OpenConnector ${operation} failed`);
   }
@@ -289,19 +260,14 @@ async function readInventory(
   signal?: AbortSignal,
 ) {
   try {
-    return await json(
-      await endpoint.admin("GET", path, undefined, signal),
-      operation,
-      MAX_REPLY_BYTES,
-      signal,
-    );
+    return await json(await endpoint.admin("GET", path, undefined, signal), operation, signal);
   } catch (error) {
     signal?.throwIfAborted();
     throw error;
   }
 }
-async function tokenInventory(endpoint: Endpoint, signal?: AbortSignal) {
-  const tokens = await readInventory(endpoint, "/api/runtime-tokens", "token inventory", signal);
+async function tokenInventory(endpoint: Endpoint) {
+  const tokens = await readInventory(endpoint, "/api/runtime-tokens", "token inventory");
   if (!Array.isArray(tokens)) throw new Error("OpenConnector returned an invalid token inventory");
   return tokens.map((token: unknown) => {
     if (
@@ -312,11 +278,7 @@ async function tokenInventory(endpoint: Endpoint, signal?: AbortSignal) {
     ) {
       throw new Error("OpenConnector returned an invalid token inventory");
     }
-    return {
-      record: { ...token, lastUsedAt: undefined },
-      id: token.id,
-      name: token.name,
-    };
+    return { id: token.id, name: token.name };
   });
 }
 
@@ -371,64 +333,35 @@ async function reconcileMints(endpoint: Endpoint, journal: Journal): Promise<voi
 }
 
 type MintAction =
-  | { downloadConnection: string }
-  | { teamConnection: string; action: string }
-  | { githubConnection: string; access: "api" | "git" | "git-push" }
-  | { discover: true }
-  | { ownerConnections: readonly string[] };
-function mintPolicy(action: MintAction, ownerScope: string, name: string) {
-  if ("downloadConnection" in action)
-    return {
-      name,
-      scope: ownerScope,
-      allowConnect: false,
-      allowedConnections: [action.downloadConnection],
-      allowedActions: [],
-      blockedActions: ["*"],
-      allowedProxies: [`download:${googleCloudService}`],
-      allowedTriggers: [],
-    };
-  if ("teamConnection" in action)
-    return {
-      name,
-      scope: ownerScope,
-      allowConnect: false,
-      allowedConnections: [action.teamConnection],
-      allowedActions: [action.action],
-      blockedActions: [],
-      allowedProxies: [],
-      allowedTriggers: [],
-    };
-  if ("ownerConnections" in action || "discover" in action) {
-    if (
-      !/^p2:[a-f0-9]{64}$/.test(ownerScope) ||
-      ("ownerConnections" in action && !action.ownerConnections.length)
-    )
+  | { kind: "download"; connection: string }
+  | { kind: "team"; connection: string; action: string }
+  | { kind: "github"; connection: string; access: "api" | "git" | "git-push" }
+  | { kind: "discover" }
+  | { kind: "owner"; connections: readonly string[] };
+function mintPolicy(action: MintAction, scope: string, name: string) {
+  const owner = action.kind === "owner";
+  const team = action.kind === "team";
+  let allowedConnections: readonly string[];
+  if (owner || action.kind === "discover") {
+    if (!/^p2:[a-f0-9]{64}$/.test(scope) || (owner && !action.connections.length))
       throw Error("Invalid owner MCP scope");
-    return {
-      name,
-      scope: ownerScope,
-      allowConnect: false,
-      allowedConnections: "discover" in action ? [] : action.ownerConnections,
-      allowedActions: [],
-      blockedActions: "discover" in action ? ["*"] : [`${googleCloudService}.*`],
-      allowedProxies: [],
-      allowedTriggers: [],
-    };
+    allowedConnections = owner ? action.connections : [];
+  } else allowedConnections = [action.connection];
+  const allowedProxies: string[] = [];
+  if (action.kind === "download") allowedProxies.push(`download:${googleCloudService}`);
+  if (action.kind === "github") {
+    allowedProxies.push("github");
+    if (action.access !== "api") allowedProxies.push("github-git");
+    if (action.access === "git-push") allowedProxies.push("github-git-push");
   }
   return {
     name,
-    scope: ownerScope,
+    scope,
     allowConnect: false,
-    allowedConnections: [action.githubConnection],
-    allowedActions: [],
-    blockedActions: ["*"],
-    allowedProxies:
-      action.access === "api"
-        ? ["github"]
-        : action.access === "git-push"
-          ? ["github", "github-git", "github-git-push"]
-          : ["github", "github-git"],
+    allowedConnections,
+    allowedActions: team ? [action.action] : [],
+    blockedActions: team ? [] : [owner ? `${googleCloudService}.*` : "*"],
+    allowedProxies,
     allowedTriggers: [],
   };
 }
@@ -448,46 +381,38 @@ function ownerPost(endpoint: Endpoint, token: string) {
     });
   };
 }
-function ownerInventory(endpoint: Endpoint, token: string, ownerScope: string) {
-  return {
-    async discover() {
-      const stop = AbortSignal.timeout(10000);
-      const apps = await json(
-        await endpoint.runtime("/v1/apps", {
-          method: "GET",
-          headers: { Authorization: `Bearer ${token}` },
-          signal: stop,
-        }),
-        "owner app discovery",
-        MAX_REPLY_BYTES,
-        stop,
-      );
-      if (!isRecord(apps) || apps.success !== true || !Array.isArray(apps.data))
-        throw Error("Invalid owner app discovery");
-      return apps.data.flatMap((app: unknown) =>
-        isRecord(app) &&
-        app.status === "active" &&
-        (app.scope === ownerScope || (app.scope === undefined && app.authType === "no_auth")) &&
-        typeof app.id === "string" &&
-        app.id &&
-        typeof app.service === "string"
-          ? [
-              {
-                id: app.id,
-                service: app.service,
-                alias:
-                  app.scope === ownerScope &&
-                  app.authType === "oauth2" &&
-                  typeof app.alias === "string" &&
-                  app.alias.trim() === app.alias
-                    ? app.alias
-                    : undefined,
-              },
-            ]
-          : [],
-      );
-    },
-  };
+async function discoverApps(endpoint: Endpoint, token: string, ownerScope: string) {
+  const stop = AbortSignal.timeout(10000);
+  const apps = await json(
+    await endpoint.runtime("/v1/apps", {
+      method: "GET",
+      headers: { Authorization: `Bearer ${token}` },
+      signal: stop,
+    }),
+    "owner app discovery",
+    stop,
+  );
+  if (!isRecord(apps) || apps.success !== true || !Array.isArray(apps.data))
+    throw Error("Invalid owner app discovery");
+  return apps.data.flatMap((app: unknown) => {
+    if (
+      !isRecord(app) ||
+      app.status !== "active" ||
+      (app.scope !== ownerScope && !(app.scope === undefined && app.authType === "no_auth")) ||
+      typeof app.id !== "string" ||
+      !app.id ||
+      typeof app.service !== "string"
+    )
+      return [];
+    const alias =
+      app.scope === ownerScope &&
+      app.authType === "oauth2" &&
+      typeof app.alias === "string" &&
+      app.alias.trim() === app.alias
+        ? app.alias
+        : undefined;
+    return [{ id: app.id, service: app.service, alias }];
+  });
 }
 async function mintScopedToken(
   endpoint: Endpoint,
@@ -497,7 +422,7 @@ async function mintScopedToken(
   signal?: AbortSignal,
 ) {
   signal?.throwIfAborted();
-  const name = `mikan-${"teamConnection" in action ? "public" : "dm"}:${randomUUID()}`;
+  const name = `mikan-${action.kind === "team" ? "public" : "dm"}:${randomUUID()}`;
   const policy = mintPolicy(action, ownerScope, name);
   journal.record(name, null);
   let knownId: string | undefined;
@@ -509,7 +434,6 @@ async function mintScopedToken(
     const created = await json(
       await endpoint.admin("POST", "/api/runtime-tokens", policy, signal),
       "token creation",
-      MAX_REPLY_BYTES,
       AbortSignal.timeout(10_000),
     );
     const record = isRecord(created) && isRecord(created.record) ? created.record : undefined;
@@ -532,12 +456,10 @@ async function mintScopedToken(
     ) {
       throw new Error("OpenConnector did not issue the requested scoped token");
     }
-    const probeTimeout = AbortSignal.timeout(10_000);
-    const probeSignal = signal ? AbortSignal.any([signal, probeTimeout]) : probeTimeout;
+    const probeSignal = deadline(signal);
     const probe = await json(
       await endpoint.mcp(token, authProbe, probeSignal),
       "scoped authentication probe",
-      MAX_REPLY_BYTES,
       probeSignal,
     );
     const listed = rpcResult(probe);
@@ -546,9 +468,8 @@ async function mintScopedToken(
     await endpoint.checkAuthentication(signal);
     signal?.throwIfAborted();
     return {
-      record,
       ownerPost: ownerPost(endpoint, token),
-      ...ownerInventory(endpoint, token, ownerScope),
+      discover: () => discoverApps(endpoint, token, ownerScope),
       revoke: () => revoke(id, token),
       download: (path: string, requestSignal: AbortSignal) =>
         endpoint.runtime(path, {
@@ -597,96 +518,69 @@ async function prepareJournals(options: PrepareOpenConnectorOptions, endpoint: E
   await endpoint.checkAuthentication();
   return { journal, publicJournal };
 }
-interface TeamAccess {
-  connection: string;
-  current(): boolean;
-  signal: AbortSignal;
-}
-interface TeamPlan {
-  scope: string;
-  action: string;
-  body: string;
-  read(result: unknown): string;
+interface TeamPlan extends ReturnType<typeof teamPlan> {
   refusal?(result: unknown): string;
 }
-interface TeamAction {
-  endpoint: Endpoint;
-  journal: Journal | undefined;
-  request: TeamAccess;
-  service: string;
-  timeoutMs: number;
-  plan(app: unknown): TeamPlan;
-}
-async function runTeamAction({ endpoint, journal, request, service, timeoutMs, plan }: TeamAction) {
-  if (!journal || !request.current() || !isTokenId(request.connection))
-    throw Error(`Team ${service} is unavailable`);
-  const signal = AbortSignal.any([request.signal, AbortSignal.timeout(timeoutMs)]);
-  const lookup = async () => {
-    const detail = await readInventory(
+function teamActions(endpoint: Endpoint, journal: Journal | undefined) {
+  return async function run(
+    request: TeamAccess,
+    service: string,
+    timeoutMs: number,
+    plan: (app: unknown) => TeamPlan,
+  ) {
+    if (!journal || !request.current() || !isTokenId(request.connection))
+      throw Error(`Team ${service} is unavailable`);
+    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(timeoutMs)]);
+    const lookup = async () => {
+      const detail = await readInventory(
+        endpoint,
+        `/v1/connections/by-id/${request.connection}`,
+        `${service} connection lookup`,
+        signal,
+      );
+      if (schemaField(detail, "success") !== true)
+        throw Error(`${service} connection lookup failed`);
+      return plan(schemaField(detail, "data"));
+    };
+    const planned = await lookup();
+    if (!request.current()) throw Error("Channel access retired");
+    const token = await mintScopedToken(
       endpoint,
-      `/v1/connections/by-id/${request.connection}`,
-      `${service} connection lookup`,
+      journal,
+      { kind: "team", connection: request.connection, action: planned.action },
+      planned.scope,
       signal,
     );
-    if (schemaField(detail, "success") !== true) throw Error(`${service} connection lookup failed`);
-    return plan(schemaField(detail, "data"));
+    try {
+      if (!request.current()) throw Error("Channel access retired");
+      const reply = await token.ownerPost(planned.body, signal);
+      const result = rpcResult(await json(reply, `team ${service}`, signal));
+      if ((result.isError && !planned.refusal) || !request.current())
+        throw Error(`${service} read unavailable`);
+      const output =
+        result.isError && planned.refusal
+          ? planned.refusal(result.structuredContent)
+          : planned.read(result.structuredContent);
+      if ((await lookup()).body !== planned.body || !request.current())
+        throw Error(`${service} connection changed`);
+      return output;
+    } finally {
+      await token.revoke();
+    }
   };
-  const planned = await lookup();
-  if (!request.current()) throw Error("Channel access retired");
-  const token = await mintScopedToken(
-    endpoint,
-    journal,
-    { teamConnection: request.connection, action: planned.action },
-    planned.scope,
-    signal,
-  );
-  try {
-    if (!request.current()) throw Error("Channel access retired");
-    const reply = await token.ownerPost(planned.body, signal);
-    const result = rpcResult(await json(reply, `team ${service}`, MAX_REPLY_BYTES, signal));
-    if ((result.isError && !planned.refusal) || !request.current())
-      throw Error(`${service} read unavailable`);
-    const output =
-      result.isError && planned.refusal
-        ? planned.refusal(result.structuredContent)
-        : planned.read(result.structuredContent);
-    if ((await lookup()).body !== planned.body || !request.current())
-      throw Error(`${service} connection changed`);
-    return output;
-  } finally {
-    await token.revoke();
-  }
 }
-async function startDeployment(options: PrepareOpenConnectorOptions) {
-  const endpoint = connectorEndpoint(options);
-  const { journal, publicJournal } = await prepareJournals(options, endpoint);
-  const contracts = await detectContracts(endpoint);
-  const gitContract = contracts?.git;
-  return {
-    githubSmartHttp: gitContract !== undefined,
-    readTeamGitHub: (request: TeamGitHubRead) =>
-      runTeamAction({
-        endpoint,
-        journal: publicJournal,
-        request,
-        service: "GitHub",
-        timeoutMs: 30000,
-        plan: (app) => teamAction(request, app),
-      }),
-    async callTeamMetabase(request: TeamMetabaseCall) {
-      const plan = teamMetabasePlan(request);
-      return runTeamAction({
-        endpoint,
-        journal: publicJournal,
-        request,
-        service: "Metabase",
-        timeoutMs: 90000,
-        plan,
-      });
-    },
+function publicDeployment(
+  options: PrepareOpenConnectorOptions,
+  endpoint: Endpoint,
+  journal: Journal | undefined,
+  contracts: Awaited<ReturnType<typeof detectContracts>>,
+) {
+  const runTeamAction = teamActions(endpoint, journal);
+  return Object.freeze({
+    [deploymentBrand]: true as const,
     async localOAuthServices(signal = AbortSignal.timeout(10000)) {
       const reply = await endpoint.admin("GET", "/api/oauth/configs", undefined, signal);
-      const configs = await json(reply, "OAuth services", MAX_REPLY_BYTES, signal);
+      const configs = await json(reply, "OAuth services", signal);
       if (!Array.isArray(configs)) throw Error("Invalid OAuth services");
       return configs
         .flatMap((config: unknown) =>
@@ -698,38 +592,45 @@ async function startDeployment(options: PrepareOpenConnectorOptions) {
           !config.missingFields.length &&
           typeof config.service === "string" &&
           !config.service.includes(options.adminToken) &&
-          /^[a-zA-Z0-9_-]{1,256}$/.test(config.service)
+          validConnectorId(config.service)
             ? [config.service]
             : [],
         )
         .toSorted();
     },
-    async enrollment(service: string) {
-      if (!/^[a-zA-Z0-9_-]{1,256}$/.test(service)) throw Error("Invalid provider name");
+    async enrollment(service: string): Promise<unknown[]> {
+      if (!validConnectorId(service)) throw Error("Invalid provider name");
       const signal = AbortSignal.timeout(10000);
-      const reply = await endpoint.admin(
-        "GET",
-        `/v1/providers/${service}/setup`,
-        undefined,
-        signal,
-      );
+      const path = `/v1/providers/${service}/setup`;
+      const reply = await endpoint.admin("GET", path, undefined, signal);
       if (reply.status === 404) {
         await reply.body?.cancel();
         return [];
       }
-      const envelope = await json(reply, "provider setup", MAX_REPLY_BYTES, signal);
-      const data = schemaField(envelope, "data");
-      if (
-        schemaField(envelope, "success") !== true ||
-        !isRecord(data) ||
-        data.service !== service ||
-        !Array.isArray(data.auth)
-      )
+      const data = connectorData(await json(reply, "provider setup", signal));
+      if (!data || data.service !== service || !Array.isArray(data.auth))
         throw Error("Invalid provider setup");
       return data.auth.map((a: unknown) => schemaField(a, "type"));
     },
+    githubSmartHttp: contracts?.git !== undefined,
+    cloudDownloads: contracts?.downloads === true,
+    readTeamGitHub(request: TeamGitHubRead) {
+      return runTeamAction(request, "GitHub", 30000, (app) => teamAction(request, app));
+    },
+    async callTeamMetabase(request: TeamMetabaseCall) {
+      return runTeamAction(request, "Metabase", 90000, teamMetabasePlan(request));
+    },
+  });
+}
+async function startDeployment(options: PrepareOpenConnectorOptions) {
+  const endpoint = connectorEndpoint(options);
+  const { journal, publicJournal } = await prepareJournals(options, endpoint);
+  const contracts = await detectContracts(endpoint);
+  const mint = mintScopedToken.bind(null, endpoint, journal);
+  return {
+    deployment: publicDeployment(options, endpoint, publicJournal, contracts),
     async ownerApps(scope: string) {
-      const reader = await mintScopedToken(endpoint, journal, { discover: true }, scope);
+      const reader = await mint({ kind: "discover" }, scope);
       try {
         return await reader.discover();
       } finally {
@@ -738,20 +639,13 @@ async function startDeployment(options: PrepareOpenConnectorOptions) {
     },
     mintGithub(forward: GithubSnapshot) {
       const { connection, operation } = forward;
-      const push = gitContract === "provider" && operation?.service === "git-receive-pack";
+      const push = contracts?.git === "provider" && operation?.service === "git-receive-pack";
       const access = operation ? (push ? "git-push" : "git") : "api";
-      return mintScopedToken(
-        endpoint,
-        journal,
-        { githubConnection: connection.id, access },
-        connection.scope,
-      );
+      return mint({ kind: "github", connection: connection.id, access }, connection.scope);
     },
-    downloads: contracts?.downloads === true,
-    mintDownload: (id: string, scope: string) =>
-      mintScopedToken(endpoint, journal, { downloadConnection: id }, scope),
+    mintDownload: (id: string, scope: string) => mint({ kind: "download", connection: id }, scope),
     mintOwner: (ids: readonly string[], scope: string) =>
-      mintScopedToken(endpoint, journal, { ownerConnections: ids }, scope),
+      mint({ kind: "owner", connections: ids }, scope),
   };
 }
 
@@ -883,34 +777,30 @@ async function gitRequest(
   headers: Headers,
   forward: GithubSnapshot,
 ): Promise<GithubReply> {
-  const { connection, request } = forward;
-  const { path, method, body, signal: abort } = request;
-  const operation = forward.operation;
+  const { connection, request, operation } = forward;
+  const { path, method, body, signal } = request;
   if (!operation) throw Error("Unsupported Git request");
   const { service, discovery } = operation;
   if (!discovery) headers.set("content-type", `application/x-${service}-request`);
   if (request.protocol) headers.set("git-protocol", request.protocol);
   request.submitted?.();
-  const res = await endpoint.runtime(`/v1/git/github/${connection.id}${path}`, {
+  const prefix = `/v1/git/github/${connection.id}`;
+  const res = await endpoint.runtime(prefix + path, {
     method,
     headers,
     body: !discovery ? new Uint8Array(body) : undefined,
-    signal: abort,
+    signal,
   });
   if (res.status !== 200) {
     await res.body?.cancel();
-    const location = gitRename(
-      res.headers.get("location") ?? "",
-      `/v1/git/github/${connection.id}`,
-      operation,
-    );
+    const location = gitRename(res.headers.get("location") ?? "", prefix, operation);
     return {
       status: res.status,
       body: Buffer.alloc(0),
       headers: location ? { location } : undefined,
     };
   }
-  const type = `application/x-${service}-${discovery ? "advertisement" : "result"}`;
+  const type = gitReplyType(service, discovery);
   if (res.headers.get("content-type") !== type) {
     await res.body?.cancel();
     throw Error("Invalid Git response type");
@@ -936,7 +826,6 @@ async function githubRequest(
   const { connection, route, request } = forward;
   const { path, method, body, signal } = request;
   const headers = new Headers({ authorization: `Bearer ${token}` });
-  const abort = signal;
   if (route === "git") return gitRequest(endpoint, headers, forward);
   if (!path.startsWith("/") || path.startsWith("//") || /[\\#\s]/.test(path))
     throw Error("Unsupported API path");
@@ -960,7 +849,7 @@ async function githubRequest(
     headers,
     method: "POST",
     body: payload,
-    signal: abort,
+    signal,
   });
   if (!response.ok) {
     if (
@@ -984,16 +873,10 @@ async function githubRequest(
     await response.body?.cancel();
     return githubFailure(422, "GitHub's reply is too large to pass through here.");
   }
-  const result = await json(response, "GitHub response", maxGithubReply);
-  if (
-    !isRecord(result) ||
-    result.success !== true ||
-    !isRecord(result.data) ||
-    typeof result.data.status !== "number"
-  )
-    throw Error("Invalid GitHub reply");
-  const { data, status, bodyEncoding } = result.data;
-  const kept = replyHeaders(result.data.headers);
+  const result = connectorData(await json(response, "GitHub response", undefined, maxGithubReply));
+  if (typeof result?.status !== "number") throw Error("Invalid GitHub reply");
+  const { data, status, bodyEncoding } = result;
+  const kept = replyHeaders(result.headers);
   const subtype = mediaType(kept["content-type"])?.subtype;
   const reply =
     typeof data === "string" && bodyEncoding === "base64"
@@ -1059,17 +942,8 @@ export async function prepareOpenConnector(
   options: PrepareOpenConnectorOptions,
 ): Promise<ConnectorDeployment> {
   const runtime = await startDeployment(options);
-  const deployment: ConnectorDeployment = Object.freeze({
-    [deploymentBrand]: true as const,
-    localOAuthServices: runtime.localOAuthServices,
-    enrollment: runtime.enrollment,
-    githubSmartHttp: runtime.githubSmartHttp,
-    cloudDownloads: runtime.downloads,
-    readTeamGitHub: runtime.readTeamGitHub,
-    callTeamMetabase: runtime.callTeamMetabase,
-  });
-  deployments.set(deployment, runtime);
-  return deployment;
+  deployments.set(runtime.deployment, runtime);
+  return runtime.deployment;
 }
 
 interface CloudDownload {
@@ -1100,7 +974,7 @@ export async function forwardCloudDownload(options: CloudDownload): Promise<void
   const { maxBytes } = options;
   const parts = [...options.segments];
   if (
-    !runtime?.downloads ||
+    !runtime?.deployment.cloudDownloads ||
     !Number.isSafeInteger(maxBytes) ||
     maxBytes < 1 ||
     service !== googleCloudService ||

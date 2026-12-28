@@ -1,6 +1,5 @@
 import { contentText } from "@earendil-works/pi-ai";
-import { RUN_CAUSE_CUSTOM_TYPE } from "../runtime/types.js";
-import { type ImportedSessionEntry, type SessionEntry } from "./types.js";
+import type { ImportedSessionEntry, SessionEntry } from "./types.js";
 import { SessionStore } from "./session-store.js";
 import {
   formatHistoryLine,
@@ -8,9 +7,7 @@ import {
   stripTriggerSignature,
 } from "./history-line.js";
 import { extractSessionSuffix, isThreadSessionKey, platformThreadOf } from "./session-key.js";
-
-const CHAT_SYNC_CUSTOM_TYPE = "mikan.chat_sync";
-
+import { RUN_CAUSE_CUSTOM_TYPE } from "../runtime/types.js";
 import type {
   ChatHistorySyncOptions,
   RegisterThreadSessionOptions,
@@ -19,31 +16,33 @@ import type {
   ThreadBootstrapWaitOptions,
   ReceiptRun,
   ResolvedSessionScope,
-  ThreadRootMessage,
 } from "../runtime/types.js";
 import { isRecord } from "../unknown-values.js";
+
+const CHAT_SYNC_CUSTOM_TYPE = "mikan.chat_sync";
+const ASSISTANT_KEY_PREFIX = "assistant:";
+const SESSION_ANSWER_MAX_CHARS = 4000;
 
 type HistoryMessage = Awaited<ReturnType<ReceiptRun["chat"]["read"]>>[number];
 interface LogRecord {
   index: number;
   message: HistoryMessage;
 }
-function historyRecord(line: HistoryMessage, index: number): LogRecord {
+
+function historyMessage(line: HistoryMessage): HistoryMessage {
   const { text, sessionAnswer, ts, threadTs, date, user, displayName, isMessagingBot } = line;
   return {
-    index,
-    message: {
-      text,
-      sessionAnswer,
-      ts,
-      threadTs: threadTs === ts ? undefined : threadTs,
-      date,
-      user,
-      displayName,
-      isMessagingBot,
-    },
+    text,
+    sessionAnswer,
+    ts,
+    threadTs: threadTs === ts ? undefined : threadTs,
+    date,
+    user,
+    displayName,
+    isMessagingBot,
   };
 }
+
 export async function registerThreadSession(options: RegisterThreadSessionOptions): Promise<void> {
   if (!isThreadSessionKey(options.sessionKey)) return;
   await SessionStore.bootstrapHistory(options.storage, options.sessionKey, []);
@@ -102,11 +101,21 @@ export class ChatHistorySync {
   async resolveSessionScope(
     options: ResolveChatSessionScopeOptions,
   ): Promise<ResolvedSessionScope> {
-    if (!isThreadSessionKey(options.sessionKey)) {
-      await this.bootstrapTopLevelSession(options);
-      return { threadRootMessage: null };
+    const { sessionKey } = options;
+    const thread = isThreadSessionKey(sessionKey) ? sessionKey : undefined;
+    let threadRootMessage = null;
+    if (thread) {
+      const root = extractSessionSuffix(thread);
+      const log = await readConversationLog(options.chat);
+      const seed = log.findLast(({ message }) => message.ts === root)?.message;
+      if (seed)
+        threadRootMessage = { text: seed.text, userName: seed.displayName, user: seed.user };
     }
-    return this.resolveThreadSessionScope(options);
+    if (!(await SessionStore.historyExists(options.storage, sessionKey))) {
+      const records = await this.readSelectedLog(options);
+      await SessionStore.bootstrapHistory(options.storage, sessionKey, historyEntries(records));
+    }
+    return { threadRootMessage };
   }
 
   async syncSessionManager(options: SyncChatSessionOptions): Promise<void> {
@@ -115,15 +124,7 @@ export class ChatHistorySync {
   }
 
   async readSessionUpdate(options: Omit<SyncChatSessionOptions, "sessionManager">) {
-    const thread = isThreadSessionKey(options.sessionKey) ? options.sessionKey : null;
-    const records = selectExistingSessionSyncMessages(
-      await readConversationLog(options.chat, thread ?? true),
-      {
-        sessionKey: thread,
-        excludeMessageId: options.currentMessageId,
-        isCommandText: this.isCommandText,
-      },
-    );
+    const records = await this.readSelectedLog(options);
     let consumed = false;
     return async function apply(writer: SyncChatSessionOptions["sessionManager"]) {
       if (arguments.length !== 1 || consumed)
@@ -133,38 +134,31 @@ export class ChatHistorySync {
     };
   }
 
-  private async bootstrapTopLevelSession(options: ResolveChatSessionScopeOptions): Promise<void> {
-    if (await SessionStore.historyExists(options.storage, options.sessionKey)) return;
-    const records = await readConversationLog(options.chat, true);
-    const bootstrapRecords = selectExistingSessionSyncMessages(records, {
-      sessionKey: null,
-      excludeMessageId: options.currentMessageId,
-      isCommandText: this.isCommandText,
-    });
-    await bootstrapSessionFromLog(options, bootstrapRecords);
-  }
-
-  private async resolveThreadSessionScope(
-    options: ResolveChatSessionScopeOptions,
-  ): Promise<ResolvedSessionScope> {
-    const threadId = extractSessionSuffix(options.sessionKey);
-    const records = await readConversationLog(options.chat);
-    const threadRootMessage = buildThreadRootSeed(findLogRecordById(records, threadId)?.message);
-    if (await SessionStore.historyExists(options.storage, options.sessionKey)) {
-      return { threadRootMessage };
+  private async readSelectedLog({
+    chat,
+    sessionKey,
+    currentMessageId,
+  }: Omit<SyncChatSessionOptions, "sessionManager">) {
+    const thread = isThreadSessionKey(sessionKey) ? sessionKey : undefined;
+    const records = await readConversationLog(chat, thread ?? true);
+    const root = thread && extractSessionSuffix(thread);
+    const current = currentMessageId
+      ? records.findLast(({ message }) => message.ts === currentMessageId)
+      : undefined;
+    const byKey = new Map<string, LogRecord>();
+    for (const record of records) {
+      const { index, message } = record;
+      if (current && index >= current.index) break;
+      if (currentMessageId && message.ts === currentMessageId) continue;
+      if (!message.isMessagingBot && this.isCommandText(message.text ?? "")) continue;
+      if (!message.text?.trim()) continue;
+      if (root ? message.ts !== root && message.threadTs !== root : message.threadTs) continue;
+      byKey.set(message.ts ?? `line:${index}`, record);
     }
-    const filter = {
-      sessionKey: options.sessionKey,
-      excludeMessageId: options.currentMessageId,
-      isCommandText: this.isCommandText,
-    };
-    const imports = await readConversationLog(options.chat, options.sessionKey);
-    await bootstrapSessionFromLog(options, selectExistingSessionSyncMessages(imports, filter));
-    return { threadRootMessage };
+    const time = (r: LogRecord) => parseMessageTimestamp(r.message) ?? r.index;
+    return [...byKey.values()].toSorted((a, b) => time(a) - time(b) || a.index - b.index);
   }
 }
-
-const SESSION_ANSWER_MAX_CHARS = 4000;
 
 function quotedSessionAnswer(visible: string): string {
   const characters = Array.from(visible);
@@ -186,67 +180,24 @@ export async function readConversationLog(
         ? { ...range, omitAnswersOf: omitAnswers }
         : range,
   );
-  return coalesceMessagingBotLogChunks(lines.map(historyRecord));
-}
-
-function findLogRecordById(records: LogRecord[], messageId: string): LogRecord | undefined {
-  for (let i = records.length - 1; i >= 0; i--) {
-    if (records[i]?.message.ts === messageId) return records[i];
+  const records: LogRecord[] = [];
+  for (const [index, line] of lines.entries()) {
+    const message = historyMessage(line);
+    const previous = records.at(-1);
+    if (
+      previous?.message.isMessagingBot === true &&
+      message.isMessagingBot === true &&
+      message.ts &&
+      previous.message.ts === message.ts &&
+      previous.message.threadTs === message.threadTs &&
+      previous.message.user === message.user
+    ) {
+      previous.message = { ...previous.message, text: previous.message.text + message.text };
+    } else {
+      records.push({ index, message });
+    }
   }
-  return undefined;
-}
-
-function selectExistingSessionSyncMessages(
-  records: LogRecord[],
-  options: RenderableMessageFilter & { sessionKey: string | null },
-): LogRecord[] {
-  const threadId = options.sessionKey ? extractSessionSuffix(options.sessionKey) : null;
-  return dedupeAndSortRecords(
-    recordsBeforeCurrentMessage(records, options.excludeMessageId).filter((record) => {
-      if (!isRenderableConversationMessage(record.message, options)) return false;
-      if (!threadId) return !record.message.threadTs;
-      return record.message.ts === threadId || record.message.threadTs === threadId;
-    }),
-  );
-}
-
-function recordsBeforeCurrentMessage(records: LogRecord[], currentMessageId?: string): LogRecord[] {
-  if (!currentMessageId) return records;
-  const currentRecord = findLogRecordById(records, currentMessageId);
-  if (!currentRecord) return records;
-  return records.filter((record) => record.index < currentRecord.index);
-}
-
-interface RenderableMessageFilter {
-  excludeMessageId?: string;
-  isCommandText: (text: string) => boolean;
-}
-
-function isRenderableConversationMessage(
-  message: HistoryMessage,
-  filter: RenderableMessageFilter,
-): boolean {
-  if (filter.excludeMessageId && message.ts === filter.excludeMessageId) return false;
-  if (!message.isMessagingBot && filter.isCommandText(message.text ?? "")) return false;
-  return !!message.text?.trim();
-}
-
-function dedupeAndSortRecords(records: LogRecord[]): LogRecord[] {
-  const byKey = new Map<string, LogRecord>();
-  for (const record of records) {
-    byKey.set(record.message.ts ?? `line:${record.index}`, record);
-  }
-
-  return Array.from(byKey.values()).toSorted((a, b) => {
-    const aTime = sortTime(a);
-    const bTime = sortTime(b);
-    if (aTime !== bTime) return aTime - bTime;
-    return a.index - b.index;
-  });
-}
-
-function sortTime(record: LogRecord): number {
-  return parseMessageTimestamp(record.message) ?? record.index;
+  return records;
 }
 
 interface ChatSyncMark {
@@ -261,25 +212,13 @@ function unnumberedFromPeople(records: LogRecord[]): LogRecord[] {
 }
 
 function markAfter(unsynced: LogRecord[], previousMessageId?: string): ChatSyncMark {
-  const lastNumbered = unsynced.findLastIndex((record) => record.message.ts);
-  return {
-    lastMessageId: unsynced[lastNumbered]?.message.ts ?? previousMessageId,
-    unnumberedAfter: unnumberedFromPeople(unsynced.slice(lastNumbered + 1)).length,
-  };
-}
-
-async function bootstrapSessionFromLog(
-  session: ResolveChatSessionScopeOptions,
-  records: LogRecord[],
-): Promise<void> {
-  await appendLogRecordsToSession(
-    {
-      appendEntries: (entries) =>
-        SessionStore.bootstrapHistory(session.storage, session.sessionKey, entries),
-    },
-    records,
-    markAfter(records),
-  );
+  let unnumberedAfter = 0;
+  for (let index = unsynced.length - 1; index >= 0; index--) {
+    const { message } = unsynced[index]!;
+    if (message.ts) return { lastMessageId: message.ts, unnumberedAfter };
+    if (!message.isMessagingBot) unnumberedAfter++;
+  }
+  return { lastMessageId: previousMessageId, unnumberedAfter };
 }
 
 async function syncSessionManagerFromLog(
@@ -288,155 +227,134 @@ async function syncSessionManagerFromLog(
 ): Promise<void> {
   if (records.length === 0) return;
 
-  const existingEntries = await sessionManager.getEntries();
-  const resetAt = getLatestChatSyncResetAt(existingEntries);
-  const eligibleRecords = records.filter((record) => !resetAt || isAfterReset(record, resetAt));
-  const { lastMessageId: lastSyncedMessageId, unnumberedAfter } =
-    latestChatSyncMark(existingEntries);
-  const lastSyncedIndex = lastSyncedMessageId
-    ? eligibleRecords.findIndex((record) => record.message.ts === lastSyncedMessageId)
+  const entries = await sessionManager.getEntries();
+  const { resetAt, began, lastMessageId, unnumberedAfter } = syncPosition(entries);
+  const eligible = resetAt
+    ? records.filter(({ message }) => (dateMillis(message.date) ?? -Infinity) >= resetAt)
+    : records;
+  const cursor = lastMessageId
+    ? eligible.findIndex(({ message }) => message.ts === lastMessageId)
     : -1;
-  const lastSynced = eligibleRecords[lastSyncedIndex];
-  const unsynced = eligibleRecords.slice(lastSyncedIndex + 1);
-  const began = firstMessageTime(existingEntries);
-  const recordedLate = eligibleRecords
-    .slice(0, lastSyncedIndex + 1)
-    .filter(
-      ({ index, message }) =>
-        !!message.ts &&
-        !!lastSynced &&
-        index > lastSynced.index &&
-        (message.sessionAnswer || (parseMessageTimestamp(message) ?? -Infinity) >= began),
-    );
-  const syncCandidates = [...recordedLate, ...unsynced];
-  if (syncCandidates.length === 0) return;
+  const last = eligible[cursor];
+  const unsynced = eligible.slice(cursor + 1);
+  const syncCandidates = eligible.filter(({ index, message }, position) => {
+    if (position > cursor) return true;
+    if (!message.ts || !last || index <= last.index) return false;
+    return message.sessionAnswer || (parseMessageTimestamp(message) ?? -Infinity) >= began;
+  });
+  if (!syncCandidates.length) return;
 
-  const representedIds = new Set(
-    existingEntries.flatMap((entry, index) => {
-      if (entry.type === "message") {
-        return entry.history?.messageId ? [entry.history.messageId] : [];
-      }
-      if (entry.type !== "custom" || !isRecord(entry.data)) return [];
-      if (entry.customType === RUN_CAUSE_CUSTOM_TYPE) {
-        const input = existingEntries[index + 1];
-        if (input?.type !== "message" || input.message.role !== "user" || input.history) return [];
-        return typeof entry.data.messageId === "string" ? [entry.data.messageId] : [];
-      }
-      return isChatSyncMarker(entry) && typeof entry.data.lastMessageId === "string"
-        ? [entry.data.lastMessageId]
-        : [];
-    }),
-  );
-  const represented = buildRepresentedMessageCounts(existingEntries);
-  const markFound = !lastSyncedMessageId || !!lastSynced;
-  const alreadyAdded = new Set(
-    unnumberedFromPeople(unsynced).slice(0, markFound ? unnumberedAfter : 0),
-  );
+  const { ids, counts } = representedMessages(entries);
+  const skip = lastMessageId && !last ? 0 : unnumberedAfter;
+  const alreadyAdded = new Set(unnumberedFromPeople(unsynced).slice(0, skip));
   const newRecords = syncCandidates.filter((record) => {
     const { message } = record;
-    if (representedIds.has(message.ts ?? "")) return false;
-    if (message.isMessagingBot) return !consumeRepresentedLogMessage(message, represented);
+    if (ids.has(message.ts ?? "")) return false;
+    if (message.isMessagingBot) return !consumeRepresentedBotMessage(message, counts);
     return !alreadyAdded.has(record);
   });
   if (newRecords.length === 0) return;
 
-  await appendLogRecordsToSession(
-    sessionManager,
-    newRecords,
-    markAfter(unsynced, lastSyncedMessageId),
+  await sessionManager.appendEntries(
+    historyEntries(newRecords, markAfter(unsynced, lastMessageId)),
   );
 }
 
-function firstMessageTime(entries: SessionEntry[]): number {
-  return entries.reduce(
-    (earliest, entry) =>
-      entry.type === "message" ? Math.min(earliest, entry.timestamp) : earliest,
-    Infinity,
-  );
-}
-
-async function appendLogRecordsToSession(
-  sessionManager: Pick<SessionStore, "appendEntries">,
-  records: LogRecord[],
-  mark: ChatSyncMark,
-): Promise<void> {
-  await sessionManager.appendEntries([
-    ...records.flatMap((record): ImportedSessionEntry[] => {
-      const entry = buildHistorySessionEntry(record.message);
-      return entry ? [entry] : [];
-    }),
-    {
-      type: "custom",
-      customType: CHAT_SYNC_CUSTOM_TYPE,
-      data: mark,
-      timestamp: Date.now(),
-    },
-  ]);
-}
-
-function isChatSyncMarker(entry: SessionEntry): entry is Extract<SessionEntry, { type: "custom" }> {
-  return entry.type === "custom" && entry.customType === CHAT_SYNC_CUSTOM_TYPE;
-}
-
-function markerResetAt(entry: SessionEntry): number | undefined {
-  if (!isChatSyncMarker(entry)) return undefined;
-  if (!isRecord(entry.data) || typeof entry.data.resetAt !== "string") return undefined;
-  const resetAt = new Date(entry.data.resetAt).getTime();
-  return Number.isFinite(resetAt) ? resetAt : undefined;
-}
-
-function getLatestChatSyncResetAt(entries: SessionEntry[]): number | undefined {
-  for (const entry of entries.toReversed()) {
-    const resetAt = markerResetAt(entry);
-    if (resetAt !== undefined) return resetAt;
+function historyEntries(records: LogRecord[], mark = markAfter(records)): ImportedSessionEntry[] {
+  const entries: ImportedSessionEntry[] = [];
+  for (const { message } of records) {
+    const { line: text } = historyMessageText(message);
+    if (!text) continue;
+    const line = formatHistoryLine({
+      date: message.date ? new Date(message.date) : undefined,
+      userName: message.displayName || message.user,
+      text,
+    });
+    entries.push({
+      type: "message",
+      message: {
+        role: "user",
+        content: [{ type: "text", text: line }],
+        timestamp: parseMessageTimestamp(message) ?? Date.now(),
+      },
+      history: { messageId: message.ts ?? null },
+    });
   }
-  return undefined;
+  entries.push({
+    type: "custom",
+    customType: CHAT_SYNC_CUSTOM_TYPE,
+    data: mark,
+    timestamp: Date.now(),
+  });
+  return entries;
 }
 
-function isAfterReset(record: LogRecord, resetAt: number): boolean {
-  if (!record.message.date) return false;
-  const messageTime = new Date(record.message.date).getTime();
-  return Number.isFinite(messageTime) && messageTime >= resetAt;
-}
-
-function latestChatSyncMark(entries: SessionEntry[]): ChatSyncMark {
-  const marker = entries.toReversed().find(isChatSyncMarker);
-  const data = isRecord(marker?.data) ? marker.data : {};
+function syncPosition(entries: SessionEntry[]) {
+  let began = Infinity;
+  let data: Record<string, unknown> = {};
+  let resetAt: number | undefined;
+  for (const entry of entries) {
+    if (entry.type === "message") began = Math.min(began, entry.timestamp);
+    if (entry.type !== "custom" || entry.customType !== CHAT_SYNC_CUSTOM_TYPE) continue;
+    data = isRecord(entry.data) ? entry.data : {};
+    if (typeof data.resetAt === "string") resetAt = dateMillis(data.resetAt) ?? resetAt;
+  }
   return {
+    began,
+    resetAt,
     lastMessageId: typeof data.lastMessageId === "string" ? data.lastMessageId : undefined,
     unnumberedAfter: Number.isSafeInteger(data.unnumberedAfter) ? Number(data.unnumberedAfter) : 0,
   };
 }
 
-function buildRepresentedMessageCounts(entries: SessionEntry[]): Map<string, number> {
+function representedMessages(entries: SessionEntry[]) {
+  const ids = new Set<string>();
   const counts = new Map<string, number>();
-  for (const entry of entries) {
-    const comparable = comparableSessionMessage(entry);
-    if (!comparable) continue;
-    counts.set(comparable, (counts.get(comparable) ?? 0) + 1);
+  for (const [index, entry] of entries.entries()) {
+    if (entry.type === "message") {
+      if (entry.history?.messageId) ids.add(entry.history.messageId);
+      const { role } = entry.message;
+      if (role !== "user" && role !== "assistant") continue;
+      if (!("content" in entry.message)) continue;
+      const raw = contentText(entry.message.content);
+      const text = stripHistoryLinePrefix(role === "assistant" ? stripTriggerSignature(raw) : raw);
+      if (!text) continue;
+      const key = `${role}:${text}`;
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    } else if (entry.type === "custom" && isRecord(entry.data)) {
+      if (entry.customType === RUN_CAUSE_CUSTOM_TYPE) {
+        const input = entries[index + 1];
+        if (input?.type !== "message" || input.message.role !== "user" || input.history) continue;
+        if (typeof entry.data.messageId === "string") ids.add(entry.data.messageId);
+      } else if (
+        entry.customType === CHAT_SYNC_CUSTOM_TYPE &&
+        typeof entry.data.lastMessageId === "string"
+      ) {
+        ids.add(entry.data.lastMessageId);
+      }
+    }
   }
-  return counts;
+  return { ids, counts };
 }
 
-function consumeRepresentedLogMessage(
+function consumeRepresentedBotMessage(
   message: HistoryMessage,
   counts: Map<string, number>,
 ): boolean {
-  const comparable = comparableLogMessage(message);
-  if (!comparable) return false;
-
-  const asChatLine = `user:${normalizeComparableText(chatLineText(message))}`;
+  const { visible, line } = historyMessageText(message);
+  if (!visible) return false;
+  const posted = stripHistoryLinePrefix(visible);
+  const comparable = ASSISTANT_KEY_PREFIX + posted;
+  const asChatLine = `user:${stripHistoryLinePrefix(line)}`;
   const key = counts.get(comparable)
     ? comparable
-    : (presentedAnswerKey(comparable, counts) ?? (counts.get(asChatLine) ? asChatLine : undefined));
+    : (presentedAnswerKey(posted, counts) ?? (counts.get(asChatLine) ? asChatLine : undefined));
   if (!key) return false;
   counts.set(key, (counts.get(key) ?? 0) - 1);
   return true;
 }
 
-function presentedAnswerKey(comparable: string, counts: Map<string, number>): string | undefined {
-  if (!comparable.startsWith(ASSISTANT_KEY_PREFIX)) return undefined;
-  const posted = comparable.slice(ASSISTANT_KEY_PREFIX.length);
+function presentedAnswerKey(posted: string, counts: Map<string, number>): string | undefined {
   for (const [key, count] of counts) {
     if (count <= 0 || !key.startsWith(ASSISTANT_KEY_PREFIX)) continue;
     const answer = key.slice(ASSISTANT_KEY_PREFIX.length);
@@ -445,104 +363,21 @@ function presentedAnswerKey(comparable: string, counts: Map<string, number>): st
   return undefined;
 }
 
-const ASSISTANT_KEY_PREFIX = "assistant:";
-
-function comparableSessionMessage(entry: SessionEntry): string | null {
-  if (entry.type !== "message") return null;
-  const role = entry.message.role;
-  if (role !== "user" && role !== "assistant") return null;
-
-  const raw = getSessionMessageText(entry);
-  const text = normalizeComparableText(role === "assistant" ? stripTriggerSignature(raw) : raw);
-  if (!text) return null;
-  return `${role}:${text}`;
-}
-
-function comparableLogMessage(message: HistoryMessage): string | null {
-  const text = historyMessageText(message);
-  if (!text) return null;
-  return `${message.isMessagingBot ? "assistant" : "user"}:${normalizeComparableText(text)}`;
-}
-
-function historyMessageText(message: HistoryMessage): string {
+function historyMessageText(message: HistoryMessage) {
   const text = message.text?.trim() ?? "";
-  return message.isMessagingBot ? stripTriggerSignature(text) : text;
+  const visible = message.isMessagingBot ? stripTriggerSignature(text) : text;
+  return { visible, line: message.sessionAnswer ? quotedSessionAnswer(visible) : visible };
 }
 
-function getSessionMessageText(entry: SessionEntry): string {
-  if (entry.type !== "message" || !("content" in entry.message)) return "";
-  return contentText(entry.message.content);
-}
-
-const normalizeComparableText = stripHistoryLinePrefix;
-
-function chatLineText(message: HistoryMessage): string {
-  const visible = historyMessageText(message);
-  return message.sessionAnswer ? quotedSessionAnswer(visible) : visible;
-}
-
-function buildHistorySessionEntry(message: HistoryMessage): ImportedSessionEntry | null {
-  const text = chatLineText(message);
-  if (!text) return null;
-  return {
-    type: "message",
-    message: {
-      role: "user",
-      content: [{ type: "text", text: formatHistoryMessage({ ...message, text }) }],
-      timestamp: parseMessageTimestamp(message) ?? Date.now(),
-    },
-    history: { messageId: message.ts ?? null },
-  };
-}
-
-function buildThreadRootSeed(message: HistoryMessage | undefined): ThreadRootMessage | null {
-  if (!message) return null;
-  return {
-    text: message.text,
-    userName: message.displayName,
-    user: message.user,
-  };
+function dateMillis(date: string | undefined): number | undefined {
+  if (!date) return undefined;
+  const ms = new Date(date).getTime();
+  return Number.isFinite(ms) ? ms : undefined;
 }
 
 function parseMessageTimestamp(message: HistoryMessage): number | undefined {
-  if (message.date) {
-    const dateMs = new Date(message.date).getTime();
-    if (Number.isFinite(dateMs)) return dateMs;
-  }
-
-  if (message.ts) {
-    const tsMs = Number(message.ts) * 1000;
-    if (Number.isFinite(tsMs)) return tsMs;
-  }
-
-  return undefined;
-}
-
-function formatHistoryMessage(message: HistoryMessage): string {
-  return formatHistoryLine({
-    date: message.date ? new Date(message.date) : undefined,
-    userName: message.displayName || message.user,
-    text: message.text?.trim() ?? "",
-  });
-}
-
-function coalesceMessagingBotLogChunks(records: LogRecord[]): LogRecord[] {
-  const coalesced: LogRecord[] = [];
-  for (const record of records) {
-    const previous = coalesced.at(-1);
-    const line = record.message;
-    if (
-      previous?.message.isMessagingBot === true &&
-      line.isMessagingBot === true &&
-      line.ts &&
-      previous.message.ts === line.ts &&
-      previous.message.threadTs === line.threadTs &&
-      previous.message.user === line.user
-    ) {
-      previous.message = { ...previous.message, text: previous.message.text + line.text };
-      continue;
-    }
-    coalesced.push({ ...record });
-  }
-  return coalesced;
+  const date = dateMillis(message.date);
+  if (date !== undefined || !message.ts) return date;
+  const ms = Number(message.ts) * 1000;
+  return Number.isFinite(ms) ? ms : undefined;
 }

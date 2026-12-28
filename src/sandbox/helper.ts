@@ -1,3 +1,4 @@
+import { isInstanceId } from "./oci.js";
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { createHash } from "node:crypto";
@@ -83,7 +84,7 @@ export function instanceTransport(
   expectedId: string,
   lease?: AbortSignal,
 ) {
-  if (!/^[0-9a-f]{64}$/.test(expectedId)) throw Error("Invalid provisioned OCI instance ID");
+  if (!isInstanceId(expectedId)) throw Error("Invalid provisioned OCI instance ID");
   return async (token: string, events: TransportEvents) => {
     const engine = resolveEngine();
     const info: unknown = JSON.parse(
@@ -91,8 +92,7 @@ export function instanceTransport(
     );
     if (
       !isRecord(info) ||
-      typeof info.Id !== "string" ||
-      !/^[0-9a-f]{64}$/.test(info.Id) ||
+      !isInstanceId(info.Id) ||
       typeof info.Image !== "string" ||
       !Array.isArray(info.Mounts)
     )
@@ -119,40 +119,36 @@ export function instanceTransport(
     const child = spawn(engine, ["exec", "-i", id, path, "serve", "--token", ""], {
       stdio: ["pipe", "pipe", "pipe"],
     });
-    let ended = false;
-    let confirm!: () => void, refuse!: (error: Error) => void;
-    const ready = new Promise<void>((resolve, reject) => {
-      confirm = resolve;
-      refuse = reject;
-    });
-    const end = () => {
-      if (ended) return;
-      ended = true;
-      clearTimeout(timer);
-      child.stdin.destroy();
-      child.kill();
-      refuse(Error("Sandbox helper connection closed"));
-      events.end("Sandbox helper connection closed");
-    };
-    const timer = setTimeout(end, 10000);
-    timer.unref();
-    child.on("error", end);
-    child.on("close", end);
-    child.stdin.on("error", end);
-    child.stdout.on("data", (chunk: Buffer) => {
-      if (ended) return;
-      try {
-        if (handshake.receive(chunk)) {
-          clearTimeout(timer);
-          confirm();
+    await new Promise<void>((confirm, refuse) => {
+      let ended = false;
+      const end = () => {
+        if (ended) return;
+        ended = true;
+        clearTimeout(timer);
+        child.stdin.destroy();
+        child.kill();
+        refuse(Error("Sandbox helper connection closed"));
+        events.end("Sandbox helper connection closed");
+      };
+      const timer = setTimeout(end, 10000);
+      timer.unref();
+      child.on("error", end);
+      child.on("close", end);
+      child.stdin.on("error", end);
+      child.stdout.on("data", (chunk: Buffer) => {
+        if (ended) return;
+        try {
+          if (handshake.receive(chunk)) {
+            clearTimeout(timer);
+            confirm();
+          }
+        } catch {
+          end();
         }
-      } catch {
-        end();
-      }
+      });
+      child.stderr.resume();
+      child.stdin.write(handshake.request);
     });
-    child.stderr.resume();
-    child.stdin.write(handshake.request);
-    await ready;
     return {
       write: (data: Uint8Array) => {
         child.stdin.write(data);

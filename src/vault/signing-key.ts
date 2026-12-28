@@ -18,10 +18,11 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { descriptorDirectory } from "../infrastructure/directory-descriptor.js";
+import { signedStores } from "./private-database.js";
 import { errorCode } from "../unknown-values.js";
 
 const KEY_FILENAME = "installation-signing.key";
-const KEY_SIGNED_STORES = ["personal-vault.sqlite", "connection-intents.sqlite"];
+const KEY_SIGNED_STORES = Object.values(signedStores);
 const QUARANTINE_PREFIX = "quarantine-";
 const KEY_BYTES = 32;
 

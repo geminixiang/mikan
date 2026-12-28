@@ -1,30 +1,14 @@
 import type { DatabaseSync } from "node:sqlite";
-import type { ReceiptRun } from "./types.js";
+import type { SlackQueryBinding, SlackRequestState } from "../office/types.js";
+import type { SessionStore } from "../sessions/session-store.js";
 
 export const slackReceiptSchema = `CREATE TABLE IF NOT EXISTS slack_receipt_bindings (delivery TEXT PRIMARY KEY, route TEXT NOT NULL, instance TEXT, reply TEXT);
    CREATE TABLE IF NOT EXISTS slack_channel_streams (team TEXT NOT NULL,bot TEXT NOT NULL,channel TEXT NOT NULL,ts TEXT NOT NULL,PRIMARY KEY(team,bot,channel,ts))`;
-interface Source {
-  readonly channel: string;
-  readonly installation: string;
-  readonly ts: string;
-  readonly thread?: string;
-  readonly user: string;
-  readonly actionId?: unknown;
-  readonly actionMessage?: unknown;
+interface Binding extends SlackQueryBinding {
+  source: Readonly<SlackQueryBinding["source"]>;
 }
-interface Binding {
-  source: Source;
-  check(): void;
-  storage<T>(run: (handle: ReturnType<ReceiptRun["sessionStorage"]>) => Promise<T>): Promise<T>;
-}
-interface SessionReads {
-  receiptSubmission: (
-    handle: ReturnType<ReceiptRun["sessionStorage"]>,
-    key: string,
-    request: string,
-  ) => Promise<{ instance: string; admitted: boolean } | undefined>;
-}
-function receiptIdentity(source: Source) {
+type SessionReads = Pick<typeof SessionStore, "receiptSubmission">;
+function receiptIdentity(source: Binding["source"]) {
   const { installation, channel, ts, thread, user, actionId: action, actionMessage } = source;
   if (
     !ts ||
@@ -106,7 +90,7 @@ export function slackReceiptJournal(db: DatabaseSync) {
           return row;
         }
         return {
-          async requestState(): Promise<"unseen" | "admitted" | "answered"> {
+          async requestState(): Promise<SlackRequestState> {
             if (arguments.length) throw new Error("Receipt takes no selectors");
             current();
             const native = await storage((handle) => receiptSubmission(handle, key, request));

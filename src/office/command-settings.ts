@@ -1,5 +1,5 @@
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
-import type { Office } from "./types.js";
+import type { Office, SettingsInstruction } from "./types.js";
 import { applyConversationSettings } from "../settings/apply.js";
 import {
   isThinkingLevel,
@@ -7,12 +7,6 @@ import {
   setSlackConversationAutoReply,
   slackConversationAutoReplyMode,
 } from "../settings/index.js";
-export interface SettingsInstruction {
-  family: "model" | "autoreply";
-  args: readonly string[];
-  registered(provider: string, model: string): boolean;
-  refresh(): boolean;
-}
 export function boundCommandSettings(
   office: Office,
   instruction: SettingsInstruction,

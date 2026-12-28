@@ -1,6 +1,6 @@
 import type { VerifiedInteraction } from "../identity/types.js";
 import { matchCommand, slashForms } from "./commands/manifest.js";
-import type { NativeSource } from "./types.js";
+import type { NativeDelivery, NativeSource } from "./types.js";
 
 const LOGIN_COMMANDS = slashForms("login");
 
@@ -11,18 +11,32 @@ type EnrollmentCommand = Readonly<{
 }>;
 const USAGE: EnrollmentCommand = Object.freeze({ command: "usage", family: "" });
 
-export function enrollmentCommandOf(text: string): EnrollmentCommand | undefined {
+type Syntax = "native" | "literal";
+
+export function enrollmentCommandOf(
+  text: string,
+  syntax: Syntax = "native",
+): EnrollmentCommand | undefined {
   const matched = matchCommand(text, LOGIN_COMMANDS);
-  if (!matched) return undefined;
+  if (!matched || (syntax === "literal" && !/^\/login(?:\s|$)/.test(text.trim()))) return undefined;
   const [first, second, ...extra] = matched.args;
-  if (first?.toLowerCase() === "confirm")
-    return second && extra.length === 1 && /^[0-9a-f-]{36}$/.test(extra[0]!)
-      ? { command: "confirm", family: second, confirmation: extra[0] }
+  const verb = syntax === "literal" ? first : first?.toLowerCase();
+  const family = verb === "confirm" || verb === "forget" ? second : first;
+  if (!family || (syntax === "literal" && !/^[a-z][a-z0-9_]*$/.test(family))) return USAGE;
+  if (verb === "confirm") {
+    const [confirmation] = extra;
+    return extra.length === 1 && confirmation && /^[0-9a-f-]{36}$/.test(confirmation)
+      ? { command: "confirm", family, confirmation }
       : USAGE;
-  if (first?.toLowerCase() === "forget") {
-    return second && extra.length === 0 ? { command: "forget", family: second } : USAGE;
   }
-  return first && !second ? { command: "enroll", family: first } : USAGE;
+  if (verb === "forget") return extra.length ? USAGE : { command: "forget", family };
+  return second ? USAGE : { command: "enroll", family };
+}
+
+export function enrollmentDelivery(delivery: NativeDelivery | undefined, syntax?: Syntax) {
+  if (!delivery) return;
+  const command = enrollmentCommandOf(delivery.text, syntax);
+  return command && { ...command, thread: delivery.thread, reply: delivery.reply };
 }
 
 export function githubDecisionOf(source: NativeSource | undefined, actual: VerifiedInteraction) {
@@ -63,6 +77,7 @@ export function divertEnrollmentCommands(
   source: NativeSource,
   route: (actual: VerifiedInteraction) => Promise<void>,
   decide?: (actual: VerifiedInteraction) => Promise<string | undefined>,
+  syntax: Syntax = "native",
 ): NativeSource {
   return {
     ...source,
@@ -74,8 +89,9 @@ export function divertEnrollmentCommands(
           if (response) await delivery.ephemeral?.(response);
           return;
         }
-        if (!delivery || enrollmentCommandOf(delivery.text) === undefined) return receive(actual);
-        return route(actual);
+        const command = delivery && enrollmentCommandOf(delivery.text, syntax);
+        if (command === undefined) return receive(actual);
+        if (syntax === "native" || command.command !== "usage") return route(actual);
       });
     },
   };

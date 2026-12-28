@@ -11,7 +11,7 @@ import type { JsonValue } from "@earendil-works/chord/json";
 
 export interface SessionHarnessBinding {
   models: Models;
-  requestModels?: Models;
+  streamSimple?: Models["streamSimple"];
   env?: HarnessOptions["env"];
   settings?: HarnessSettings;
   onReport?: (error: unknown) => void;
@@ -59,11 +59,6 @@ export type SessionEntry = SessionMessageEntry | SessionCustomEntry | SessionCom
 
 export type SessionRunStatus = "completed" | "aborted" | "failed";
 
-export interface ResponseUsage {
-  timestamp: number;
-  usage: Usage;
-}
-
 export interface SessionExecution {
   open: boolean;
 }
@@ -74,7 +69,6 @@ export interface SessionSpend {
 }
 
 export interface SessionInspection {
-  getHeader(): SessionHeader;
   getEntries(): Promise<SessionEntry[]>;
   getSessionName(): Promise<string | undefined>;
   buildSessionContext(): Promise<SessionContext>;
@@ -100,12 +94,6 @@ export interface TaskFence {
   claim(task: number, digest: string): string;
   acknowledge(task: number, digest: string): boolean;
 }
-export interface SessionHeader {
-  id: string;
-  createdAt: number;
-  parentSessionId?: string;
-}
-
 export interface SessionListing {
   key: string;
   id: string;

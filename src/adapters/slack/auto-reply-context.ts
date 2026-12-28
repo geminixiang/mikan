@@ -1,6 +1,6 @@
 import { formatRecentScope, humanizeMentions, type SlackNameResolver } from "./jev-context.js";
 
-import type { RecentLine } from "./types.js";
+import type { SlackRecentLine } from "../../office/types.js";
 
 export const JEV_ADDRESSED_INSTRUCTIONS =
   "Given the recent Slack conversation, does the NEW message address, ask, or request the mikan AI assistant to do something (including continuing something mikan was already helping with), rather than being conversation between humans that needs no reply from mikan? A message that @-mentions a specific person other than mikan is directed at that person.";
@@ -12,7 +12,7 @@ interface BuildAutoReplyStateOptions {
 }
 
 export function buildAutoReplyState(
-  history: readonly RecentLine[],
+  history: readonly SlackRecentLine[],
   event: { ts: string; thread_ts?: string; user: string; text: string },
   options: BuildAutoReplyStateOptions = {},
 ): string {

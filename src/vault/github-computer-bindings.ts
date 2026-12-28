@@ -1,7 +1,8 @@
+import type { Owner } from "./types.js";
 import { forwardComputerGithub } from "./connector-binding/transport.js";
 type Forward = Parameters<typeof forwardComputerGithub>[0];
 export interface ComputerAdmission {
-  person: { platform: string; installation: string; user: string };
+  person: Owner;
   office: string;
   verify(): Promise<boolean>;
 }
@@ -68,12 +69,8 @@ function computer(
         if (isStopping()) return;
         const verified = current() && (await admission.verify());
         if (isStopping()) return;
-        if (!verified) {
-          life.abort();
-          await generation?.revoke();
-          return;
-        }
-        const binding = options.read(admission);
+        if (!verified) life.abort();
+        const binding = verified && options.read(admission);
         if (!binding) {
           await generation?.revoke();
           return;

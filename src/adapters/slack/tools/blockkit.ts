@@ -171,28 +171,15 @@ export function createSlackBlockKitTool(): {
       }
       try {
         const message = buildMessage(args, ops);
+        let text: string;
         if (args.update_ts) {
           await ops.updateBlocks({ ts: args.update_ts, ...message });
-          return {
-            output: [
-              {
-                type: "text" as const,
-                text: `Updated the message (ts: ${disclosePrivateReply(args.update_ts, false)}).`,
-              },
-            ],
-            details: undefined,
-          };
+          text = `Updated the message (ts: ${disclosePrivateReply(args.update_ts, false)}).`;
+        } else {
+          const { ts } = await ops.postBlocks(message);
+          text = `Posted the message (ts: ${disclosePrivateReply(ts, false)}). A click arrives as a "[Slack action] <id>: <value>" message; pass ts back as update_ts to replace this message.`;
         }
-        const { ts } = await ops.postBlocks(message);
-        return {
-          output: [
-            {
-              type: "text" as const,
-              text: `Posted the message (ts: ${disclosePrivateReply(ts, false)}). A click arrives as a "[Slack action] <id>: <value>" message; pass ts back as update_ts to replace this message.`,
-            },
-          ],
-          details: undefined,
-        };
+        return { output: [{ type: "text" as const, text }], details: undefined };
       } catch (err) {
         throw formatSlackApiError(err);
       }

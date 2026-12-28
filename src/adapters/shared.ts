@@ -1,5 +1,4 @@
-import { createWriteStream } from "node:fs";
-import { rm } from "node:fs/promises";
+import { open, rm } from "node:fs/promises";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { ReadableStream as WebReadableStream } from "node:stream/web";
@@ -11,22 +10,28 @@ import * as log from "../log.js";
 import { reportUserFacingError } from "../observability/index.js";
 import type {
   ChatResponseErrorContext,
-  ChatResponseErrorReporter,
   RetryOptions,
   ResolveStopTargetInput,
   NativeEvent,
   QueueAdmission,
 } from "./types.js";
 
-export function createChatResponseErrorReporter(
-  resolve: () => Omit<ChatResponseErrorContext, "operation" | "extra">,
-): ChatResponseErrorReporter {
-  return (_err, operation, extra) => {
-    reportChatResponseError({ ...resolve(), operation, extra });
+export function responseContext(
+  event: NativeEvent,
+  sessionKey: string,
+  responseMessageId: string | number | null,
+) {
+  return {
+    platform: event.address.platform,
+    conversationId: event.address.conversationId,
+    messageId: event.ts,
+    sessionKey,
+    responseMessageId,
+    conversationKind: event.conversationKind,
   };
 }
 
-function reportChatResponseError(context: ChatResponseErrorContext): void {
+export function reportChatResponseError(context: ChatResponseErrorContext): void {
   reportUserFacingError(new Error("Chat response failed"), {
     domain: "chat_platform",
     surface: "chat_response",
@@ -104,14 +109,12 @@ export class MessagingEventQueue {
 
   admit(work: () => Promise<void>): QueueAdmission {
     if (!this.accepting) return "closed";
-    const admission = this.processing || this.queue.length > 0 ? "waiting" : "started";
-    this.queue.push(work);
-    this.processNext();
-    return admission;
-  }
-
-  size(): number {
-    return this.queue.length;
+    if (this.processing) {
+      this.queue.push(work);
+      return "waiting";
+    }
+    void this.drain(work);
+    return "started";
   }
 
   offerNotice(commit: () => Promise<void>) {
@@ -123,24 +126,20 @@ export class MessagingEventQueue {
 
   close(): Promise<void> {
     this.accepting = false;
-    if (!this.processing && this.queue.length === 0) return Promise.resolve();
+    if (!this.processing) return Promise.resolve();
     return new Promise((resolve) => this.drainWaiters.push(resolve));
   }
 
-  private async processNext(): Promise<void> {
-    if (this.processing || this.queue.length === 0) return;
+  private async drain(first: () => Promise<void>): Promise<void> {
     this.processing = true;
-    const work = this.queue.shift()!;
-    try {
-      await work();
-    } catch {
-      log.logWarning(`${this.name ? this.name + " " : ""}queue error`);
+    for (let work: typeof first | undefined = first; work; work = this.queue.shift()) {
+      try {
+        await work();
+      } catch {
+        log.logWarning(`${this.name ? this.name + " " : ""}queue error`);
+      }
     }
     this.processing = false;
-    if (this.queue.length > 0) {
-      this.processNext();
-      return;
-    }
     for (const resolve of this.drainWaiters.splice(0)) resolve();
   }
 }
@@ -154,26 +153,15 @@ interface NoticeTransportOptions {
   postInThread?(channel: string, thread: string, text: string): Promise<unknown>;
 }
 export class MessagingQueueMap {
-  noticeTarget({
-    platform,
-    closed,
-    kind,
-    post,
-    postInThread,
-    installation,
-  }: NoticeTransportOptions): BindNoticeTarget {
+  noticeTarget(options: NoticeTransportOptions): BindNoticeTarget {
+    const { platform, closed, kind, post, postInThread, installation } = options;
     return (inspect) => (actual) => {
       const route = inspect(actual);
-      if (
-        !route ||
-        route.address.platform !== platform ||
-        closed() ||
-        (route.thread && !postInThread)
-      )
-        return undefined;
-      const channel = route.address.conversationId,
-        thread = route.thread,
-        queue = this.get(route.sessionKey);
+      if (!route || route.address.platform !== platform || closed()) return undefined;
+      const { thread, sessionKey } = route;
+      if (thread && !postInThread) return undefined;
+      const channel = route.address.conversationId;
+      const queue = this.get(sessionKey);
       return {
         installation: installation?.() ?? undefined,
         kind: kind(channel),
@@ -217,10 +205,7 @@ export async function withRetry<T>(fn: () => Promise<T>, opts: RetryOptions): Pr
     } catch (err) {
       lastError = err instanceof Error ? err : new Error(String(err));
 
-      const isLastAttempt = attempt === maxAttempts - 1;
-      if (isLastAttempt || !opts.isRateLimited(lastError)) {
-        throw lastError;
-      }
+      if (attempt === maxAttempts - 1 || !opts.isRateLimited(lastError)) throw lastError;
 
       const delay = baseDelayMs * Math.pow(2, attempt);
       log.logWarning(`Retrying after error in ${delay}ms (attempt ${attempt + 1}/${maxAttempts})`);
@@ -244,8 +229,8 @@ export function splitText(
   if (text.length <= limit) return [text];
   const parts: string[] = [];
   let remaining = text;
-  let partNum = 1;
   while (remaining.length > 0) {
+    const partNum = parts.length + 1;
     const suffixReserve = formatContinuation(partNum).length + 8;
     const chunkLimit = Math.max(2, limit - suffixReserve);
     const end = partEnd(remaining, Math.min(chunkLimit, remaining.length));
@@ -253,9 +238,15 @@ export function splitText(
     remaining = remaining.slice(end);
     const suffix = remaining.length > 0 ? `\n${formatContinuation(partNum)}` : "";
     parts.push(chunk + suffix);
-    partNum++;
   }
   return parts;
+}
+
+function runningSessionKeys(handler: MessagingEventHandler, address: OfficeAddress) {
+  return handler
+    .getRunningSessions()
+    .filter((session) => sameOffice(session.address, address))
+    .map((session) => session.sessionKey);
 }
 
 export function resolveStopTarget(input: ResolveStopTargetInput): string | null {
@@ -264,13 +255,9 @@ export function resolveStopTarget(input: ResolveStopTargetInput): string | null 
   if (sessionKey && handler.isRunning(address, sessionKey)) return sessionKey;
   if (handler.isRunning(address, address.conversationId)) return address.conversationId;
   const topLevel = sessionKey === undefined || sessionKey === address.conversationId;
-  const scheduledRun = handler
-    .getRunningSessions()
-    .some(
-      (session) =>
-        sameOffice(session.address, address) &&
-        scheduledRunEventOf(session.sessionKey) !== undefined,
-    );
+  const scheduledRun = runningSessionKeys(handler, address).some(
+    (key) => scheduledRunEventOf(key) !== undefined,
+  );
   return topLevel && scheduledRun ? address.conversationId : null;
 }
 
@@ -278,11 +265,9 @@ export function resolveOnlyScopedStopTarget(
   handler: MessagingEventHandler,
   address: OfficeAddress,
 ): string | null {
-  const runningScopes = handler
-    .getRunningSessions()
-    .filter((session) => sameOffice(session.address, address))
-    .map((session) => session.sessionKey)
-    .filter((key) => key.startsWith(`${address.conversationId}:`));
+  const runningScopes = runningSessionKeys(handler, address).filter((key) =>
+    key.startsWith(`${address.conversationId}:`),
+  );
 
   return runningScopes.length === 1 ? (runningScopes[0] ?? null) : null;
 }
@@ -305,10 +290,6 @@ export async function writeResponseToFile(
     await response.body?.cancel();
     throw attachmentLimitError(maxBytes);
   }
-  if (!response.body) {
-    await pipeline(Readable.from([]), createWriteStream(destPath, { flags: "wx" }));
-    return;
-  }
   let received = 0;
   const limit = new Transform({
     transform(chunk: Buffer, _encoding, callback) {
@@ -316,13 +297,17 @@ export async function writeResponseToFile(
       callback(received > maxBytes ? attachmentLimitError(maxBytes) : null, chunk);
     },
   });
+  const file = await open(destPath, "wx").catch(async (error) => {
+    await response.body?.cancel().catch(() => undefined);
+    throw error;
+  });
   try {
-    await pipeline(
-      Readable.fromWeb(response.body as WebReadableStream<Uint8Array>),
-      limit,
-      createWriteStream(destPath, { flags: "wx" }),
-    );
+    const body = response.body
+      ? Readable.fromWeb(response.body as WebReadableStream<Uint8Array>)
+      : Readable.from([]);
+    await pipeline(body, limit, file.createWriteStream());
   } catch (error) {
+    await file.close();
     await rm(destPath, { force: true });
     throw error;
   }

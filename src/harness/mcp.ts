@@ -345,23 +345,19 @@ export async function loadMcpTools(
           `server name "${name}" is invalid: use letters, digits, "_" or "-", starting with a letter`,
         );
       }
-      return { name, ...(await connectServer(name, buildTransport(name, config), { signal })) };
+      return connectServer(name, buildTransport(name, config), { signal });
     }),
   );
   for (const [index, result] of results.entries()) {
-    const name = entries[index]![0];
+    const [name, config] = entries[index]!;
     if (result.status === "rejected") {
       errors.push({ server: name, error: describeLoadError(result.reason) });
       continue;
     }
-    clients.push(result.value.client);
-    tools.push(...result.value.tools);
-    const config = entries[index]![1];
-    summaries.push({
-      name,
-      description: config.description,
-      instructions: result.value.instructions,
-    });
+    const { client, tools: serverTools, instructions } = result.value;
+    clients.push(client);
+    tools.push(...serverTools);
+    summaries.push({ name, description: config.description, instructions });
   }
 
   return {

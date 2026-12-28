@@ -6,7 +6,6 @@ import {
   type AuthResult,
   type Model,
   type Models,
-  type MutableModels,
   type Provider,
   type ProviderStreams,
 } from "@earendil-works/pi-ai";
@@ -19,7 +18,7 @@ import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completio
 import { openAIResponsesApi } from "@earendil-works/pi-ai/api/openai-responses.lazy";
 import { readJsonFileIfExists } from "../file-guards.js";
 import type { CreateMikanModelsOptions } from "./types.js";
-import { errorMessage } from "../unknown-values.js";
+import { errorMessage, isRecord } from "../unknown-values.js";
 
 const CUSTOM_API_STREAMS: Record<string, () => ProviderStreams> = {
   "anthropic-messages": anthropicMessagesApi,
@@ -81,23 +80,16 @@ function isModelsJsonConfig(parsed: unknown): parsed is ModelsJsonConfig {
     if (!config || typeof config !== "object") {
       throw new Error(`models.json provider "${name}" must be an object`);
     }
-    const models = (config as CustomProviderConfig).models;
-    if (models !== undefined) {
-      if (!Array.isArray(models)) {
-        throw new Error(`models.json provider "${name}" models must be an array`);
-      }
-      const api = (config as CustomProviderConfig).api;
-      if (typeof api !== "string" || !(api in CUSTOM_API_STREAMS)) {
-        throw new Error(
-          `models.json provider "${name}" needs an "api" of: ${Object.keys(CUSTOM_API_STREAMS).join(", ")}`,
-        );
-      }
-      for (const model of models) {
-        if (!model || typeof model !== "object" || typeof model.id !== "string") {
-          throw new Error(`models.json provider "${name}" has a model without a string "id"`);
-        }
-      }
-    }
+    const { models, api } = config as { models?: unknown; api?: unknown };
+    if (models === undefined) continue;
+    if (!Array.isArray(models))
+      throw new Error(`models.json provider "${name}" models must be an array`);
+    if (typeof api !== "string" || !(api in CUSTOM_API_STREAMS))
+      throw new Error(
+        `models.json provider "${name}" needs an "api" of: ${Object.keys(CUSTOM_API_STREAMS).join(", ")}`,
+      );
+    if (models.some((model: unknown) => !isRecord(model) || typeof model.id !== "string"))
+      throw new Error(`models.json provider "${name}" has a model without a string "id"`);
   }
   return true;
 }
@@ -117,13 +109,11 @@ function applyModelsJson(
       (detail) => `models.json is invalid: ${detail}`,
     );
     for (const [providerName, providerConfig] of Object.entries(config?.providers ?? {})) {
-      if (providerConfig.models && providerConfig.models.length > 0) {
+      if (providerConfig.models?.length) {
         models.setProvider(buildCustomProvider(providerName, providerConfig));
       } else if (providerConfig.baseUrl || providerConfig.apiKey || providerConfig.compat) {
         const builtin = models.getProvider(providerName);
-        if (builtin) {
-          models.setProvider(overrideBuiltinProvider(builtin, providerConfig));
-        }
+        if (builtin) models.setProvider(overrideBuiltinProvider(builtin, providerConfig));
       }
     }
     return undefined;
@@ -211,13 +201,10 @@ function overrideBuiltinProvider(provider: Provider, config: CustomProviderConfi
 }
 
 export class MikanModels {
-  readonly models: Models;
-  private loadError: string | undefined;
-
-  private constructor(models: MutableModels, loadError: string | undefined) {
-    this.models = models;
-    this.loadError = loadError;
-  }
+  private constructor(
+    readonly models: Models,
+    private readonly loadError: string | undefined,
+  ) {}
 
   static create(options: CreateMikanModelsOptions): MikanModels {
     const models = builtinModels();

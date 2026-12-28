@@ -3,6 +3,8 @@ import {
   assertSessionKeyBelongsToConversation,
   scheduledRunEventOf,
 } from "../sessions/session-key.js";
+import type { officeInstallations } from "../office/installations.js";
+import type { connectOfficeRecords } from "../office/scope.js";
 import type { BoundSessionStorage, PlatformName } from "../office/types.js";
 import type {
   BindNoticeTarget,
@@ -10,29 +12,47 @@ import type {
   ConversationMessage,
   Deliver,
   Notice,
+  TurnJournal,
   NoticeLookup,
   NoticeRegistration,
   NoticeRoute,
   NoticeTarget,
   QueueOutcome,
   RegisteredDestination,
+  ScheduledTurn,
 } from "./types.js";
 
-export function createRegistrationSource(connect: ConnectNotices) {
-  const records = new WeakMap<RegisteredDestination, NoticeRegistration>();
-  const open = connect((actual) => records.get(actual));
-  return (registration: NoticeRegistration) => {
-    const actual = Object.freeze({}) as RegisteredDestination;
-    records.set(
-      actual,
-      Object.freeze({ ...registration, address: Object.freeze({ ...registration.address }) }),
-    );
-    try {
-      return open(actual);
-    } finally {
-      records.delete(actual);
-    }
+function destinationScope<Route extends NoticeRoute>() {
+  const records = new WeakMap<RegisteredDestination, Route>();
+  return {
+    lookup: (actual: RegisteredDestination) => records.get(actual),
+    open<R>(
+      actual: RegisteredDestination,
+      route: Route,
+      bind: (actual: RegisteredDestination) => R,
+    ) {
+      records.set(actual, route);
+      try {
+        return bind(actual);
+      } finally {
+        records.delete(actual);
+      }
+    },
   };
+}
+export function bindDestination<Route extends NoticeRoute, Result>(
+  connect: (
+    lookup: (actual: RegisteredDestination) => Route | undefined,
+  ) => (actual: RegisteredDestination) => Result,
+) {
+  const scope = destinationScope<Route>();
+  const bind = connect(scope.lookup);
+  return (route: Route) => scope.open(Object.freeze({}) as RegisteredDestination, route, bind);
+}
+export function createRegistrationSource(connect: ConnectNotices) {
+  const open = bindDestination(connect);
+  return (registration: NoticeRegistration) =>
+    open(Object.freeze({ ...registration, address: Object.freeze({ ...registration.address }) }));
 }
 export function noticeId(facts: NoticeRegistration) {
   return JSON.stringify([
@@ -44,47 +64,13 @@ export function noticeId(facts: NoticeRegistration) {
     facts.fireId,
   ]);
 }
-interface NoticeJournal {
-  pendingNotices(platform: string): { facts: NoticeRegistration; notice: Notice }[];
-  deferNotice(id: string, facts: NoticeRegistration, notice: Notice): boolean;
-  admitNotice(id: string, offer: () => QueueOutcome): QueueOutcome;
-}
-type NoticeOffice = (
-  lookup: (
-    record: RegisteredDestination,
-  ) =>
-    | { office: NoticeRoute["address"]; kind: NoticeTarget["kind"]; sessionKey: string }
-    | undefined,
-) => <T>(
-  record: RegisteredDestination,
-  consume: (scope: {
-    workspaceProjection(): NonNullable<ConversationMessage["projection"]>;
-    sessionStorage(): BoundSessionStorage;
-    chat: { append(entry: Readonly<{ text: string; ts?: string }>): Promise<void> };
-  }) => Promise<T>,
-) => Promise<T>;
-interface ScheduledRunFacts {
-  address: NoticeRoute["address"];
-  kind: NoticeTarget["kind"];
-  installation: string | undefined;
-  occurrence: string;
-  sessionKey: string;
-  requestId: string;
-  text: string;
-  current(): boolean;
+type NoticeJournal = Pick<TurnJournal, "pendingNotices" | "deferNotice" | "admitNotice">;
+type Installations = ReturnType<typeof officeInstallations>;
+interface ScheduledRunFacts extends ScheduledTurn {
   sessionStorage(): BoundSessionStorage;
 }
 type ScheduledTools = (run: ScheduledRunFacts) => ConversationMessage["teamMetabase"];
-type InstallationConflict = (
-  office: NoticeRoute["address"],
-  installation: string | undefined,
-) => boolean;
-export function noticeTransportRegistry(
-  journal: NoticeJournal,
-  connectOffice: NoticeOffice,
-  installationConflict: InstallationConflict,
-  scheduledTools?: ScheduledTools,
-) {
+function noticeTransports(journal: NoticeJournal) {
   const readyPlatforms = new Set<PlatformName>();
   type Receivers = Map<string, Set<(outcome: QueueOutcome) => void>>;
   const waiting = new Map<PlatformName, Receivers>();
@@ -104,9 +90,13 @@ export function noticeTransportRegistry(
       waiting.set(platform, held);
     });
   }
-  const active = new WeakMap<RegisteredDestination, NoticeRoute>();
+  const active = destinationScope<NoticeRoute>();
   const transports = new Map<PlatformName, ReturnType<BindNoticeTarget>>();
+  const bindTarget = (actual: RegisteredDestination, route: NoticeRoute) =>
+    active.open(actual, route, (key) => transports.get(route.address.platform)?.(key));
   return {
+    bindTarget,
+    waitForTransport,
     async ready(platform: PlatformName, connect: ConnectNotices) {
       readyPlatforms.add(platform);
       const register = createRegistrationSource(connect);
@@ -128,109 +118,59 @@ export function noticeTransportRegistry(
       transports.set(
         platform,
         bind((actual) => {
-          const route = active.get(actual);
+          const route = active.lookup(actual);
           return route?.address.platform === platform ? route : undefined;
         }),
       );
     },
-    connect(lookup: NoticeLookup, execute: NoticeDeliveryOptions["execute"]) {
-      return bindRegisteredNotice({
-        lookup,
-        bind: (actual, route) => {
-          active.set(actual, route);
-          try {
-            return transports.get(route.address.platform)?.(actual);
-          } finally {
-            active.delete(actual);
-          }
-        },
-        execute,
-        journal,
-        waitForTransport,
-        installationConflict,
-        connectOffice,
-        scheduledTools,
-      });
-    },
   };
 }
-interface NoticeDeliveryOptions {
-  installationConflict: InstallationConflict;
-  lookup: NoticeLookup;
-  bind: (actual: RegisteredDestination, route: NoticeRoute) => NoticeTarget | undefined;
+interface NoticeExecution {
+  actual: RegisteredDestination;
+  facts: NoticeRegistration;
   execute: (message: ConversationMessage) => Promise<string | undefined>;
-  journal: NoticeJournal;
-  waitForTransport: (
-    facts: NoticeRegistration,
-    notice: Notice,
-  ) => Promise<QueueOutcome> | undefined;
-  connectOffice: NoticeOffice;
   scheduledTools?: ScheduledTools;
 }
-interface ScheduledAnswer {
-  enter: ReturnType<NoticeOffice>;
-  actual: RegisteredDestination;
-  sessionKey: string;
-  answer: string;
-  posted: unknown;
-}
-async function recordScheduledAnswer({
-  enter,
-  actual,
-  sessionKey,
-  answer,
-  posted,
-}: ScheduledAnswer) {
+type EnterOffice = ReturnType<typeof connectOfficeRecords<RegisteredDestination>>;
+async function recordScheduledAnswer(
+  actual: RegisteredDestination,
+  sessionKey: string,
+  enter: EnterOffice,
+  answer: string,
+  posted: unknown,
+) {
   if (scheduledRunEventOf(sessionKey) === undefined) return;
   const entry = typeof posted === "string" ? { text: answer, ts: posted } : { text: answer };
   await enter(actual, (scope) => scope.chat.append(entry)).catch(() =>
     logWarning("Scheduled answer was not recorded in chat history"),
   );
 }
-interface AdmittedNotice {
-  enter: ReturnType<NoticeOffice>;
-  actual: RegisteredDestination;
-  facts: NoticeRegistration;
-  target: NoticeTarget;
-  requestId: string;
-  text: string;
-  execute: NoticeDeliveryOptions["execute"];
-  scheduledTools?: ScheduledTools;
-}
-async function executeAdmitted({
-  enter,
-  actual,
-  facts,
-  target,
-  requestId,
-  text,
-  execute,
-  scheduledTools,
-}: AdmittedNotice) {
+async function executeAdmitted(
+  { actual, facts, execute, scheduledTools }: NoticeExecution,
+  enter: EnterOffice,
+  target: NoticeTarget,
+  requestId: string,
+  text: string,
+) {
   const { address, kind, occurrence, sessionKey, thread } = facts;
+  const request = { address, sessionKey, requestId, text };
   let live = true;
   try {
     return await enter(actual, (scope) =>
       execute({
         projection: scope.workspaceProjection(),
-        address,
-        sessionKey,
+        ...request,
         id: occurrence,
-        requestId,
         threadTs: thread,
         conversationKind: target.kind,
         userId: kind === "scheduled" ? "EVENT" : "JOB",
-        text,
         teamMetabase:
           kind === "scheduled"
             ? scheduledTools?.({
-                address,
+                ...request,
                 kind: target.kind,
                 installation: target.installation,
                 occurrence,
-                sessionKey,
-                requestId,
-                text,
                 current: () => live,
                 sessionStorage: () => scope.sessionStorage(),
               })
@@ -241,22 +181,29 @@ async function executeAdmitted({
     live = false;
   }
 }
-function bindRegisteredNotice({
-  lookup,
-  bind,
-  execute,
-  journal,
-  waitForTransport,
-  installationConflict,
-  connectOffice,
-  scheduledTools,
-}: NoticeDeliveryOptions) {
-  return (actual: RegisteredDestination): Deliver => {
-    const facts = lookup(actual);
-    if (!facts) return async () => "closed";
+export function noticeTransportRegistry(
+  journal: NoticeJournal,
+  connectOffice: Installations["officeRecords"],
+  installationConflict: Installations["conflictsWithScheduledInstallation"],
+  scheduledTools?: ScheduledTools,
+) {
+  const { ready, install, bindTarget, waitForTransport } = noticeTransports(journal);
+  return {
+    ready,
+    install,
+    connect(lookup: NoticeLookup, execute: NoticeExecution["execute"]) {
+      return (actual: RegisteredDestination): Deliver => {
+        const facts = lookup(actual);
+        if (!facts) return async () => "closed";
+        return bindRegisteredNotice({ actual, facts, execute, scheduledTools });
+      };
+    },
+  };
+  function bindRegisteredNotice(options: NoticeExecution): Deliver {
+    const { actual, facts } = options;
     const { address, kind, sessionKey, thread } = facts;
     assertSessionKeyBelongsToConversation(sessionKey, address.conversationId);
-    const target = bind(actual, Object.freeze({ address, sessionKey, thread }));
+    const target = bindTarget(actual, Object.freeze({ address, sessionKey, thread }));
     const requestId = noticeId(facts);
     function fail(message: string, error: unknown): never {
       if (kind !== "scheduled") throw error;
@@ -283,20 +230,11 @@ function bindRegisteredNotice({
         await Promise.resolve();
         if (outcome !== "accepted" || !target) return;
         let result: string | undefined;
-        const enter = connectOffice((candidate) =>
-          candidate === actual ? { office: address, sessionKey, kind: target!.kind } : undefined,
+        const enter = connectOffice<RegisteredDestination>((candidate) =>
+          candidate === actual ? { office: address, sessionKey, kind: target.kind } : undefined,
         );
         try {
-          result = await executeAdmitted({
-            enter,
-            actual,
-            facts: facts!,
-            target,
-            requestId,
-            text,
-            execute,
-            scheduledTools,
-          });
+          result = await executeAdmitted(options, enter, target, requestId, text);
         } catch (error) {
           fail("Scheduled event work failed", error);
         }
@@ -307,11 +245,11 @@ function bindRegisteredNotice({
         } catch (error) {
           fail("Scheduled event reply delivery unconfirmed", error);
         }
-        await recordScheduledAnswer({ enter, actual, sessionKey, answer: result, posted });
+        await recordScheduledAnswer(actual, sessionKey, enter, result, posted);
       }
       accepted = true;
       try {
-        const pending = waitForTransport(facts!, { kind, text });
+        const pending = waitForTransport(facts, { kind, text });
         if (pending) return await pending;
         if (
           target &&
@@ -337,5 +275,5 @@ function bindRegisteredNotice({
         throw error;
       }
     };
-  };
+  }
 }

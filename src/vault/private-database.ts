@@ -23,11 +23,69 @@ export function isHttpsOrLoopbackUrl(url: URL): boolean {
   );
 }
 
+export function validatedIssuer(url: URL | null, adminToken: string) {
+  return !!adminToken.trim() &&
+    !!url &&
+    !url.username &&
+    !url.password &&
+    !url.search &&
+    !url.hash &&
+    isHttpsOrLoopbackUrl(url)
+    ? url
+    : undefined;
+}
+
 export function equalHexDigest(actual: unknown, expected: string): boolean {
   if (typeof actual !== "string") return false;
   const a = Buffer.from(actual, "utf8");
   const b = Buffer.from(expected, "utf8");
   return a.byteLength === b.byteLength && timingSafeEqual(a, b);
+}
+
+export const signedStores = Object.freeze({
+  installation: "personal-vault.sqlite",
+  enrollment: "connection-intents.sqlite",
+});
+export interface SignedStore {
+  signingKey: Uint8Array;
+  stateDir: string;
+}
+interface SignedDatabase extends ReturnType<typeof privateDatabase> {
+  key: Buffer;
+  close(): void;
+}
+export function failVaultSetup(error: unknown, cleanup: readonly (() => void)[]): never {
+  for (const close of cleanup) {
+    try {
+      close();
+    } catch {
+      continue;
+    }
+  }
+  throw error;
+}
+export function signedDatabase<T extends { close(): void }>(
+  options: SignedStore,
+  kind: keyof typeof signedStores,
+  initialize: (database: SignedDatabase) => T,
+) {
+  const { signingKey } = options;
+  if (signingKey.length < 32) throw new Error(`Missing ${kind} signing key`);
+  const { db, current } = privateDatabase(options.stateDir, signedStores[kind]);
+  let key: Buffer | undefined;
+  function close() {
+    try {
+      db.close();
+    } finally {
+      key?.fill(0);
+    }
+  }
+  try {
+    key = Buffer.from(signingKey);
+    return initialize({ db, current, key, close });
+  } catch (error) {
+    failVaultSetup(error, [close]);
+  }
 }
 
 export function privateDatabase(dir: string, name: string) {

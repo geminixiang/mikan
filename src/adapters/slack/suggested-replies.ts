@@ -1,3 +1,5 @@
+import { escapeSlackText } from "./input.js";
+import { plainButton } from "./cards.js";
 import type { KnownBlock } from "@slack/types";
 import { hasRoomForSlackBlock } from "./blocks.js";
 import type { SlackBlockAction } from "./types.js";
@@ -29,12 +31,11 @@ export function withSuggestedReplies<T extends { blocks: KnownBlock[] }>(
   const block: KnownBlock = {
     type: "actions",
     block_id: SUGGESTED_REPLIES_BLOCK_ID,
-    elements: sendable.map((suggestion, index) => ({
-      type: "button",
-      action_id: `${SUGGESTED_REPLY_ACTION_PREFIX}${index + 1}`,
-      text: { type: "plain_text", text: buttonLabel(suggestion) },
-      value: suggestion,
-    })),
+    elements: sendable.map((suggestion, index) =>
+      plainButton(buttonLabel(suggestion), `${SUGGESTED_REPLY_ACTION_PREFIX}${index + 1}`, {
+        value: suggestion,
+      }),
+    ),
   };
   return { ...message, blocks: [...message.blocks, block] };
 }
@@ -42,10 +43,6 @@ export function withSuggestedReplies<T extends { blocks: KnownBlock[] }>(
 export function suggestedReplyOf(action: SlackBlockAction): string | undefined {
   if (!action.action_id.startsWith(SUGGESTED_REPLY_ACTION_PREFIX)) return undefined;
   return action.value?.trim() || undefined;
-}
-
-function escapeMrkdwn(text: string): string {
-  return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 }
 
 export function withTappedSuggestedReply(
@@ -57,7 +54,7 @@ export function withTappedSuggestedReply(
       ? {
           type: "context",
           block_id: SUGGESTED_REPLIES_BLOCK_ID,
-          elements: [{ type: "mrkdwn", text: `<@${tap.userId}>: ${escapeMrkdwn(tap.text)}` }],
+          elements: [{ type: "mrkdwn", text: `<@${tap.userId}>: ${escapeSlackText(tap.text)}` }],
         }
       : block,
   );

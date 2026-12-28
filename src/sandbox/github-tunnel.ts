@@ -1,5 +1,6 @@
 import { createServer as httpServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { createServer as httpsServer } from "node:https";
+import { bindSocketLifetime } from "./socket-lease.js";
 import type { Socket } from "node:net";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -150,15 +151,8 @@ function computeSize(req: IncomingMessage) {
 export function githubTunnel(computer: Computer, leaf: Leaf) {
   const gate = requestGate();
   return (socket: Socket) => {
-    const close = () => socket.destroy();
-    if (computer.signal.aborted) {
-      close();
-      return;
-    }
-    computer.signal.addEventListener("abort", close, { once: true });
-    socket.once("close", () => computer.signal.removeEventListener("abort", close));
-    socket.on("error", close);
-    socket.setTimeout(150_000, close);
+    const close = bindSocketLifetime(socket, computer.signal);
+    if (!close) return;
     const proxy = httpServer((_req, res) => sendGuidance(_req, res, 403, githubRouteGuidance));
     proxy.on("connect", (req, client, head) => {
       const endpoint = req.url ?? "";

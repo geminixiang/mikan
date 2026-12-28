@@ -1,11 +1,10 @@
 import { Cron } from "croner";
-import type { RegisteredEventFile } from "./types.js";
 import type { ConnectNotices, QueueOutcome } from "../runtime/types.js";
 import { createRegistrationSource } from "../runtime/registered-notice.js";
 import * as log from "../log.js";
 import { officeKey } from "../office/index.js";
 import { reportUserFacingError } from "../observability/index.js";
-import type { OfficeAddress, ScheduleScan } from "../office/types.js";
+import type { OfficeAddress } from "../office/types.js";
 import {
   takeEventRegistration,
   eventRunId,
@@ -14,7 +13,15 @@ import {
   periodicDefinition,
 } from "./index.js";
 import { makeScheduledRunSessionKey, scheduledRunEventOf } from "../sessions/session-key.js";
-import type { EventRecord, EventScheduleSink, MikanEvent, PeriodicEventInfo } from "./types.js";
+import type {
+  EventPayload,
+  EventScan,
+  EventRecord,
+  EventScheduleSink,
+  MikanEvent,
+  PeriodicEventInfo,
+  RegisteredEventFile,
+} from "./types.js";
 import { isRecord } from "../unknown-values.js";
 
 const NODE_MAX_TIMEOUT_MS = 2 ** 31 - 1;
@@ -30,15 +37,24 @@ interface Scheduled {
   tickAwaitingDelivery?: boolean;
 }
 
-function retireRejectedStoredSchedule(file: Scheduled["file"], reason: string): false {
-  log.logWarning(`Rejecting stored schedule: ${reason}`);
+function retireRejectedSchedule(
+  file: Scheduled["file"],
+  reason: string,
+  source: "stored schedule" | "event",
+): false {
+  log.logWarning(`Rejecting ${source}: ${reason}`);
   try {
     file.retire();
   } catch (error) {
-    if (!isRecord(error) || error.code !== "EACCES") throw error;
+    if (source !== "stored schedule" || !isRecord(error) || error.code !== "EACCES") throw error;
     log.logWarning("Could not retire rejected stored schedule: permission denied (EACCES)");
   }
   return false;
+}
+
+function stopEntry(entry: Scheduled): void {
+  if (entry.timer) clearTimeout(entry.timer);
+  entry.cron?.stop();
 }
 
 export class EventScheduler implements EventScheduleSink {
@@ -46,10 +62,7 @@ export class EventScheduler implements EventScheduleSink {
 
   readonly #register: ReturnType<typeof createRegistrationSource>;
   constructor(
-    private readonly recover: () => ScheduleScan<{
-      address: OfficeAddress;
-      record: { filename: string; file: RegisteredEventFile };
-    }>,
+    private readonly recover: () => EventScan,
     connect: ConnectNotices,
   ) {
     this.#register = createRegistrationSource(connect);
@@ -69,7 +82,7 @@ export class EventScheduler implements EventScheduleSink {
       try {
         stored = parseStoredEvent(file.content, filename);
       } catch {
-        retireRejectedStoredSchedule(file, "invalid record");
+        retireRejectedSchedule(file, "invalid record", "stored schedule");
         continue;
       }
       const { payload, registrationId, personalSchedule } = stored;
@@ -77,10 +90,10 @@ export class EventScheduler implements EventScheduleSink {
       if (
         this.#scheduleRecord(
           address,
-          { filename, payload, size: 0, mtimeMs: 0 },
+          { filename, payload },
           registrationId ?? file.identity,
           file,
-          (reason) => retireRejectedStoredSchedule(file, reason),
+          "stored schedule",
         )
       )
         loaded++;
@@ -89,10 +102,7 @@ export class EventScheduler implements EventScheduleSink {
   }
 
   stop(): void {
-    for (const entry of this.scheduled.values()) {
-      if (entry.timer) clearTimeout(entry.timer);
-      entry.cron?.stop();
-    }
+    for (const entry of this.scheduled.values()) stopEntry(entry);
     this.scheduled.clear();
     log.logInfo("Event scheduler stopped");
   }
@@ -123,25 +133,21 @@ export class EventScheduler implements EventScheduleSink {
   }
   #scheduleRecord(
     address: OfficeAddress,
-    record: EventRecord,
+    { filename, payload }: Pick<EventRecord, "filename" | "payload">,
     registrationId: string,
     file: Scheduled["file"],
-    rejectStored?: (reason: string) => false,
+    source: "stored schedule" | "event" = "event",
   ): boolean {
-    const key = this.key(address, record.filename);
+    const key = this.key(address, filename);
     this.cancelKey(key);
-    let event: MikanEvent;
+    let event: MikanEvent | undefined;
     try {
-      event = this.resolve(record, address);
-    } catch {
-      if (rejectStored) return rejectStored("invalid office address");
-      log.logWarning("Rejecting event: invalid office address");
-      file.retire();
-      return false;
-    }
+      event = resolveOwnedEvent(payload, address);
+    } catch {}
+    if (!event) return retireRejectedSchedule(file, "invalid office address", source);
     const entry: Scheduled = {
       address: Object.freeze({ ...address }),
-      filename: record.filename,
+      filename,
       registrationId,
       file,
       event,
@@ -154,7 +160,7 @@ export class EventScheduler implements EventScheduleSink {
         const delay = new Date(event.at).getTime() - Date.now();
         if (delay <= 0) {
           log.logInfo(
-            `One-shot event is ${Math.round(-delay / 1000)}s late, firing now: ${record.filename}`,
+            `One-shot event is ${Math.round(-delay / 1000)}s late, firing now: ${filename}`,
           );
           this.execute(entry);
           return true;
@@ -167,13 +173,10 @@ export class EventScheduler implements EventScheduleSink {
         try {
           entry.cron = new Cron(event.schedule, { timezone: event.timezone }, (cron) => {
             const tick = cron.currentRun();
-            if (tick) this.execute(entry, false, tick.toISOString());
+            if (tick) this.execute(entry, tick.toISOString());
           });
         } catch {
-          if (rejectStored) return rejectStored("invalid cron schedule");
-          log.logWarning("Rejecting event: invalid cron schedule");
-          file.retire();
-          return false;
+          return retireRejectedSchedule(file, "invalid cron schedule", source);
         }
         this.scheduled.set(key, entry);
         return true;
@@ -206,19 +209,12 @@ export class EventScheduler implements EventScheduleSink {
   private cancelKey(key: string): void {
     const entry = this.scheduled.get(key);
     if (!entry) return;
-    if (entry.timer) clearTimeout(entry.timer);
-    entry.cron?.stop();
+    stopEntry(entry);
     this.scheduled.delete(key);
   }
 
-  private resolve(record: EventRecord, address: OfficeAddress): MikanEvent {
-    const { payload } = record;
-    const platform = (payload.platform ?? address.platform).toLowerCase();
-    if (platform !== address.platform || payload.conversationId !== address.conversationId)
-      throw new Error("event payload does not address its owning office");
-    return { ...payload, platform, conversationKind: payload.conversationKind ?? "shared" };
-  }
-  private execute(entry: Scheduled, deleteAfter = true, tick?: string): void {
+  private execute(entry: Scheduled, tick?: string): void {
+    const deleteAfter = tick === undefined;
     const { event, address, filename } = entry,
       key = this.key(address, filename);
     if (!entry.file.current()) {
@@ -298,16 +294,21 @@ export function periodicRunDefinition(
   const file = `${name}.json`;
   const definition = eventRunId(file) === occurrence ? periodicDefinition(files, file) : undefined;
   if (!definition) return undefined;
-  const { payload, summary } = definition;
+  const event = resolveOwnedEvent(definition.payload, address);
+  return (
+    event && {
+      file,
+      sha256: definition.summary.sha256,
+      prompt: buildEventPrompt(event),
+    }
+  );
+}
+
+function resolveOwnedEvent(payload: EventPayload, address: OfficeAddress): MikanEvent | undefined {
   const platform = (payload.platform ?? address.platform).toLowerCase();
   if (platform !== address.platform || payload.conversationId !== address.conversationId)
     return undefined;
-  const conversationKind = payload.conversationKind ?? "shared";
-  return {
-    file,
-    sha256: summary.sha256,
-    prompt: buildEventPrompt({ ...payload, platform, conversationKind }),
-  };
+  return { ...payload, platform, conversationKind: payload.conversationKind ?? "shared" };
 }
 
 export function buildEventPrompt(event: MikanEvent): string {

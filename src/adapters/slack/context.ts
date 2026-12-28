@@ -8,14 +8,11 @@ export function createSlackResponder(
   slack: SlackResponderBot,
   adapterOptions: SlackAdapterOptions = {},
 ): ConversationResponder {
-  const sessionPlan = planSlackAdapterSession(event, {
-    initialMessageTs: adapterOptions.initialMessageTs,
-  });
   return createSlackResponseContext({
     event,
-    history: adapterOptions.history,
     slack,
-    sessionPlan,
+    sessionPlan: planSlackAdapterSession(event, adapterOptions),
+    history: adapterOptions.history,
     replyMode: adapterOptions.replyMode ?? "top-level",
   });
 }

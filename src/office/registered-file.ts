@@ -1,53 +1,46 @@
+import { errorCode } from "../unknown-values.js";
+import * as disk from "../infrastructure/directory-descriptor.js";
 import {
   closeSync,
-  constants,
   fstatSync,
   lstatSync,
   mkdirSync,
-  openSync,
   readFileSync,
   readdirSync,
   unlinkSync,
 } from "node:fs";
 import { copyStableSqlite } from "../infrastructure/sqlite-snapshot.js";
-import { descriptorDirectory } from "../infrastructure/directory-descriptor.js";
 import {
   officeStateSubRoot,
   OFFICE_LOG_FILENAME,
   OFFICE_SESSIONS_FILENAME,
   isOfficeKey,
+  officeFiles,
+  sameOffice,
 } from "./index.js";
-import type { Office, OfficeScheduleScan, OfficeKey } from "./types.js";
+import type { Office, OfficeAddress, OfficeScheduleScan, OfficeKey, Workspace } from "./types.js";
 import { basename, dirname, join } from "node:path";
 
 function checkedDirectory(fd: number, expectIdentity?: string) {
   const stat = fstatSync(fd, { bigint: true });
-  const identity = `${stat.dev}:${stat.ino}`;
+  const identity = disk.inodeId(stat);
   if (
     (expectIdentity !== undefined && expectIdentity !== identity) ||
-    !stat.isDirectory() ||
-    stat.uid !== BigInt(process.getuid!()) ||
-    (stat.mode & 0o022n) !== 0n
+    !disk.safeStateDirectory(stat)
   )
     throw new Error("Unsafe office directory");
-  return { pinned: descriptorDirectory(fd), identity };
-}
-function openDirectory(path: string) {
-  return openSync(path, constants.O_DIRECTORY | constants.O_NOFOLLOW | constants.O_RDONLY);
+  return { pinned: disk.descriptorDirectory(fd), identity };
 }
 function underDirectory<T>(
   path: string,
   expectIdentity: string | undefined,
   consume: (pinned: string, identity: string) => T,
-  open = openDirectory,
+  open = disk.openDirectory,
 ): T {
-  const fd = open(path);
-  try {
+  return disk.withDescriptor(open(path), (fd) => {
     const { pinned, identity } = checkedDirectory(fd, expectIdentity);
     return consume(pinned, identity);
-  } finally {
-    closeSync(fd);
-  }
+  });
 }
 function pinEventDirectory(eventsDir: string, rootIdentity?: string) {
   const office = dirname(eventsDir),
@@ -64,7 +57,7 @@ function enterRegisteredDirectory(
   return function enter<T>(
     consume: (dir: string) => T,
     create = false,
-    openLeaf = openDirectory,
+    openLeaf = disk.openDirectory,
   ): T {
     function descend(parent: string, index: number): T {
       if (index === levels.length) return consume(parent);
@@ -77,7 +70,7 @@ function enterRegisteredDirectory(
           identities[index] = id;
           return descend(pinned, index + 1);
         },
-        index === levels.length - 1 ? openLeaf : openDirectory,
+        index === levels.length - 1 ? openLeaf : disk.openDirectory,
       );
     }
     return enterRoot((root) => descend(root, 0));
@@ -125,7 +118,7 @@ export function readOfficeSchedules(
       }
       return { records, accessDenied, unsafe };
     };
-    return enter(scanDirectory, false, (path) => readScheduleLeaf(() => openDirectory(path)));
+    return enter(scanDirectory, false, (path) => readScheduleLeaf(() => disk.openDirectory(path)));
   } catch (error) {
     if (error instanceof ScheduleLeafReadDenied) return { leafReadDenied: error.error };
     if ((error as NodeJS.ErrnoException).code === "ENOENT")
@@ -184,65 +177,101 @@ export function pinEventRecordRoot(fd: number) {
       const levels = officeStateSubRoot(office.key).split("/");
       if (levels.some((part) => !part || part === "." || part === ".."))
         throw new Error("Invalid office record root");
-      return bindEventFiles(
-        office,
-        recordsIn(enterRegisteredDirectory(enterRoot, [...levels, "events"])),
-      );
+      const files = recordsIn(enterRegisteredDirectory(enterRoot, [...levels, "events"]));
+      return Object.freeze({
+        address: office.address,
+        list: files.list,
+        read: files.read,
+        publish(name: string, content: string, previous?: string) {
+          const write = scheduleRecordWriter(office, name);
+          return files.publish(name, () => {
+            if (previous && files.read(name).identity !== previous)
+              throw new Error("Schedule registration changed");
+            write(previous ? "writeAtomic" : "create", content);
+          });
+        },
+      });
     },
   };
 }
-function bindEventFiles(office: Office, files: ReturnType<typeof recordsIn>) {
-  return Object.freeze({
-    address: office.address,
-    list: files.list,
-    read: files.read,
-    publish(name: string, content: string, previous?: string) {
-      const writer = office.bindScheduleRecord(name);
-      return files.publish(name, () => {
-        if (!previous) {
-          writer.create(content);
-          return;
-        }
-        if (files.read(name).identity !== previous)
-          throw new Error("Schedule registration changed");
-        writer.replace(content);
-      });
-    },
-  });
+function scheduleRecordWriter(office: Office, name: string) {
+  if (
+    !name.endsWith(".json") ||
+    name.includes("/") ||
+    name.includes("\\") ||
+    name.includes("..") ||
+    name.includes("\0")
+  )
+    throw new Error("Invalid schedule record name");
+  const ref = "events/" + name;
+  return (mode: "create" | "writeAtomic", content: string) =>
+    officeFiles(office).state[mode](ref, Buffer.from(content));
 }
+export function bindSchedulePublication<F>(
+  workspace: Workspace,
+  registered: (office: OfficeAddress, installation: string) => boolean,
+  open: (dir: string, identity: string) => { publish(name: string, write: () => void): F },
+) {
+  const identity = disk.inodeId(lstatSync(workspace.stateDir, { bigint: true }));
+  return (
+    lookup: (
+      record: object,
+    ) => { office: OfficeAddress; owner: string; peer: string; installation: string } | undefined,
+  ) =>
+    (record: object) => {
+      const facts = lookup(record);
+      if (
+        !facts ||
+        !facts.owner ||
+        facts.owner !== facts.peer ||
+        !registered(facts.office, facts.installation)
+      )
+        throw new Error("No live private schedule registration");
+      const office = workspace.office(facts.office);
+      office.ensure();
+      const files = open(join(office.stateDir, "events"), identity);
+      return Object.freeze({
+        address: office.address,
+        publish(name: string, content: string) {
+          const live = lookup(record);
+          if (
+            !live ||
+            live.installation !== facts.installation ||
+            !registered(office.address, live.installation) ||
+            live.owner !== facts.owner ||
+            live.peer !== facts.peer ||
+            !sameOffice(live.office, office.address)
+          )
+            throw new Error("Schedule registration expired");
+          const write = scheduleRecordWriter(office, name);
+          return files.publish(name, () => write("create", content));
+        },
+      });
+    };
+}
+
 function bindFile(under: ReturnType<typeof pinEventDirectory>, filename: string) {
   if (basename(filename) !== filename || !filename.endsWith(".json"))
     throw new Error("Invalid event filename");
   const enter = <T>(consume: (file: string) => T) => under((dir) => consume(join(dir, filename)));
-  return enter((named) => {
-    const fd = openSync(named, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-    try {
+  return enter((named) =>
+    disk.withReader(named, (fd) => {
       const before = fstatSync(fd, { bigint: true });
-      if (
-        !before.isFile() ||
-        before.uid !== BigInt(process.getuid!()) ||
-        (before.mode & 0o022n) !== 0n ||
-        before.nlink !== 1n
-      )
+      if (!disk.safeStateFile(before))
         throw new UnsafeScheduleRecord(
           `mode ${(before.mode & 0o7777n).toString(8)}, uid ${before.uid}, links ${before.nlink}`,
         );
       const content = readFileSync(fd, "utf8");
-      const matches = (path: string) => {
-        const current = lstatSync(path, { bigint: true });
-        return (
-          current.dev === before.dev &&
-          current.ino === before.ino &&
-          current.ctimeNs === before.ctimeNs
-        );
-      };
+      const identity = disk.fileVersion(before);
+      const matches = (path: string) =>
+        disk.fileVersion(lstatSync(path, { bigint: true })) === identity;
       if (!matches(named)) throw new Error("Schedule record changed");
       return Object.freeze({
         content,
         size: Number(before.size),
         mtimeMs: Number(before.mtimeNs) / 1e6,
         registeredTime: new Date(Number(before.mtimeMs)).toISOString(),
-        identity: `${before.dev}:${before.ino}:${before.ctimeNs}`,
+        identity,
         current() {
           try {
             return enter(matches);
@@ -260,10 +289,8 @@ function bindFile(under: ReturnType<typeof pinEventDirectory>, filename: string)
           }
         },
       });
-    } finally {
-      closeSync(fd);
-    }
-  });
+    }),
+  );
 }
 
 function enterOfficeState(stateDir: string, identity: string, key: OfficeKey) {
@@ -287,8 +314,7 @@ export function copyRegisteredSessions(
       return copyStableSqlite(join(dir, OFFICE_SESSIONS_FILENAME), target);
     });
   } catch (error) {
-    if (!entered && error instanceof Error && "code" in error && error.code === "ENOENT")
-      return false;
+    if (!entered && errorCode(error) === "ENOENT") return false;
     throw error;
   }
 }
@@ -299,13 +325,7 @@ export function historyFootprint(stateDir: string, identity: string, key: Office
       const size = (leaf: string) => {
         const stat = lstatSync(join(dir, leaf), { throwIfNoEntry: false });
         if (!stat) return undefined;
-        if (
-          !stat.isFile() ||
-          stat.nlink !== 1 ||
-          stat.uid !== process.getuid?.() ||
-          stat.mode & 0o022 ||
-          !Number.isSafeInteger(stat.size)
-        )
+        if (!disk.safeStateFile(stat) || !Number.isSafeInteger(stat.size))
           throw Error("Unsafe history file");
         return stat.size;
       };
@@ -320,7 +340,7 @@ export function historyFootprint(stateDir: string, identity: string, key: Office
       return { chat, db, sidecars, total };
     });
   } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "ENOENT")
+    if (errorCode(error) === "ENOENT")
       return { chat: undefined, db: undefined, sidecars: 0, total: 0 };
     return undefined;
   }

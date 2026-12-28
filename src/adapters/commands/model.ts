@@ -1,66 +1,34 @@
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { isThinkingLevel, THINKING_LEVELS } from "../../settings/index.js";
-import { slashForms, matchCommand } from "./manifest.js";
+import { commandMatcher } from "./manifest.js";
 import type { CommandContext, CommandHandler, ModelRegistry, ParsedModelCommand } from "./types.js";
 import { replySummary } from "./utils.js";
 
 const QUOTED_THINKING_LEVELS = THINKING_LEVELS.map((level) => `\`${level}\``);
 const THINKING_LEVEL_CHOICES = `${QUOTED_THINKING_LEVELS.slice(0, -1).join("、")} 或 ${QUOTED_THINKING_LEVELS.at(-1)}`;
 
-const MODEL_COMMANDS = slashForms("model");
+const matchModel = commandMatcher("model");
 
 export function parseModelCommand(text: string): ParsedModelCommand | null {
-  const matched = matchCommand(text, MODEL_COMMANDS);
-  if (!matched) return null;
+  const args = matchModel(text);
+  if (!args) return null;
 
-  if (matched.args.length === 0) {
-    return {};
-  }
-
-  if (matched.args.length !== 1) {
-    return { error: "invalid_spec" };
-  }
-
-  const spec = matched.args[0];
-  if (spec === undefined) {
-    return { error: "invalid_spec" };
-  }
+  if (!args.length) return {};
+  const [spec] = args;
+  if (args.length !== 1 || spec === undefined) return { error: "invalid_spec" };
   const slash = spec.indexOf("/");
-  if (slash <= 0 || slash === spec.length - 1) {
-    return { error: "invalid_spec" };
-  }
+  if (slash <= 0 || slash === spec.length - 1) return { error: "invalid_spec" };
 
-  const modelSpec = spec.slice(slash + 1);
-  const parsedModel = parseModelThinkingLevel(modelSpec);
-  if (parsedModel.error) {
-    return { error: parsedModel.error };
-  }
-
+  const provider = spec.slice(0, slash);
+  const model = spec.slice(slash + 1);
+  const colon = model.lastIndexOf(":");
+  if (colon < 0) return { provider, model };
+  if (colon === 0 || colon === model.length - 1) return { error: "invalid_spec" };
+  const suffix = model.slice(colon + 1);
   return {
-    provider: spec.slice(0, slash),
-    ...parsedModel,
-  };
-}
-
-function parseModelThinkingLevel(modelSpec: string): {
-  model?: string;
-  modelCandidate?: string;
-  thinkingLevelCandidate?: string;
-  thinkingLevel?: ModelThinkingLevel;
-  error?: "invalid_spec";
-} {
-  const colon = modelSpec.lastIndexOf(":");
-  if (colon === 0 || colon === modelSpec.length - 1) {
-    return { error: "invalid_spec" };
-  }
-  if (colon < 0) {
-    return { model: modelSpec };
-  }
-
-  const suffix = modelSpec.slice(colon + 1);
-  return {
-    model: modelSpec.slice(0, colon),
-    modelCandidate: modelSpec,
+    provider,
+    model: model.slice(0, colon),
+    modelCandidate: model,
     thinkingLevelCandidate: suffix,
     thinkingLevel: isThinkingLevel(suffix) ? suffix : undefined,
   };
@@ -76,86 +44,54 @@ function formatModelSpec(
 
 const USAGE_EXAMPLE = "Example: `/pi-model anthropic/claude-sonnet-4-6:off`";
 
-type ModelSelection = { modelId: string; thinkingLevel?: ModelThinkingLevel } | { lines: string[] };
-
 export class ModelCommandHandler implements CommandHandler {
   constructor(private readonly modelRegistry: ModelRegistry) {}
   async tryHandle(context: CommandContext): Promise<boolean> {
     const parsed = parseModelCommand(context.commandText);
     if (!parsed) return false;
 
-    if (parsed.error) {
-      await replySummary(context, "Model", [
-        "無效的模型參數，請使用 `provider/model[:thinking]`。",
-        USAGE_EXAMPLE,
-      ]);
-      return true;
-    }
+    const lines = this.modelSummary(context, parsed);
+    if (lines) await replySummary(context, "Model", lines);
+    return true;
+  }
 
+  private modelSummary(context: CommandContext, parsed: ParsedModelCommand) {
+    if (parsed.error)
+      return ["無效的模型參數，請使用 `provider/model[:thinking]`。", USAGE_EXAMPLE];
     const settings = context.services.settings;
-    if (!settings) return true;
-    if (!parsed.provider || !parsed.model) {
+    if (!settings) return;
+    const { provider, model, modelCandidate } = parsed;
+    if (!provider || !model) {
       const current = settings.readModel();
-      await replySummary(context, "Model", [
+      return [
         `Current: \`${formatModelSpec(current.provider, current.model, current.thinkingLevel)}\``,
         "",
         "Usage: `/pi-model provider/model[:thinking]`",
         USAGE_EXAMPLE,
-      ]);
-      return true;
+      ];
     }
 
-    const selection = this.selectModel(parsed.provider, parsed.model, parsed);
-    if ("lines" in selection) {
-      await replySummary(context, "Model", selection.lines);
-      return true;
+    let modelId = modelCandidate ?? model;
+    let thinkingLevel: ModelThinkingLevel | undefined;
+    if (!this.modelRegistry.find(provider, modelId)) {
+      if (parsed.thinkingLevelCandidate && !parsed.thinkingLevel)
+        return [`未知的 thinking level，請使用 ${THINKING_LEVEL_CHOICES}。`, USAGE_EXAMPLE];
+      if (!modelCandidate || !this.modelRegistry.find(provider, model))
+        return [
+          `找不到模型：\`${formatModelSpec(provider, model, parsed.thinkingLevel)}\``,
+          "請確認 provider/model 名稱，或先在 pi models.json 註冊自訂模型。",
+        ];
+      modelId = model;
+      thinkingLevel = parsed.thinkingLevel;
     }
 
-    if (!context.services.runtime) {
-      await replySummary(context, "Model", [
-        "Model command is not configured correctly on the server. Please try again later.",
-      ]);
-      return true;
-    }
-
-    if (!settings.applyModel(parsed.provider, selection.modelId, selection.thinkingLevel)) {
-      await replySummary(context, "Model", [
-        "目前這個 conversation 有執行中的工作，請等它完成或先 `/stop` 後再切換模型。",
-      ]);
-      return true;
-    }
-
-    await replySummary(context, "Model", [
-      `Switched: \`${formatModelSpec(parsed.provider, selection.modelId, selection.thinkingLevel)}\``,
+    if (!context.services.runtime)
+      return ["Model command is not configured correctly on the server. Please try again later."];
+    if (!settings.applyModel(provider, modelId, thinkingLevel))
+      return ["目前這個 conversation 有執行中的工作，請等它完成或先 `/stop` 後再切換模型。"];
+    return [
+      `Switched: \`${formatModelSpec(provider, modelId, thinkingLevel)}\``,
       "下一則訊息會使用新模型。",
-    ]);
-    return true;
-  }
-
-  private selectModel(provider: string, model: string, parsed: ParsedModelCommand): ModelSelection {
-    const exactModelId = parsed.modelCandidate ?? model;
-    if (this.modelRegistry.find(provider, exactModelId)) return { modelId: exactModelId };
-
-    if (parsed.modelCandidate) {
-      const suffix = parsed.thinkingLevelCandidate;
-      if (suffix && !isThinkingLevel(suffix)) {
-        return {
-          lines: [`未知的 thinking level，請使用 ${THINKING_LEVEL_CHOICES}。`, USAGE_EXAMPLE],
-        };
-      }
-      if (this.modelRegistry.find(provider, model)) {
-        return {
-          modelId: model,
-          thinkingLevel: parsed.thinkingLevel,
-        };
-      }
-    }
-
-    return {
-      lines: [
-        `找不到模型：\`${formatModelSpec(provider, model, parsed.thinkingLevel)}\``,
-        "請確認 provider/model 名稱，或先在 pi models.json 註冊自訂模型。",
-      ],
-    };
+    ];
   }
 }

@@ -22,6 +22,21 @@ OpenConnector tools. [`src/main.ts`](../src/main.ts) wires the daemon together.
 3. The runtime sends output back to the original conversation or thread. Jobs
    and schedules resume from stored work rather than from the latest sender.
 
+## State and recovery
+
+| Question                                   | Owner                                                                                           | What must survive a restart?                                                                                                                    |
+| ------------------------------------------ | ----------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| Which installation can deliver this event? | [Native ingress](../src/runtime/native-ingress.ts)                                              | Rebind the verified installation, recovery route and reply planner before admitting live work. Never infer a route from the last sender.        |
+| Which work was admitted?                   | [Turn journal](../src/runtime/turn-journal.ts)                                                  | Persist the original occurrence, work and destination. Recheck ownership in the same transaction as each guarded mutation.                      |
+| Did the model answer?                      | [Pi submission](../src/harness/session.ts)                                                      | Read the original submission's outcome. An idle conversation or a later answer is not evidence about this request.                              |
+| Did the platform receive the result?       | [Reply outbox](../src/runtime/reply-outbox.ts) and [file outbox](../src/runtime/file-outbox.ts) | Distinguish pending delivery from an attempted write without confirmation. Never treat missing acknowledgement as permission to repeat a write. |
+| May this run use a personal account?       | [Vault](../src/vault/personal-vault.ts)                                                         | Revalidate the binding. A computer, a transcript or an old receipt is not a live grant.                                                         |
+
+On shutdown, stop admission and polling before draining work. Keep dependencies
+alive for existing work, then close private installs and the vault. A late
+[Slack recovery scan](../src/test/native-ingress.test.ts) must not install a
+listener or restart polling after shutdown begins.
+
 ## Conversation lifetime
 
 One office owns a main Pi conversation and one managed computer. A thread uses the same workspace and branches context at a registered, confirmed reply. An unverified root only imports the thread’s own chat. Each run of a recurring reminder is such a side conversation, started empty and answered in the main conversation ([ADR 0051](adr/0051-scheduled-run-sessions.md)). This is a context boundary, not filesystem isolation. A change of authorized mounts may require a replacement once the computer is free. Background job sandboxes are disposable, not additional user computers.

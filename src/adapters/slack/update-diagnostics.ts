@@ -2,7 +2,11 @@ import { recordDiagnosticEvent } from "../../observability/index.js";
 import { isRecord } from "../../unknown-values.js";
 import type { KnownBlock } from "@slack/types";
 
-const pending = new WeakMap<object, Map<string, { at: number; attempts: number }>>();
+interface UpdateFailure {
+  at: number;
+  attempts: number;
+}
+const pending = new WeakMap<object, Map<string, UpdateFailure>>();
 const MAX_PENDING = 128;
 const RETENTION_MS = 10 * 60_000;
 const ERROR_CODES = new Set([
@@ -47,6 +51,7 @@ function syntax(source: string) {
 }
 
 function shape(source: string, payload: { text: string; blocks: KnownBlock[] }) {
+  const tables = payload.blocks.filter((block) => block.type === "table").slice(0, 50);
   return {
     sourceLength: source.length,
     fallbackLength: payload.text.length,
@@ -59,14 +64,8 @@ function shape(source: string, payload: { text: string; blocks: KnownBlock[] }) 
       .filter((block) => block.type === "markdown")
       .slice(0, 50)
       .map((block) => block.text.length),
-    tableRows: payload.blocks
-      .filter((block) => block.type === "table")
-      .slice(0, 50)
-      .map((block) => block.rows.length),
-    tableMaxColumns: payload.blocks
-      .filter((block) => block.type === "table")
-      .slice(0, 50)
-      .map((block) => Math.max(0, ...block.rows.map((row) => row.length))),
+    tableRows: tables.map((block) => block.rows.length),
+    tableMaxColumns: tables.map((block) => Math.max(0, ...block.rows.map((row) => row.length))),
   };
 }
 
@@ -108,27 +107,24 @@ export function recordSlackUpdate(
   try {
     const { channel, ts } = target;
     const now = Date.now();
-    let failures = pending.get(owner);
-    if (failures)
-      for (const [key, value] of failures) {
-        if (now - value.at >= RETENTION_MS) failures.delete(key);
-      }
-    const key = `${channel}:${ts}`;
-    const previous = failures?.get(key);
-    if ("success" in outcome && !previous) return;
-    const attempts = (previous?.attempts ?? 0) + ("error" in outcome ? 1 : 0);
-    if ("error" in outcome) {
-      if (!failures) {
-        failures = new Map();
-        pending.set(owner, failures);
-      }
-      failures.delete(key);
-      failures.set(key, { at: now, attempts });
-      if (failures.size > MAX_PENDING) failures.delete(failures.keys().next().value!);
-    } else {
-      failures?.delete(key);
-    }
     const rejected = "error" in outcome;
+    const failures =
+      pending.get(owner) ?? (rejected ? new Map<string, UpdateFailure>() : undefined);
+    if (!failures) return;
+    for (const [key, value] of failures) {
+      if (now - value.at >= RETENTION_MS) failures.delete(key);
+    }
+    const key = `${channel}:${ts}`;
+    const previous = failures.get(key);
+    if (!rejected && !previous) return;
+    const attempts = (previous?.attempts ?? 0) + (rejected ? 1 : 0);
+    failures.delete(key);
+    if (rejected) {
+      failures.set(key, { at: now, attempts });
+      pending.set(owner, failures);
+      const oldest = failures.keys().next().value;
+      if (failures.size > MAX_PENDING && oldest !== undefined) failures.delete(oldest);
+    }
     recordDiagnosticEvent(
       rejected ? "slack.update.rejected" : "slack.update.recovered",
       {

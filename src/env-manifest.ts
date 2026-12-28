@@ -8,14 +8,17 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
-  readSync,
   realpathSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
-import { atomicWritePrivateFile } from "./file-guards.js";
-import { descriptorDirectory } from "./infrastructure/directory-descriptor.js";
+import {
+  atomicWritePrivateFile,
+  openDirectoryNoFollow,
+  withReadableFileNoFollow,
+} from "./file-guards.js";
+import { descriptorDirectory, readExact } from "./infrastructure/directory-descriptor.js";
 import { errorCode, isRecord } from "./unknown-values.js";
 
 export function loadMikanEnv(file: string, env: NodeJS.ProcessEnv = process.env): void {
@@ -33,219 +36,182 @@ export function loadMikanEnv(file: string, env: NodeJS.ProcessEnv = process.env)
 }
 
 export function readEnv(name: string): string | undefined {
-  const raw = process.env[name]?.trim();
-  if (raw) return raw;
-
-  const prefixed = process.env[`MIKAN_${name}`]?.trim();
-  return prefixed || undefined;
+  return readStandardEnv(name) ?? readStandardEnv(`MIKAN_${name}`);
 }
 
 export function readStandardEnv(name: string): string | undefined {
   return process.env[name]?.trim() || undefined;
 }
 
-export const ENV_MANIFEST: readonly EnvGroup[] = [
-  {
-    key: "slack",
-    title: "Slack",
-    kind: "platform",
-    vars: [
-      {
-        name: "SLACK_APP_TOKEN",
-        required: true,
-        secret: true,
-        doc: "Socket-mode app token (xapp-…)",
-      },
-      { name: "SLACK_BOT_TOKEN", required: true, secret: true, doc: "Bot token (xoxb-…)" },
-    ],
-  },
-  {
-    key: "telegram",
-    title: "Telegram",
-    kind: "platform",
-    vars: [{ name: "TELEGRAM_BOT_TOKEN", required: true, secret: true, doc: "BotFather token" }],
-  },
-  {
-    key: "discord",
-    title: "Discord",
-    kind: "platform",
-    vars: [{ name: "DISCORD_BOT_TOKEN", required: true, secret: true, doc: "Bot token" }],
-  },
-  {
-    key: "github",
-    title: "GitHub",
-    kind: "platform",
-    doc: "Issue/PR conversations as a bound GitHub account, driven by webhooks (needs LINK_PORT and github.repos in settings.json)",
-    vars: [
-      {
-        name: "GITHUB_AGENT_TOKEN",
-        required: true,
-        secret: true,
-        doc: "Fine-grained PAT of the agent account; mikan acts on GitHub only as it",
-      },
-      {
-        name: "GITHUB_WEBHOOK_SECRET",
-        required: true,
-        secret: true,
-        doc: "Secret of the webhook that delivers to <LINK_URL>/github/webhook",
-      },
-    ],
-  },
-  {
-    key: "llm",
-    title: "LLM providers",
+function envGroup(
+  key: string,
+  title: string,
+  variables: Record<string, string | Omit<EnvVarSpec, "name">>,
+  { folded, doc }: Pick<EnvGroup, "folded" | "doc"> = {},
+): EnvGroup {
+  return {
+    key,
+    title,
     kind: "feature",
-    vars: [
-      { name: "ANTHROPIC_API_KEY", secret: true, doc: "Anthropic API key" },
-      { name: "OPENAI_API_KEY", secret: true, doc: "OpenAI API key" },
-      {
-        name: "OPENROUTER_API_KEY",
-        secret: true,
-        doc: "OpenRouter API key (chat models routed through OpenRouter, and Jev's first choice in harness/jev.ts)",
-      },
-    ],
-  },
-  {
-    key: "link",
-    title: "Link/OAuth server",
-    kind: "feature",
-    doc: "Credential onboarding links, session view, and the Admin portal",
-    vars: [
-      { name: "LINK_URL", doc: "Externally visible base URL, e.g. https://mikan.example.com" },
-      { name: "LINK_PORT", doc: "Listen port (default 8181 when LINK_URL is set)" },
-      {
-        name: "LINK_HOST",
-        doc: "Listen address (default 127.0.0.1, for a reverse proxy on the same host)",
-      },
-      { name: "GITHUB_OAUTH_CLIENT_ID", doc: "GitHub OAuth app for /login linking" },
-      { name: "GITHUB_OAUTH_CLIENT_SECRET", secret: true, doc: "GitHub OAuth app secret" },
-      { name: "GOOGLE_CLOUD_SDK_CLIENT_ID", doc: "Google Cloud SDK OAuth client for /login" },
-      {
-        name: "GOOGLE_CLOUD_SDK_CLIENT_SECRET",
-        secret: true,
-        doc: "Google Cloud SDK OAuth secret",
-      },
-      {
-        name: "GOOGLE_CLOUD_SDK_OAUTH_SCOPES",
-        doc: "Scopes /login requests for Google Cloud SDK (space-separated)",
-      },
-      {
-        name: "GITHUB_OAUTH_SCOPES",
-        doc: "Scopes /login requests from GitHub (default repo read:user user:email read:org gist)",
-      },
-    ],
-  },
-  {
-    key: "openconnector",
-    title: "OpenConnector",
-    kind: "feature",
-    doc: "Optional personal accounts in DMs. Leave both variables unset to run without OpenConnector.",
-    vars: [
-      {
-        name: "OPENCONNECTOR_ENDPOINT",
-        doc: "OpenConnector MCP endpoint (https://oc.example.com/mcp); set LINK_URL for login links",
-      },
-      {
-        name: "OPENCONNECTOR_ADMIN_TOKEN",
-        secret: true,
-        doc: "Host-only admin token for personal OpenConnector access",
-      },
-    ],
-  },
-  {
-    key: "sandbox",
-    title: "Sandbox",
-    kind: "feature",
-    vars: [
-      {
-        name: "SANDBOX_NETWORK_POOL",
-        doc: "Reserved non-overlapping RFC1918 IPv4 CIDR (/16 through /28) for isolated /28 sandbox bridges. Default: 10.240.0.0/16.",
-      },
-      {
-        name: "CONTAINER_ENGINE",
-        doc: "Override the container engine for container:* and oci:* sandboxes; by default mikan uses the first of nerdctl, podman, docker that answers `info`",
-      },
-    ],
-  },
-  {
-    key: "observability",
-    title: "Observability",
-    kind: "feature",
-    vars: [
-      { name: "SENTRY_DSN", secret: true, doc: "Sentry DSN; Sentry is off while it is unset" },
-      {
-        name: "SENTRY_ENVIRONMENT",
-        deploy: false,
-        doc: "Sentry environment tag (default production)",
-      },
-      {
-        name: "SENTRY_TRACES_SAMPLE_RATE",
-        deploy: false,
-        doc: "Sentry trace sample rate, 0 to 1 (default 1; ignored with OTLP traces)",
-      },
-    ],
-  },
-  {
-    key: "otel",
-    title: "OpenTelemetry",
-    kind: "feature",
-    folded: true,
-    doc: "Standard OTEL_* exporter variables; mikan sends OTLP over HTTP/protobuf",
-    vars: [
-      { name: "OTEL_SDK_DISABLED", doc: "Set to true to disable OpenTelemetry" },
-      { name: "OTEL_SERVICE_NAME", doc: "OTLP service name (default mikan)" },
-      {
-        name: "OTEL_RESOURCE_ATTRIBUTES",
-        secret: true,
-        doc: "Comma-separated safe resource attrs",
-      },
-      { name: "OTEL_TRACES_EXPORTER", doc: "Trace exporter: otlp or none" },
-      { name: "OTEL_METRICS_EXPORTER", doc: "Metrics exporter: otlp or none" },
-      { name: "OTEL_EXPORTER_OTLP_ENDPOINT", secret: true, doc: "Base OTLP HTTP endpoint" },
-      { name: "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", secret: true, doc: "OTLP traces endpoint" },
-      { name: "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", secret: true, doc: "OTLP metrics endpoint" },
-      { name: "OTEL_EXPORTER_OTLP_HEADERS", secret: true, doc: "Shared OTLP auth headers" },
-      { name: "OTEL_EXPORTER_OTLP_TRACES_HEADERS", secret: true, doc: "OTLP trace headers" },
-      { name: "OTEL_EXPORTER_OTLP_METRICS_HEADERS", secret: true, doc: "OTLP metric headers" },
-      { name: "OTEL_EXPORTER_OTLP_PROTOCOL", doc: "OTLP protocol; http/protobuf supported" },
-      { name: "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL", doc: "Trace protocol override" },
-      { name: "OTEL_EXPORTER_OTLP_METRICS_PROTOCOL", doc: "Metric protocol override" },
-      { name: "OTEL_EXPORTER_OTLP_TIMEOUT", doc: "Shared OTLP timeout in milliseconds" },
-      { name: "OTEL_EXPORTER_OTLP_TRACES_TIMEOUT", doc: "Trace timeout in milliseconds" },
-      { name: "OTEL_EXPORTER_OTLP_METRICS_TIMEOUT", doc: "Metric timeout in milliseconds" },
-      { name: "OTEL_METRIC_EXPORT_INTERVAL", doc: "Metric export interval in milliseconds" },
-      { name: "OTEL_METRIC_EXPORT_TIMEOUT", doc: "Metric export timeout in milliseconds" },
-    ],
-  },
-];
-
-function movedToSettings(key: string): string {
-  return `set ${key} in ~/.mikan/settings.json`;
+    folded,
+    doc,
+    vars: Object.entries(variables).map(([name, variable]) =>
+      typeof variable === "string" ? { name, doc: variable } : Object.assign({ name }, variable),
+    ),
+  };
 }
 
-const NO_GITHUB_APP = "removed; GitHub runs as the account of GITHUB_AGENT_TOKEN";
+function secretVar(doc: string): Omit<EnvVarSpec, "name"> {
+  return { secret: true, doc };
+}
 
-const WORKSPACE_OAUTH = "retired; configure Google Workspace OAuth in OpenConnector";
+interface PlatformEnvGroup extends EnvGroup {
+  kind: "platform";
+  vars: (EnvVarSpec & { required: true; secret: true })[];
+}
+
+function platformEnv(
+  key: string,
+  title: string,
+  credentials: Record<string, string>,
+  doc?: string,
+): PlatformEnvGroup {
+  return {
+    key,
+    title,
+    kind: "platform",
+    doc,
+    vars: Object.entries(credentials).map(([name, description]) => ({
+      name,
+      required: true,
+      secret: true,
+      doc: description,
+    })),
+  };
+}
+
+export const PLATFORM_ENV_GROUPS: readonly PlatformEnvGroup[] = [
+  platformEnv("slack", "Slack", {
+    SLACK_APP_TOKEN: "Socket-mode app token (xapp-…)",
+    SLACK_BOT_TOKEN: "Bot token (xoxb-…)",
+  }),
+  platformEnv("telegram", "Telegram", { TELEGRAM_BOT_TOKEN: "BotFather token" }),
+  platformEnv("discord", "Discord", { DISCORD_BOT_TOKEN: "Bot token" }),
+  platformEnv(
+    "github",
+    "GitHub",
+    {
+      GITHUB_AGENT_TOKEN: "Fine-grained PAT of the agent account; mikan acts on GitHub only as it",
+      GITHUB_WEBHOOK_SECRET: "Secret of the webhook that delivers to <LINK_URL>/github/webhook",
+    },
+    "Issue/PR conversations as a bound GitHub account, driven by webhooks (needs LINK_PORT and github.repos in settings.json)",
+  ),
+];
+
+export const ENV_MANIFEST: readonly EnvGroup[] = [
+  ...PLATFORM_ENV_GROUPS,
+  envGroup("llm", "LLM providers", {
+    ANTHROPIC_API_KEY: secretVar("Anthropic API key"),
+    OPENAI_API_KEY: secretVar("OpenAI API key"),
+    OPENROUTER_API_KEY: secretVar(
+      "OpenRouter API key (chat models routed through OpenRouter, and Jev's first choice in harness/jev.ts)",
+    ),
+  }),
+  envGroup(
+    "link",
+    "Link/OAuth server",
+    {
+      LINK_URL: "Externally visible base URL, e.g. https://mikan.example.com",
+      LINK_PORT: "Listen port (default 8181 when LINK_URL is set)",
+      LINK_HOST: "Listen address (default 127.0.0.1, for a reverse proxy on the same host)",
+      GITHUB_OAUTH_CLIENT_ID: "GitHub OAuth app for /login linking",
+      GITHUB_OAUTH_CLIENT_SECRET: secretVar("GitHub OAuth app secret"),
+      GOOGLE_CLOUD_SDK_CLIENT_ID: "Google Cloud SDK OAuth client for /login",
+      GOOGLE_CLOUD_SDK_CLIENT_SECRET: secretVar("Google Cloud SDK OAuth secret"),
+      GOOGLE_CLOUD_SDK_OAUTH_SCOPES:
+        "Scopes /login requests for Google Cloud SDK (space-separated)",
+      GITHUB_OAUTH_SCOPES:
+        "Scopes /login requests from GitHub (default repo read:user user:email read:org gist)",
+    },
+    { doc: "Credential onboarding links, session view, and the Admin portal" },
+  ),
+  envGroup(
+    "openconnector",
+    "OpenConnector",
+    {
+      OPENCONNECTOR_ENDPOINT:
+        "OpenConnector MCP endpoint (https://oc.example.com/mcp); set LINK_URL for login links",
+      OPENCONNECTOR_ADMIN_TOKEN: secretVar(
+        "Host-only admin token for personal OpenConnector access",
+      ),
+    },
+    {
+      doc: "Optional personal accounts in DMs. Leave both variables unset to run without OpenConnector.",
+    },
+  ),
+  envGroup("sandbox", "Sandbox", {
+    SANDBOX_NETWORK_POOL:
+      "Reserved non-overlapping RFC1918 IPv4 CIDR (/16 through /28) for isolated /28 sandbox bridges. Default: 10.240.0.0/16.",
+    CONTAINER_ENGINE:
+      "Override the container engine for container:* and oci:* sandboxes; by default mikan uses the first of nerdctl, podman, docker that answers `info`",
+  }),
+  envGroup("observability", "Observability", {
+    SENTRY_DSN: secretVar("Sentry DSN; Sentry is off while it is unset"),
+    SENTRY_ENVIRONMENT: { deploy: false, doc: "Sentry environment tag (default production)" },
+    SENTRY_TRACES_SAMPLE_RATE: {
+      deploy: false,
+      doc: "Sentry trace sample rate, 0 to 1 (default 1; ignored with OTLP traces)",
+    },
+  }),
+  envGroup(
+    "otel",
+    "OpenTelemetry",
+    {
+      OTEL_SDK_DISABLED: "Set to true to disable OpenTelemetry",
+      OTEL_SERVICE_NAME: "OTLP service name (default mikan)",
+      OTEL_RESOURCE_ATTRIBUTES: secretVar("Comma-separated safe resource attrs"),
+      OTEL_TRACES_EXPORTER: "Trace exporter: otlp or none",
+      OTEL_METRICS_EXPORTER: "Metrics exporter: otlp or none",
+      OTEL_EXPORTER_OTLP_ENDPOINT: secretVar("Base OTLP HTTP endpoint"),
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: secretVar("OTLP traces endpoint"),
+      OTEL_EXPORTER_OTLP_METRICS_ENDPOINT: secretVar("OTLP metrics endpoint"),
+      OTEL_EXPORTER_OTLP_HEADERS: secretVar("Shared OTLP auth headers"),
+      OTEL_EXPORTER_OTLP_TRACES_HEADERS: secretVar("OTLP trace headers"),
+      OTEL_EXPORTER_OTLP_METRICS_HEADERS: secretVar("OTLP metric headers"),
+      OTEL_EXPORTER_OTLP_PROTOCOL: "OTLP protocol; http/protobuf supported",
+      OTEL_EXPORTER_OTLP_TRACES_PROTOCOL: "Trace protocol override",
+      OTEL_EXPORTER_OTLP_METRICS_PROTOCOL: "Metric protocol override",
+      OTEL_EXPORTER_OTLP_TIMEOUT: "Shared OTLP timeout in milliseconds",
+      OTEL_EXPORTER_OTLP_TRACES_TIMEOUT: "Trace timeout in milliseconds",
+      OTEL_EXPORTER_OTLP_METRICS_TIMEOUT: "Metric timeout in milliseconds",
+      OTEL_METRIC_EXPORT_INTERVAL: "Metric export interval in milliseconds",
+      OTEL_METRIC_EXPORT_TIMEOUT: "Metric export timeout in milliseconds",
+    },
+    {
+      folded: true,
+      doc: "Standard OTEL_* exporter variables; mikan sends OTLP over HTTP/protobuf",
+    },
+  ),
+];
 
 const RETIRED_ENV: readonly { name: string; note: string }[] = [
-  { name: "GOOGLE_WORKSPACE_CLI_CLIENT_ID", note: WORKSPACE_OAUTH },
-  { name: "GOOGLE_WORKSPACE_CLI_CLIENT_SECRET", note: WORKSPACE_OAUTH },
-  { name: "GOOGLE_WORKSPACE_CLI_OAUTH_SCOPES", note: WORKSPACE_OAUTH },
-  { name: "GITHUB_REPOS", note: movedToSettings("github.repos") },
-  { name: "GITHUB_PUBLIC_REPOS", note: movedToSettings("github.publicRepos") },
-  { name: "GITHUB_USERS", note: movedToSettings("github.users") },
-  {
-    name: "GITHUB_MIN_PERMISSION",
-    note: movedToSettings("github.minPermission"),
-  },
-  { name: "GITHUB_TRIGGERS", note: movedToSettings("github.triggers") },
-  {
-    name: "GITHUB_CAPABILITIES",
-    note: movedToSettings("github.capabilities"),
-  },
-  { name: "GITHUB_APP_ID", note: NO_GITHUB_APP },
-  { name: "GITHUB_APP_PRIVATE_KEY_PATH", note: NO_GITHUB_APP },
-  { name: "GITHUB_INSTALLATION_ID", note: NO_GITHUB_APP },
+  ...[
+    "GOOGLE_WORKSPACE_CLI_CLIENT_ID",
+    "GOOGLE_WORKSPACE_CLI_CLIENT_SECRET",
+    "GOOGLE_WORKSPACE_CLI_OAUTH_SCOPES",
+  ].map((name) => ({ name, note: "retired; configure Google Workspace OAuth in OpenConnector" })),
+  ...Object.entries({
+    GITHUB_REPOS: "repos",
+    GITHUB_PUBLIC_REPOS: "publicRepos",
+    GITHUB_USERS: "users",
+    GITHUB_MIN_PERMISSION: "minPermission",
+    GITHUB_TRIGGERS: "triggers",
+    GITHUB_CAPABILITIES: "capabilities",
+  }).map(([name, setting]) => ({ name, note: `set github.${setting} in ~/.mikan/settings.json` })),
+  ...["GITHUB_APP_ID", "GITHUB_APP_PRIVATE_KEY_PATH", "GITHUB_INSTALLATION_ID"].map((name) => ({
+    name,
+    note: "removed; GitHub runs as the account of GITHUB_AGENT_TOKEN",
+  })),
   {
     name: "OAUTH_SERVICES_JSON",
     note: "removed; /login offers the services in src/vault/credentials.ts",
@@ -260,9 +226,7 @@ const RETIRED_ENV: readonly { name: string; note: string }[] = [
   { name: "CLOUDFLARE_SANDBOX_TOKEN", note: "removed with the cloudflare sandbox" },
 ];
 
-export function retiredEnvWarnings(
-  env: (name: string) => string | undefined = (name) => process.env[name]?.trim() || undefined,
-): string[] {
+export function retiredEnvWarnings(env: EnvLookup = readStandardEnv): string[] {
   return RETIRED_ENV.flatMap(({ name, note }) =>
     [name, `MIKAN_${name}`]
       .filter((spelling) => env(spelling))
@@ -275,18 +239,14 @@ type EnvLookup = (name: string) => string | undefined;
 export function platformIsActive(key: string, env: EnvLookup = readEnv): boolean {
   const group = ENV_MANIFEST.find((candidate) => candidate.key === key);
   if (!group) throw new Error(`Unknown env-manifest group: ${key}`);
-  return group.vars.filter((spec) => spec.required).every((spec) => env(spec.name));
-}
-
-function platformRecipe(group: EnvGroup): string {
-  const required = group.vars.filter((spec) => spec.required).map((spec) => spec.name);
-  return `${group.title}: ${required.join(" + ")}`;
+  return group.vars.every((spec) => !spec.required || env(spec.name));
 }
 
 export function envSummaryLines(): string[] {
-  return ENV_MANIFEST.filter((group) => group.kind === "platform").map(
-    (group) => `  ${platformRecipe(group)}`,
-  );
+  return PLATFORM_ENV_GROUPS.map(({ title, vars }) => {
+    const names = vars.map(({ name }) => name);
+    return `  ${title}: ${names.join(" + ")}`;
+  });
 }
 
 export function noPlatformsMessage(): string {
@@ -396,12 +356,7 @@ function ownUid(): number | undefined {
 }
 
 function pinDir(path: string): PinnedDir {
-  let fd: number;
-  try {
-    fd = openSync(path, fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW);
-  } catch (error) {
-    throw new Error(`Expected a directory that is not a symbolic link: ${path}`, { cause: error });
-  }
+  const fd = openDirectoryNoFollow(path);
   const stat = fstatSync(fd);
   const uid = ownUid();
   if (uid !== undefined && stat.uid !== uid) {
@@ -439,13 +394,8 @@ function assertTrustedAncestors(root: string): void {
   const uid = ownUid();
   for (const ancestor of new Set([...ancestorsOf(lexical), physical, ...ancestorsOf(physical)])) {
     if (ancestor === lexical) continue;
-    let stat;
-    try {
-      stat = lstatSync(ancestor);
-    } catch (error) {
-      if (errorCode(error) === "ENOENT") continue;
-      throw error;
-    }
+    const stat = lstatIfPresent(ancestor);
+    if (!stat) continue;
     if (uid !== undefined && stat.uid !== 0 && stat.uid !== uid) {
       throw new Error(
         `${ancestor} is owned by another user; move ${root} under a directory you or root own`,
@@ -468,6 +418,15 @@ function pinnedPath(dir: PinnedDir, name: string): string {
   }
 }
 
+function lstatIfPresent(path: string) {
+  try {
+    return lstatSync(path);
+  } catch (error) {
+    if (errorCode(error) === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
 function assertUnmoved(dir: PinnedDir): void {
   let stat;
   try {
@@ -486,42 +445,27 @@ function readPrivateRecord(
   maxBytes = MAX_RECORD_BYTES,
 ): string | undefined {
   const path = pinnedPath(dir, name);
-  let fd: number;
-  try {
-    fd = openSync(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
-  } catch (error) {
-    if (errorCode(error) === "ENOENT") return undefined;
-    if (errorCode(error) === "ELOOP") {
-      throw new Error(`Refusing to follow a symbolic link: ${join(dir.path, name)}`, {
-        cause: error,
-      });
-    }
-    throw error;
-  }
-  try {
-    const stat = fstatSync(fd);
-    const uid = ownUid();
-    if (!stat.isFile() || stat.nlink !== 1)
-      throw new Error(`Expected a single regular file: ${join(dir.path, name)}`);
-    if (uid !== undefined && stat.uid !== uid) {
-      throw new Error(`${join(dir.path, name)} is not owned by this user`);
-    }
-    if (stat.mode & 0o077) throw new Error(`${join(dir.path, name)} is not private`);
-    if (stat.size > maxBytes) {
-      throw new Error(`Expected at most ${maxBytes} bytes: ${join(dir.path, name)}`);
-    }
-    const buffer = Buffer.alloc(stat.size);
-    let offset = 0;
-    while (offset < buffer.length) {
-      const count = readSync(fd, buffer, offset, buffer.length - offset, offset);
-      if (!count) throw Error("Private record truncated");
-      offset += count;
-    }
-    if (fstatSync(fd).size !== offset) throw Error("Private record changed");
-    return buffer.toString("utf-8");
-  } finally {
-    closeSync(fd);
-  }
+  const displayPath = join(dir.path, name);
+  return withReadableFileNoFollow(
+    path,
+    (fd) => {
+      const stat = fstatSync(fd);
+      const uid = ownUid();
+      if (!stat.isFile() || stat.nlink !== 1)
+        throw new Error(`Expected a single regular file: ${displayPath}`);
+      if (uid !== undefined && stat.uid !== uid) {
+        throw new Error(`${displayPath} is not owned by this user`);
+      }
+      if (stat.mode & 0o077) throw new Error(`${displayPath} is not private`);
+      if (stat.size > maxBytes) {
+        throw new Error(`Expected at most ${maxBytes} bytes: ${displayPath}`);
+      }
+      const buffer = readExact(fd, stat.size, "Private record truncated");
+      if (fstatSync(fd).size !== buffer.length) throw Error("Private record changed");
+      return buffer.toString("utf-8");
+    },
+    displayPath,
+  );
 }
 
 export function pinOperatorInstallation(stateDir: string, settingsName: string) {
@@ -554,12 +498,7 @@ export function pinOperatorInstallation(stateDir: string, settingsName: string) 
     inspectSettings() {
       checkOwner();
       const displayPath = join(dir.path, settingsName);
-      let stat;
-      try {
-        stat = lstatSync(pinnedPath(dir, settingsName));
-      } catch (error) {
-        if (errorCode(error) !== "ENOENT") throw error;
-      }
+      const stat = lstatIfPresent(pinnedPath(dir, settingsName));
       if (stat && (!stat.isFile() || stat.nlink !== 1 || stat.uid !== ownUid()))
         throw new Error("Unsafe operator settings file");
       return Object.freeze({ exists: !!stat, displayPath });
@@ -577,9 +516,16 @@ function publishNoReplace(dir: PinnedDir, name: string, content: string): void {
   assertUnmoved(dir);
 }
 
-function parseJson(text: string, path: string): unknown {
+function readPrivateJson(
+  dir: PinnedDir,
+  name: string,
+): { value: unknown; path: string } | undefined {
+  const path = join(dir.path, name);
+  const text = readPrivateRecord(dir, name);
+  if (text === undefined) return undefined;
   try {
-    return JSON.parse(text);
+    const value: unknown = JSON.parse(text);
+    return { value, path };
   } catch (error) {
     throw new Error(`Invalid migration record JSON at ${path}`, { cause: error });
   }
@@ -590,8 +536,10 @@ interface MigrationRecord {
   ids: ReadonlySet<string>;
 }
 
-function parseMigrationRecord(text: string, path: string): MigrationRecord {
-  const value = parseJson(text, path);
+function readMigrationRecord(state: PinnedDir): MigrationRecord | undefined {
+  const record = readPrivateJson(state, MIGRATION_RECORD_FILENAME);
+  if (!record) return undefined;
+  const { value, path } = record;
   if (!isRecord(value) || !Array.isArray(value.applied)) {
     throw new Error(`Invalid migration record at ${path}`);
   }
@@ -609,10 +557,9 @@ function parseMigrationRecord(text: string, path: string): MigrationRecord {
 }
 
 function workspaceInstallation(workspace: PinnedDir): string | undefined {
-  const path = join(workspace.path, WORKSPACE_BASELINE_FILENAME);
-  const text = readPrivateRecord(workspace, WORKSPACE_BASELINE_FILENAME);
-  if (text === undefined) return undefined;
-  const value = parseJson(text, path);
+  const record = readPrivateJson(workspace, WORKSPACE_BASELINE_FILENAME);
+  if (!record) return undefined;
+  const { value, path } = record;
   if (!isRecord(value) || typeof value.installation !== "string") {
     throw new Error(`Invalid workspace baseline at ${path}`);
   }
@@ -652,17 +599,12 @@ export function assertStateMigrated(
   const state = pinDir(stateDir);
   const pinned = [state];
   try {
-    try {
-      lstatSync(pinnedPath(state, ONBOARDING_LOCK_FILENAME));
+    if (lstatIfPresent(pinnedPath(state, ONBOARDING_LOCK_FILENAME))) {
       throw new Error(
         `Onboarding is in progress for ${stateDir}; wait for it, or remove ${join(stateDir, ONBOARDING_LOCK_FILENAME)} if none is running`,
       );
-    } catch (error) {
-      if (errorCode(error) !== "ENOENT") throw error;
     }
-    const recordPath = join(stateDir, MIGRATION_RECORD_FILENAME);
-    const text = readPrivateRecord(state, MIGRATION_RECORD_FILENAME);
-    const record = text === undefined ? undefined : parseMigrationRecord(text, recordPath);
+    const record = readMigrationRecord(state);
     if (!record || RELEASED_MIGRATION_IDS.some((id) => !record.ids.has(id))) {
       throw new Error(`State at ${stateDir} is not migrated: ${UNMIGRATED_STATE_MESSAGE}`);
     }

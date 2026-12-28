@@ -1,23 +1,20 @@
 import { githubGitRoute, gitRename } from "../github-smart-http.js";
-export interface GithubEgressRequest {
-  connect: string;
-  sni: string;
-  authority: string;
+interface RequestPayload {
   path: string;
   method: string;
   protocol?: string;
   headers?: Record<string, string>;
   body: Buffer;
 }
-interface UpstreamRequest {
+export interface GithubEgressRequest extends RequestPayload {
+  connect: string;
+  sni: string;
+  authority: string;
+}
+interface UpstreamRequest extends RequestPayload {
   submitted(): void;
   trackRevoke(revoke: () => Promise<void>): () => void;
   beforeSend(): Promise<boolean>;
-  path: string;
-  method: string;
-  protocol?: string;
-  headers?: Record<string, string>;
-  body: Buffer;
   signal: AbortSignal;
 }
 interface UpstreamReply {
@@ -60,6 +57,11 @@ const gitDisabled = () =>
   failure(
     422,
     "Git over HTTPS is not supported on this installation. Ask the operator to enable it.",
+  );
+const apiDisabled = () =>
+  failure(
+    422,
+    "GitHub API forwarding is not supported on this installation. Contact the operator.",
   );
 const answers: Record<number, string> = {
   403: "GitHub refused this request (403). The linked account may lack permission for it, or the repository may be archived or restricted by its organization.",
@@ -106,67 +108,6 @@ function unsuccessful(status: number, sent: boolean) {
     return failure(503, "GitHub is not answering right now. Try again later.");
   return failure(502, `GitHub request failed. ${githubRetryGuidance}`);
 }
-function computerLifetime({ instance, observe, owner }: GithubComputerOptions) {
-  const retired = new AbortController();
-  const signal = AbortSignal.any([retired.signal, owner.signal]);
-  const upstreamFence = new AbortController();
-  const upstreamSignal = AbortSignal.any([signal, upstreamFence.signal]);
-  let denial: typeof unavailable | undefined;
-  function fence(reason: typeof unavailable) {
-    denial ??= reason;
-    upstreamFence.abort();
-    return denial();
-  }
-  let grantSignal: AbortSignal | undefined;
-  const revocations = new Set<() => Promise<void>>();
-  const drain = () => Promise.all([...revocations].map((revoke) => revoke()));
-  signal.addEventListener(
-    "abort",
-    () => {
-      void drain().catch(() => undefined);
-    },
-    { once: true },
-  );
-  const close = () => {
-    retired.abort();
-  };
-  const present = async () => {
-    if (
-      signal.aborted ||
-      (await observe().catch(() => undefined)) !== instance ||
-      signal.aborted ||
-      !owner.current()
-    ) {
-      close();
-      return false;
-    }
-    return true;
-  };
-  const watch = (grant: GithubComputerGrant) => {
-    if (grantSignal) return grantSignal === grant.signal && !grantSignal.aborted;
-    grantSignal = grant.signal;
-    if (grantSignal.aborted) return false;
-    grantSignal.addEventListener("abort", () => fence(expired), { once: true, signal });
-    return true;
-  };
-  return {
-    signal,
-    close,
-    drain,
-    upstreamSignal,
-    revocations,
-    present,
-    watch,
-    fence,
-    get denial() {
-      return denial;
-    },
-    grantRevoked: () => grantSignal?.aborted === true,
-    get hadGrant() {
-      return !!grantSignal;
-    },
-  };
-}
 function uncertain(request: GithubEgressRequest): UpstreamReply {
   const message = "Write outcome unknown. Check GitHub before retrying.";
   if (request.sni !== "github.com" || !request.path.endsWith("/git-receive-pack"))
@@ -190,18 +131,67 @@ function uncertain(request: GithubEgressRequest): UpstreamReply {
     ),
   };
 }
+function computerPresence({ instance, observe, owner }: GithubComputerOptions) {
+  const retired = new AbortController();
+  const signal = AbortSignal.any([retired.signal, owner.signal]);
+  const revocations = new Set<() => Promise<void>>();
+  const drain = () => Promise.all([...revocations].map((revoke) => revoke()));
+  signal.addEventListener(
+    "abort",
+    () => {
+      void drain().catch(() => undefined);
+    },
+    { once: true },
+  );
+  const close = () => retired.abort();
+  const present = async () => {
+    if (
+      signal.aborted ||
+      (await observe().catch(() => undefined)) !== instance ||
+      signal.aborted ||
+      !owner.current()
+    ) {
+      close();
+      return false;
+    }
+    return true;
+  };
+  function trackRevoke(revoke: () => Promise<void>) {
+    revocations.add(revoke);
+    return () => revocations.delete(revoke);
+  }
+  async function retire() {
+    close();
+    await drain();
+  }
+  return { signal, close, retire, present, trackRevoke };
+}
+
+const gitResponse = /^application\/x-git-(?:receive|upload)-pack-(?:advertisement|result)$/;
 export function openGithubComputer(options: GithubComputerOptions) {
   const { owner } = options;
-  const lifetime = computerLifetime(options);
-  const { signal, close, drain, upstreamSignal, revocations, present, watch, fence } = lifetime;
+  const { signal, close, retire, present, trackRevoke } = computerPresence(options);
+  const upstreamFence = new AbortController();
+  const upstreamSignal = AbortSignal.any([signal, upstreamFence.signal]);
+  let denial: typeof unavailable | undefined;
+  function fence(reason: typeof unavailable) {
+    denial ??= reason;
+    upstreamFence.abort();
+    return denial();
+  }
+  let grantSignal: AbortSignal | undefined;
+  const watch = (grant: GithubComputerGrant) => {
+    if (grantSignal) return grantSignal === grant.signal && !grantSignal.aborted;
+    grantSignal = grant.signal;
+    if (grantSignal.aborted) return false;
+    grantSignal.addEventListener("abort", () => fence(expired), { once: true, signal });
+    return true;
+  };
   return {
     signal,
     close,
-    async retire() {
-      close();
-      await drain();
-    },
-    grantRevoked: lifetime.grantRevoked,
+    retire,
+    grantRevoked: () => grantSignal?.aborted === true,
     get needsReattachment() {
       return upstreamSignal.aborted;
     },
@@ -216,18 +206,12 @@ export function openGithubComputer(options: GithubComputerOptions) {
         if (!target) return unsupported();
         const { service, path } = target;
         if (!(await present())) return refused();
-        if (lifetime.denial) return lifetime.denial();
-        if (owner.gitSupported === false)
-          return service === "git"
-            ? gitDisabled()
-            : failure(
-                422,
-                "GitHub API forwarding is not supported on this installation. Contact the operator.",
-              );
+        if (denial) return denial();
+        if (owner.gitSupported === false) return service === "git" ? gitDisabled() : apiDisabled();
         const grant = await owner.grant();
         if (!(await present())) return refused();
         if (upstreamSignal.aborted) return fence(expired);
-        if (!grant) return lifetime.hadGrant ? fence(expired) : unavailable();
+        if (!grant) return grantSignal ? fence(expired) : unavailable();
         if (!watch(grant) || !grant.current()) return fence(expired);
         const forward = grant[service];
         if (!forward) return gitDisabled();
@@ -239,10 +223,7 @@ export function openGithubComputer(options: GithubComputerOptions) {
           protocol: request.protocol,
           headers: request.headers,
           signal: upstreamSignal,
-          trackRevoke(revoke) {
-            revocations.add(revoke);
-            return () => revocations.delete(revoke);
-          },
+          trackRevoke,
           submitted() {
             submittedWrite =
               !["GET", "HEAD"].includes(request.method) &&
@@ -268,10 +249,7 @@ export function openGithubComputer(options: GithubComputerOptions) {
         if (reply.status < 200 || reply.status >= 300)
           return unsuccessful(reply.status, submittedWrite);
         const contentType =
-          service === "git" &&
-          /^application\/x-git-(?:receive|upload)-pack-(?:advertisement|result)$/.test(
-            reply.contentType ?? "",
-          )
+          service === "git" && gitResponse.test(reply.contentType ?? "")
             ? reply.contentType
             : undefined;
         delivered = true;
@@ -283,7 +261,7 @@ export function openGithubComputer(options: GithubComputerOptions) {
             ? refused()
             : forwarded && !upstreamSignal.aborted
               ? failure(502, `GitHub request failed. ${githubRetryGuidance}`)
-              : fence(lifetime.denial ?? unavailable);
+              : fence(denial ?? unavailable);
       } finally {
         if (!delivered) reply?.cancel?.();
       }

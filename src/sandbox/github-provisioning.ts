@@ -1,3 +1,4 @@
+import { isInstanceId } from "./oci.js";
 import { SandboxBridges } from "./bridges.js";
 import { materializeWorkspace } from "../office/projection.js";
 import { openGithubComputer } from "./github-computer.js";
@@ -71,40 +72,42 @@ export class GithubComputerProvisioning {
     const entry = this.registrations.get(key);
     if (!entry || entry.computer.signal.aborted || entry.computer.grantRevoked()) return undefined;
     if (!entry.owner.current() || !entry.owner.linked()) return undefined;
-    if (entry.generation !== entry.owner.generation?.()) return undefined;
-    const read = (path: string) =>
-      entry.computer.dispatch({
-        connect: "api.github.com:443",
-        sni: "api.github.com",
-        authority: "api.github.com",
-        method: "GET",
-        path,
-        body: Buffer.alloc(0),
-      });
-    return { entry, read };
+    return entry.generation === entry.owner.generation?.() ? entry : undefined;
+  }
+  private read({ computer }: Registration, path: string) {
+    return computer.dispatch({
+      connect: "api.github.com:443",
+      sni: "api.github.com",
+      authority: "api.github.com",
+      method: "GET",
+      path,
+      body: Buffer.alloc(0),
+    });
   }
   async pullTitle(key: string, repository: string, number: string) {
-    const reply = await this.linked(key)?.read(`/repos/${repository}/pulls/${number}`);
+    const entry = this.linked(key);
+    const reply = await (entry && this.read(entry, `/repos/${repository}/pulls/${number}`));
     return reply && githubPullTitle(reply.status, reply.body, repository);
   }
   bindGuestEnv(key: string) {
     const initial = this.registrations.get(key);
     return async () => {
       if (!initial && !this.registrations.has(key)) return undefined;
-      const linked = this.linked(key);
+      const entry = this.linked(key);
       if (
         !initial ||
-        !linked ||
-        initial.owner !== linked.entry.owner ||
-        initial.generation !== linked.entry.generation ||
+        !entry ||
+        initial.owner !== entry.owner ||
+        initial.generation !== entry.generation ||
         initial.computer.grantRevoked()
       )
         throw new Error("GitHub account changed before command execution");
-      const { entry, read } = linked;
-      entry.account ??= read("/user").then((reply) => githubGuestAccount(reply.status, reply.body));
+      entry.account ??= this.read(entry, "/user").then((reply) =>
+        githubGuestAccount(reply.status, reply.body),
+      );
       const account = await entry.account.catch(() => undefined);
       if (!account) entry.account = undefined;
-      if (this.linked(key)?.entry !== entry)
+      if (this.linked(key) !== entry)
         throw new Error("GitHub account changed before command execution");
       return githubGuestEnv(entry.path, account);
     };
@@ -122,7 +125,7 @@ export class GithubComputerProvisioning {
     const [instance, running, started, endpoint, extra] = stamp.split("\t");
     const prefix = SandboxBridges.networkName(key) + "=";
     if (
-      !/^[a-f0-9]{64}$/.test(id) ||
+      !isInstanceId(id) ||
       instance !== id ||
       running !== "true" ||
       !Date.parse(started ?? "") ||

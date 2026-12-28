@@ -4,7 +4,7 @@ import { pinWorkspaceMounts } from "./mount-plan.js";
 import type { BoundSessionStorage, ConversationKind, OfficeAddress, Workspace } from "./types.js";
 
 import { pinSessionRoot } from "./session-root.js";
-import { boundCommandSettings, type SettingsInstruction } from "./command-settings.js";
+import { boundCommandSettings } from "./command-settings.js";
 import { bindChat, type BoundChat } from "./bound-chat.js";
 import { pinOfficeChat } from "./chat-file.js";
 import { openBlockKitStore } from "./blockkit-store.js";
@@ -16,15 +16,9 @@ type InstallStorage = <T>(
   forkPoint?: () => Readonly<{ parentInstance: string; entryId: string }> | undefined,
 ) => T;
 
-import type { WorkspaceProjection } from "./types.js";
+import type { WorkspaceProjection, AdmittedFacts, SettingsInstruction } from "./types.js";
 export type OfficeView = Readonly<{ address: Readonly<OfficeAddress>; kind: ConversationKind }>;
-export interface SlackBlockKitScope {
-  readonly installation: string;
-  readonly channel: string;
-  readonly thread: string | undefined;
-  confirmed(ts: string): void;
-  owns(ts: string): boolean;
-}
+export type SlackBlockKitScope = ReturnType<typeof openBlockKitStore>;
 export interface OfficeScope {
   commandSettings?(): ReturnType<typeof boundCommandSettings> | undefined;
   slackBlockKitStore(): SlackBlockKitScope;
@@ -34,22 +28,14 @@ export interface OfficeScope {
   workspaceProjection(): WorkspaceProjection;
 }
 
-interface OfficeFacts {
+interface OfficeFacts extends AdmittedFacts {
   instruction?: SettingsInstruction;
-  occurrence?: string;
-  threadId?: string;
   forkPoint?: () => Readonly<{ parentInstance: string; entryId: string }> | undefined;
-  installation?: string;
-  office: OfficeAddress;
   kind?: ConversationKind;
-  sessionKey?: string;
   work?: string;
 }
 
-interface Execution {
-  active: boolean;
-}
-const execution = new AsyncLocalStorage<Execution>();
+const execution = new AsyncLocalStorage<{ active: boolean }>();
 
 export function storedOfficeRecords(
   stateDir: string,
@@ -80,24 +66,6 @@ function commandSettingsAccess(
     });
   };
 }
-function admittedOfficeView(initial: OfficeFacts): OfficeView {
-  const address = Object.freeze({
-    platform: initial.office.platform,
-    conversationId: initial.office.conversationId,
-  });
-  return Object.freeze({ address, kind: initial.kind ?? "direct" });
-}
-function matchesRegistration(
-  current: OfficeFacts | undefined,
-  registration: { address: OfficeAddress; kind: ConversationKind | undefined },
-): current is OfficeFacts {
-  return (
-    !!current &&
-    current.kind === registration.kind &&
-    current.office.platform === registration.address.platform &&
-    current.office.conversationId === registration.address.conversationId
-  );
-}
 export function connectOfficeRecords<RecordHandle extends object>(
   lookup: (record: RecordHandle) => OfficeFacts | undefined,
   storage?: StorageBinding,
@@ -108,9 +76,12 @@ export function connectOfficeRecords<RecordHandle extends object>(
   ): Promise<Awaited<T>> {
     const initial = lookup(record);
     if (!initial) throw new Error("No live office registration");
-    const view = admittedOfficeView(initial);
-    const { address } = view;
-    const registration = { address, kind: initial.kind };
+    const address = Object.freeze({
+      platform: initial.office.platform,
+      conversationId: initial.office.conversationId,
+    });
+    const kind = initial.kind;
+    const view = Object.freeze({ address, kind: kind ?? "direct" });
     const projection = Object.freeze({}) as WorkspaceProjection;
     const handle = Object.freeze({}) as BoundSessionStorage;
     const invocation = { active: true };
@@ -120,7 +91,10 @@ export function connectOfficeRecords<RecordHandle extends object>(
         argumentCount !== 0 ||
         !invocation.active ||
         execution.getStore() !== invocation ||
-        !matchesRegistration(current, registration)
+        !current ||
+        current.kind !== kind ||
+        current.office.platform !== address.platform ||
+        current.office.conversationId !== address.conversationId
       )
         throw new Error("Office operation is outside the admitted work");
       return current;
@@ -131,7 +105,7 @@ export function connectOfficeRecords<RecordHandle extends object>(
     let chatFile: ReturnType<typeof pinOfficeChat> | undefined;
     try {
       if (storage?.workspace) {
-        const pinned = pinWorkspaceMounts(storage.workspace, registration);
+        const pinned = pinWorkspaceMounts(storage.workspace, { address, kind });
         mounts = pinned;
         chatFile = pinOfficeChat(storage.workspace, address);
         revoke = registerWorkspaceProjection(projection, () => {

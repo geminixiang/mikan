@@ -1,9 +1,6 @@
+import type { ChatTarget } from "./types.js";
 import { pinOfficeChat } from "./chat-file.js";
-import type { Workspace, OfficeAddress } from "./types.js";
-interface ConfirmedReplyOptions {
-  workspace: Workspace;
-  address: OfficeAddress;
-  identity: string;
+interface ConfirmedReplyOptions extends ChatTarget {
   id: string;
   check: () => void;
   user: string;
@@ -13,19 +10,9 @@ interface ConfirmedReplyOptions {
   sessionKey: string;
   threadTs?: string;
 }
-export function confirmedReply({
-  workspace,
-  address,
-  identity,
-  id,
-  check,
-  user,
-  displayName,
-  replyTo,
-  sessionKey,
-  threadTs,
-  suggestions,
-}: ConfirmedReplyOptions) {
+export function confirmedReply(options: ConfirmedReplyOptions) {
+  const { workspace, address, identity, id, check } = options;
+  const { user, displayName, replyTo, sessionKey, threadTs, suggestions } = options;
   return Object.freeze({
     id,
     append: function (text: string) {

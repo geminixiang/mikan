@@ -1,4 +1,9 @@
-interface VerifiedCommandSource<Handle extends object, Cause> {
+import type { LiveReceiptOptions, NativeReceiptEvidence } from "./types.js";
+
+interface VerifiedCommandSource<Handle extends object, Cause> extends Pick<
+  LiveReceiptOptions<Handle, Cause>,
+  "attestDM" | "bindAdmission"
+> {
   install(receive: (actual: Handle) => Promise<void>): void;
   delivery(actual: Handle):
     | {
@@ -9,19 +14,7 @@ interface VerifiedCommandSource<Handle extends object, Cause> {
         reply(link: string): Promise<void>;
       }
     | undefined;
-  evidence(actual: Handle):
-    | {
-        origin: string;
-        kind: string;
-        occurrence: string;
-        peer: string | null;
-        installation: string;
-        user: string;
-        office: { platform: string; conversationId: string };
-      }
-    | undefined;
-  attestDM(actual: Handle): Cause;
-  bindAdmission(actual: Handle): { admits(cause: Cause): boolean };
+  evidence: NativeReceiptEvidence<Handle>;
   causeOwner(
     cause: Cause,
   ): Readonly<{ platform: string; installation: string; user: string }> | undefined;

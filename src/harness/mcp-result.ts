@@ -99,14 +99,13 @@ export function boundMcpText(text: string, limits: McpTextLimits): BoundedMcpTex
   if (!parsed) {
     return fits(text, limits) ? { text } : { text: headTruncate(text, limits) };
   }
-  const compact = JSON.stringify(parsed.value);
-  if (fits(compact, limits)) return { text: compact };
+  let view = JSON.stringify(parsed.value);
+  if (fits(view, limits)) return { text: view };
   for (const level of DIGEST_LEVELS) {
-    const digested = JSON.stringify(digest(parsed.value, level));
-    if (fits(digested, limits)) return { text: digested, digest: true };
+    view = JSON.stringify(digest(parsed.value, level));
+    if (fits(view, limits)) return { text: view, digest: true };
   }
-  const smallest = JSON.stringify(digest(parsed.value, DIGEST_LEVELS.at(-1)!));
-  return { text: headTruncate(smallest, limits), digest: true };
+  return { text: headTruncate(view, limits), digest: true };
 }
 
 function compactMcpText(text: string): string {

@@ -1,3 +1,4 @@
+import { teamPlan } from "./team-plan.js";
 import type { TeamGitHubRead } from "./types.js";
 import { isRecord } from "../../unknown-values.js";
 
@@ -19,57 +20,21 @@ export function teamAction(request: TeamGitHubRead, app: unknown) {
     !/^T[A-Z0-9]+$/.test(installation)
   )
     throw Error("Invalid team GitHub request");
-  const [owner, repo] = repository.split("/");
+  const [owner = "", repo] = repository.split("/");
   const scope = `team:slack:${installation}`;
   const { action, permission } = reads[view];
-  if (
-    !isRecord(app) ||
-    app.id !== connection ||
-    app.service !== "github" ||
-    app.scope !== scope ||
-    app.status !== "active" ||
-    app.authType !== "custom_credential" ||
-    app.marketplace !== undefined ||
-    typeof app.providerAccountId !== "string" ||
-    app.providerAccountId.toLowerCase() !== owner!.toLowerCase() ||
-    typeof app.alias !== "string" ||
-    !app.alias ||
-    app.alias.trim() !== app.alias ||
-    !Array.isArray(app.scopes) ||
-    !app.scopes.includes(permission) ||
-    !app.scopes.every((p) => allowed.has(p))
-  )
-    throw Error("A read-only GitHub App installation is required");
-  const alias = app.alias;
   const input = view === "readme" ? { owner, repo } : { owner, repo, state: "open", perPage: 30 };
-  const body = JSON.stringify({
-    jsonrpc: "2.0",
-    id: 1,
-    method: "tools/call",
-    params: {
-      name: "execute_action",
-      arguments: { actionId: action, connectionName: alias, input },
-    },
-  });
-  return {
+  return teamPlan(app, {
     scope,
+    connection,
+    service: "github",
+    owner,
+    permission,
+    allowed,
     action,
-    body,
-    read(result: unknown) {
-      if (
-        !isRecord(result) ||
-        result.ok !== true ||
-        !isRecord(result.connection) ||
-        result.connection.id !== connection ||
-        result.connection.service !== "github" ||
-        result.connection.authType !== "custom_credential" ||
-        result.connection.connectionName !== alias ||
-        !isRecord(result.data)
-      )
-        throw Error("Unconfirmed GitHub App response");
-      return project(view, repository, result.data);
-    },
-  };
+    input,
+    render: (data) => project(view, repository, data),
+  });
 }
 function project(view: TeamGitHubRead["view"], repo: string, data: Record<string, unknown>) {
   const url = `https://github.com/${repo.toLowerCase()}/`;

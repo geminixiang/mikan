@@ -1,30 +1,29 @@
-import type { OfficeAddress } from "../office/types.js";
+import type {
+  BoundEventFiles,
+  ConversationKind,
+  OfficeAddress,
+  ScheduleScan,
+} from "../office/types.js";
 
-export type EventPayload = EventFilePayload;
-
-export interface RegisteredEventFile {
-  readonly content: string;
-  readonly size: number;
-  readonly mtimeMs: number;
-  readonly registeredTime: string;
-  readonly identity: string;
-  current(): boolean;
-  retire(): void;
-}
+export type RegisteredEventFile = ReturnType<BoundEventFiles["read"]>;
+export type EventScan = ScheduleScan<{
+  address: OfficeAddress;
+  record: { filename: string; file: RegisteredEventFile };
+}>;
 
 export interface EventRecord {
   filename: string;
-  payload: EventFilePayload;
+  payload: EventPayload;
   size: number;
   mtimeMs: number;
 }
 
 export interface EventStore {
   readonly address: OfficeAddress;
-  create(filename: string, payload: EventFilePayload): Promise<{ size: number }>;
-  list(): Promise<Array<Omit<EventRecord, "payload"> & { payload: EventFilePayload | null }>>;
+  create(filename: string, payload: EventPayload): Promise<{ size: number }>;
+  list(): Promise<Array<Omit<EventRecord, "payload"> & { payload: EventPayload | null }>>;
   read(filename: string): Promise<EventRecord>;
-  update(filename: string, payload: EventFilePayload): Promise<{ size: number }>;
+  update(filename: string, payload: EventPayload): Promise<{ size: number }>;
   delete(filename: string): Promise<void>;
 }
 
@@ -33,56 +32,30 @@ export interface EventScheduleSink {
   cancelRecord(address: OfficeAddress, filename: string): void;
 }
 
-type EventConversationKind = "direct" | "shared";
-
-type EventType = "immediate" | "one-shot" | "periodic";
-
 interface EventPayloadBase {
   platform?: string;
   conversationId: string;
-  conversationKind?: EventConversationKind;
+  conversationKind?: ConversationKind;
   userId?: string;
   text: string;
 }
 
-interface ImmediateEventPayload extends EventPayloadBase {
-  type: "immediate";
-}
+type EventTiming =
+  | { type: "immediate" }
+  | { type: "one-shot"; at: string }
+  | { type: "periodic"; schedule: string; timezone: string };
 
-interface OneShotEventPayload extends EventPayloadBase {
-  type: "one-shot";
-  at: string;
-}
+export type EventPayload = EventPayloadBase & EventTiming;
 
-interface PeriodicEventPayload extends EventPayloadBase {
-  type: "periodic";
-  schedule: string;
-  timezone: string;
-}
-
-export type EventFilePayload = ImmediateEventPayload | OneShotEventPayload | PeriodicEventPayload;
-
-export interface EventPayloadInput {
-  type: EventType;
-  platform?: string;
-  conversationId: string;
-  conversationKind?: EventConversationKind;
-  userId?: string;
-  text: string;
+export interface EventPayloadInput extends EventPayloadBase {
+  type: EventTiming["type"];
   at?: string;
   schedule?: string;
   timezone?: string;
 }
 
-interface ResolvedEventFields {
-  platform: string;
-  conversationKind: EventConversationKind;
-}
-
-export type MikanEvent =
-  | (ImmediateEventPayload & ResolvedEventFields)
-  | (OneShotEventPayload & ResolvedEventFields)
-  | (PeriodicEventPayload & ResolvedEventFields);
+export type MikanEvent = EventPayload &
+  Required<Pick<EventPayloadBase, "platform" | "conversationKind">>;
 
 export interface PeriodicEventInfo {
   platform: string;

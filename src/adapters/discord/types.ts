@@ -1,7 +1,4 @@
-import type { InstallNativeChat } from "../types.js";
-import type { BindNoticeTarget } from "../../runtime/types.js";
-import type { NativeEvent, PublicConnection } from "../types.js";
-import type { ConnectNativeSource } from "../types.js";
+import type { NativeChatOptions, NativeEvent } from "../types.js";
 import type {
   ApplicationCommandDataResolvable,
   Attachment,
@@ -19,7 +16,6 @@ import type { IncomingAttachment, RunAnswer } from "../../office/types.js";
 export interface DiscordEvent extends NativeEvent {
   parentMessageId?: string;
   type: "mention" | "dm";
-  userName?: string;
 }
 
 export interface DiscordTextPayload {
@@ -60,35 +56,32 @@ interface DiscordReplyOptions {
   ephemeral: boolean;
 }
 
-export interface DiscordCommandInteraction extends DiscordIncomingInteraction {
+interface DiscordInteraction extends DiscordIncomingInteraction {
   applicationId: string;
   id: string;
-  commandName: string;
   channelId: string;
-  createdTimestamp: number;
-  user: Pick<User, "id" | "username" | "bot">;
   channel: DiscordIncomingChannel | null;
+  inGuild(): boolean;
+  followUp(options: DiscordReplyOptions): Promise<unknown>;
+}
+
+export interface DiscordCommandInteraction extends DiscordInteraction {
+  commandName: string;
+  createdTimestamp: number;
+  user: DiscordIncomingMessage["author"];
   options: { getString(name: string): string | null };
   replied: boolean;
   deferred: boolean;
-  inGuild(): boolean;
   reply(options: DiscordReplyOptions): Promise<unknown>;
-  followUp(options: DiscordReplyOptions): Promise<unknown>;
   editReply(options: { content: string }): Promise<unknown>;
   deferReply(options: { ephemeral: boolean }): Promise<unknown>;
 }
 
-export interface DiscordButtonInteraction extends DiscordIncomingInteraction {
-  id: string;
-  applicationId: string;
+export interface DiscordButtonInteraction extends DiscordInteraction {
   customId: string;
-  channelId: string;
-  channel: DiscordIncomingChannel | null;
   user: Pick<User, "id" | "bot">;
   message: { id: string; channelId: string; author: Pick<User, "id"> };
-  inGuild(): boolean;
   deferUpdate(): Promise<unknown>;
-  followUp(options: DiscordReplyOptions): Promise<unknown>;
 }
 export interface DiscordIncomingInteraction {
   isButton?(): this is DiscordButtonInteraction;
@@ -130,15 +123,9 @@ export type InstallReceiptOffice = (
   ) => { channel: string; installation: string; direct: boolean } | undefined,
 ) => (actual: object) => DiscordReceiptOffice | undefined;
 
-export interface DiscordMessagingBotOptions {
+export interface DiscordMessagingBotOptions extends NativeChatOptions<DiscordClient> {
   claimInteraction?(id: string): boolean;
-  installIntake?: InstallNativeChat;
-  installNoticeTarget?: (bind: BindNoticeTarget) => void;
-  connectPublic?: PublicConnection;
-  token: string;
   installOffice?: InstallReceiptOffice;
-  client?: DiscordClient;
-  connectLive?: ConnectNativeSource;
 }
 
 export type DiscordResponseBot = Pick<

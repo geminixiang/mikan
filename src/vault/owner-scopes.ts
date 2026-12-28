@@ -1,12 +1,8 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { withImmediateTransaction } from "./private-database.js";
-interface OwnerIdentity {
-  platform: string;
-  installation: string;
-  user: string;
-}
-const ownerKey = (o: OwnerIdentity) => {
+import type { Owner } from "./types.js";
+const ownerKey = (o: Owner) => {
   if (!o.platform || !o.installation || !o.user) throw Error("Missing verified owner");
   return JSON.stringify([o.platform, o.installation, o.user]);
 };
@@ -37,8 +33,8 @@ export function ownerScopes(db: DatabaseSync, key: Uint8Array, issuer: string) {
   }
 
   return {
-    existing: (o: OwnerIdentity) => lookup(ownerKey(o)),
-    enroll(o: OwnerIdentity) {
+    existing: (o: Owner) => lookup(ownerKey(o)),
+    enroll(o: Owner) {
       const owner = ownerKey(o);
       return withImmediateTransaction(db, () => {
         let scope = lookup(owner);

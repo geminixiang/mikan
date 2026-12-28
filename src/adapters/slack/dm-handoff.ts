@@ -1,9 +1,11 @@
+import { actionsBlock, plainButton } from "./cards.js";
 import { randomUUID } from "node:crypto";
 import { WebAPIPlatformError, type WebClient } from "@slack/web-api";
 import type { KnownBlock } from "@slack/types";
 import type { HandoffRequest } from "../../runtime/dm-handoff.js";
 import { logWarning } from "../../log.js";
 import { errorMessage } from "../../unknown-values.js";
+import { escapeSlackText } from "./input.js";
 import { codePointEnd } from "../shared.js";
 
 const start = "mikan:handoff:start";
@@ -29,8 +31,6 @@ const section = (type: "mrkdwn" | "plain_text", text: string): KnownBlock => ({
   type: "section",
   text: { type, text: clip(text, 3000) },
 });
-const escaped = (text: string) =>
-  text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 const quoted = (text: string) => `> ${text.replaceAll(/[\n\r\v\f\u0085\u2028\u2029]+/g, "\n> ")}`;
 const startKey = ({ installation, channel, owner }: Route, occurrence: string) =>
   JSON.stringify([installation, channel, owner, occurrence]);
@@ -57,14 +57,11 @@ export class DmHandoffs {
   constructor(private readonly ports: Ports) {}
   private async offer(to: Route, blocks: KnownBlock[], actions: Record<string, string>, act: Act) {
     const value = randomUUID();
-    const elements = Object.entries(actions).map(([action_id, label]) => ({
-      type: "button" as const,
-      text: { type: "plain_text" as const, text: label },
-      action_id,
-      value,
-    }));
+    const elements = Object.entries(actions).map(([id, label]) =>
+      plainButton(label, id, { value }),
+    );
     const text = actions[start] ? "Continue your channel request here?" : "Post to the channel?";
-    const posted = [...blocks, { type: "actions" as const, elements }];
+    const posted = [...blocks, actionsBlock(...elements)];
     const entry: Pending = { ...to, blocks, actions, act, message: undefined, busy: false };
     hold(this.pending, value, entry);
     try {
@@ -205,7 +202,7 @@ export class DmHandoffs {
   }
   private offerReport(to: Route, { channel, thread_ts }: Started, title: string, url: string) {
     const { installation, owner } = to;
-    const link = `${escaped(title.replaceAll(/\s+/g, " "))}\n<${url}>`;
+    const link = `${escapeSlackText(title.replaceAll(/\s+/g, " "))}\n<${url}>`;
     const body = [section("mrkdwn", `Post this pull request to <#${channel}>?\n${link}`)];
     return this.offer(to, body, { [report]: "Post to the channel" }, async () => {
       if (!(await this.member(installation, channel, owner)))

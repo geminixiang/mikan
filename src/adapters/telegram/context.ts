@@ -3,12 +3,13 @@ import { isJobRunId } from "../../events/jobs.js";
 import type { ConversationResponder } from "../../runtime/types.js";
 import { deriveSessionKey } from "../../sessions/session-key.js";
 import { createProgressiveRenderer } from "../progressive-renderer.js";
+import { responseContext } from "../shared.js";
 import { suggestedReplyKeyboard, TELEGRAM_TAP_TS_PREFIX } from "./suggested-replies.js";
 import type { TelegramEvent, TelegramResponseBot } from "./types.js";
 
 import { responseParts, telegramTypingRefreshMs } from "../response-parts.js";
 
-import type { ConfirmChatReply } from "../types.js";
+import type { ConfirmChatReply, ProgressiveMessageWriter } from "../types.js";
 export function createTelegramResponder(
   event: TelegramEvent,
   bot: TelegramResponseBot,
@@ -20,17 +21,23 @@ export function createTelegramResponder(
 
   const sessionKey = deriveSessionKey(event);
   let confirmed: ReturnType<ConfirmChatReply> | undefined;
-  const post = async (text: string, keyboard?: InlineKeyboardMarkup): Promise<string> => {
-    const markup = keyboard ? [keyboard] : [];
-    const id =
-      replyToId !== null
-        ? await bot.postReply(chatId, replyToId, text, ...markup)
-        : await bot.postMessageRaw(chatId, text, ...markup);
-    confirmed = confirm?.(String(id));
-    return String(id);
-  };
+  function writer(...markup: [keyboard?: InlineKeyboardMarkup]): ProgressiveMessageWriter {
+    return {
+      post: async (text) => {
+        const keyboard = markup[0] ? markup : [];
+        const id =
+          replyToId !== null
+            ? await bot.postReply(chatId, replyToId, text, ...keyboard)
+            : await bot.postMessageRaw(chatId, text, ...keyboard);
+        confirmed = confirm?.(String(id));
+        return String(id);
+      },
+      update: (id, text) => bot.updateMessage(conversationId, id, text, ...markup),
+      postExtra: (text) => bot.postMessageRaw(chatId, text, ...markup),
+    };
+  }
 
-  const { responder } = createProgressiveRenderer({
+  return createProgressiveRenderer({
     label: "Telegram",
     ...responseParts.telegram,
     errorPrefix: "Error: ",
@@ -39,27 +46,13 @@ export function createTelegramResponder(
       send: () => bot.sendTyping(chatId),
       intervalMs: telegramTypingRefreshMs,
     },
-    responseErrorContext: (responseId) => ({
-      platform: "telegram",
-      conversationId,
+    responseErrorContext: (id) => ({
+      ...responseContext(event, sessionKey, id),
       chatId,
-      messageId: event.ts,
-      sessionKey,
-      responseMessageId: responseId,
       replyToId,
-      conversationKind: event.conversationKind,
     }),
-    post: (text) => post(text),
-    update: (id, text) => bot.updateMessage(conversationId, id, text),
-    postExtra: (text) => bot.postMessageRaw(chatId, text),
-    withSuggestions: (suggestions) => {
-      const keyboard = suggestedReplyKeyboard(suggestions, sessionKey);
-      return {
-        post: (text) => post(text, keyboard),
-        update: (id, text) => bot.updateMessage(conversationId, id, text, keyboard),
-        postExtra: (text) => bot.postMessageRaw(chatId, text, keyboard),
-      };
-    },
+    ...writer(),
+    withSuggestions: (suggestions) => writer(suggestedReplyKeyboard(suggestions, sessionKey)),
     delete: (id) => bot.deleteMessageRaw(chatId, Number(id)),
     logBotResponse: (text, id) => {
       if (confirmed?.id === id) confirmed.append(text);
@@ -69,7 +62,5 @@ export function createTelegramResponder(
       isJobRunId(event.ts) || event.ts.startsWith(TELEGRAM_TAP_TS_PREFIX)
         ? undefined
         : (emoji) => bot.addReaction(conversationId, event.ts, emoji),
-  });
-
-  return responder;
+  }).responder;
 }

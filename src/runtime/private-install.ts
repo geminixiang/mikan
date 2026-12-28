@@ -17,17 +17,13 @@ import {
 } from "../office/install-stage.js";
 import { createRelayLeaf } from "../sandbox/github-leaf.js";
 import { installRelay } from "../sandbox/install-relay.js";
-import { installCommand } from "../sandbox/installer.js";
+import { installCommand, type startInstaller } from "../sandbox/installer.js";
 import type { ContainerMount } from "../sandbox/types.js";
 import { errorMessage } from "../unknown-values.js";
 import type { InstallAdmission } from "../vault/personal-kernel.js";
 
 type Person = InstallAdmission["person"];
-interface Installer {
-  attach(path: string, signal: AbortSignal, failed: () => void): Promise<void>;
-  exec(argv: readonly string[], env: Record<string, string>): Promise<number>;
-  remove(): Promise<void>;
-}
+type Installer = Pick<Awaited<ReturnType<typeof startInstaller>>, "attach" | "exec" | "remove">;
 interface DownloadRequest {
   segments: readonly string[];
   maxBytes: number;
@@ -129,9 +125,9 @@ interface Session {
   office: { key: string; dir: string };
   stop: AbortController;
   signal: AbortSignal;
-  refused: { downloads: number };
+  refusedDownloads: number;
 }
-function admit(session: Session, source: URL) {
+function admit(session: Session, source: URL, deps: PrivateInstallDeps, limits: Limits) {
   const { target, approved, signal } = session;
   const [, project, repository] = source.pathname.split("/");
   const closers = new Set<() => Promise<void>>();
@@ -150,8 +146,34 @@ function admit(session: Session, source: URL) {
     },
   });
   return {
-    holder,
-    repository: [project ?? "", repository ?? ""] as const,
+    relay(scratch: string) {
+      const host = source.hostname;
+      const leaf = createRelayLeaf(host);
+      writeFileSync(join(scratch, "relay.crt"), leaf.cert);
+      let spent = 0;
+      return createServer(
+        installRelay({
+          host,
+          repository: [project ?? "", repository ?? ""],
+          leaf,
+          signal,
+          spend: (bytes) => (spent += bytes) <= limits.relayBytes,
+          download: async (segments, write, lifetime) => {
+            try {
+              await deps.downloadCloud(holder, {
+                segments,
+                maxBytes: limits.artifactBytes,
+                signal: lifetime,
+                write,
+              });
+            } catch (error) {
+              if (!lifetime.aborted) session.refusedDownloads++;
+              throw error;
+            }
+          },
+        }),
+      );
+    },
     async close() {
       grants.delete(holder);
       await Promise.allSettled([...closers].map((close) => close()));
@@ -191,41 +213,11 @@ function quietly(warning: string, cleanup: () => void) {
     log.logWarning(warning, errorMessage(error));
   }
 }
-interface RelayPlan {
-  session: Session;
-  grant: ReturnType<typeof admit>;
-  host: string;
-  scratch: string;
-  limits: Limits;
-  download(request: DownloadRequest): Promise<void>;
-}
-function relayServer({ session, grant, host, scratch, limits, download }: RelayPlan) {
-  const leaf = createRelayLeaf(host);
-  writeFileSync(join(scratch, "relay.crt"), leaf.cert);
-  let spent = 0;
-  return createServer(
-    installRelay({
-      host,
-      repository: grant.repository,
-      leaf,
-      signal: session.signal,
-      spend: (bytes) => (spent += bytes) <= limits.relayBytes,
-      download: async (segments, write, lifetime) => {
-        try {
-          await download({ segments, maxBytes: limits.artifactBytes, signal: lifetime, write });
-        } catch (error) {
-          if (!lifetime.aborted) session.refused.downloads++;
-          throw error;
-        }
-      },
-    }),
-  );
-}
 async function execute(session: Session, stage: Stage, deps: PrivateInstallDeps, limits: Limits) {
   const { target, signal, stop } = session;
   const source = parseInstallSource(target.source, target.manager);
   if (!source) return "start";
-  const grant = admit(session, source);
+  const grant = admit(session, source, deps, limits);
   let socketDir: string | undefined;
   let server: ReturnType<typeof createServer> | undefined;
   let installer: Installer | undefined;
@@ -236,9 +228,7 @@ async function execute(session: Session, stage: Stage, deps: PrivateInstallDeps,
   try {
     socketDir = mkdtempSync(join(tmpdir(), "mgi-"));
     const path = join(socketDir, "relay");
-    const download = (request: DownloadRequest) => deps.downloadCloud(grant.holder, request);
-    const { scratch } = stage;
-    server = relayServer({ session, grant, host: source.hostname, scratch, limits, download });
+    server = grant.relay(stage.scratch);
     server.listen(path);
     await once(server, "listening", { signal });
     installer = await deps.installer({
@@ -277,7 +267,7 @@ function commandFailure(session: Session, stage: Stage, exit: number) {
     const tail = readSmallTextFileNoFollowIfExists(join(stage.scratch, "install.log"), 1024 * 1024);
     log.logWarning(`Private install exited ${exit}`, tail?.text.slice(-2000) ?? "");
   });
-  return session.refused.downloads ? "download" : "command";
+  return session.refusedDownloads ? "download" : "command";
 }
 async function install(session: Session, deps: PrivateInstallDeps, limits: Limits) {
   const { target, approved, office } = session;
@@ -341,7 +331,7 @@ export function privateInstalls(deps: PrivateInstallDeps, overrides: Partial<Lim
       const { key } = office;
       const stop = new AbortController();
       const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(limits.deadlineMs)]);
-      const session = { target, approved, office, stop, signal, refused: { downloads: 0 } };
+      const session = { target, approved, office, stop, signal, refusedDownloads: 0 };
       const done = install(session, deps, limits)
         .catch(() => "start" as const)
         .then((outcome) => {

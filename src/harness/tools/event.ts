@@ -1,4 +1,4 @@
-import type { ToolRegistration } from "@earendil-works/pi-durable";
+import { defineTool } from "@earendil-works/pi-durable";
 import { type Static, Type } from "typebox";
 import type { ConversationKind } from "../../office/types.js";
 import {
@@ -9,57 +9,25 @@ import {
 } from "../../events/index.js";
 import type { EventPayload, EventStore } from "../../events/types.js";
 import * as log from "../../log.js";
+import { optionalString, choiceParameter, textToolResult } from "./host-fn-tool.js";
 
 const eventSchema = Type.Object({
   action: Type.Optional(
-    Type.Union(
-      [
-        Type.Literal("create"),
-        Type.Literal("list"),
-        Type.Literal("read"),
-        Type.Literal("update"),
-        Type.Literal("delete"),
-      ],
-      { description: "CRUD action. Defaults to create for backward compatibility." },
+    choiceParameter(
+      ["create", "list", "read", "update", "delete"],
+      "CRUD action. Defaults to create for backward compatibility.",
     ),
   ),
-  filename: Type.Optional(
-    Type.String({
-      description: "Event filename for read, update, or delete actions",
-    }),
-  ),
-  label: Type.Optional(
-    Type.String({
-      description: "Brief description of the event you're scheduling (shown to user)",
-    }),
-  ),
+  filename: optionalString("Event filename for read, update, or delete actions"),
+  label: optionalString("Brief description of the event you're scheduling (shown to user)"),
   type: Type.Optional(EventTypeSchema),
-  text: Type.Optional(
-    Type.String({
-      description:
-        "A self-contained task for the future run. Include the necessary context, tone, and constraints in the text itself.",
-    }),
+  text: optionalString(
+    "A self-contained task for the future run. Include the necessary context, tone, and constraints in the text itself.",
   ),
-  at: Type.Optional(
-    Type.String({
-      description: "ISO 8601 timestamp with offset, required for one-shot events",
-    }),
-  ),
-  schedule: Type.Optional(
-    Type.String({
-      description: "Cron schedule, required for periodic events",
-    }),
-  ),
-  timezone: Type.Optional(
-    Type.String({
-      description: "IANA timezone, required for periodic events",
-    }),
-  ),
-  filenamePrefix: Type.Optional(
-    Type.String({
-      description: "Optional filename prefix for the event file",
-    }),
-  ),
+  at: optionalString("ISO 8601 timestamp with offset, required for one-shot events"),
+  schedule: optionalString("Cron schedule, required for periodic events"),
+  timezone: optionalString("IANA timezone, required for periodic events"),
+  filenamePrefix: optionalString("Optional filename prefix for the event file"),
 });
 
 interface EventToolContext {
@@ -71,29 +39,20 @@ interface EventToolContext {
 
 type EventToolParams = Static<typeof eventSchema>;
 
-type EventToolResult = Awaited<ReturnType<ToolRegistration<typeof eventSchema>["execute"]>>;
-
-function textResult(text: string): EventToolResult {
-  return { output: [{ type: "text", text }], details: undefined };
-}
-
 const WRITE_VERBS = {
   create: { present: "Writing", past: "Wrote", infinitive: "write" },
   update: { present: "Updating", past: "Updated", infinitive: "update" },
 } as const;
 
-export function createEventTool(eventStore: EventStore): {
-  tool: ToolRegistration<typeof eventSchema>;
-  setEventContext: (context: EventToolContext) => void;
-} {
+export function createEventTool(eventStore: EventStore) {
   let eventContext: EventToolContext | null = null;
 
-  const tool: ToolRegistration<typeof eventSchema> = {
+  const tool = defineTool({
     name: "event",
     description:
       "CRUD tool for scheduled events owned by the current office. Other offices' events cannot be listed, read, changed, or deleted. On Slack and Telegram, events target the current DM, channel, or group without selecting the original thread or topic. Event text must be self-contained.",
     parameters: eventSchema,
-    execute: async (params: EventToolParams, _api, { abortSignal: signal }) => {
+    execute: async (params, _api, { abortSignal: signal }) => {
       signal?.throwIfAborted();
       if (!eventContext) {
         throw new Error("Event context not configured");
@@ -103,9 +62,9 @@ export function createEventTool(eventStore: EventStore): {
         eventStore.address.conversationId !== eventContext.conversationId
       )
         throw new Error("Event context does not match the current office");
-      return runEventAction(eventStore, params, eventContext);
+      return textToolResult(await runEventAction(eventStore, params, eventContext));
     },
-  };
+  });
 
   return {
     tool,
@@ -119,27 +78,22 @@ async function runEventAction(
   eventStore: EventStore,
   params: EventToolParams,
   context: EventToolContext,
-): Promise<EventToolResult> {
+): Promise<string> {
   const action = params.action ?? "create";
-  if (action === "list") return listEvents(eventStore, context);
+  if (action === "list") {
+    const events = await eventStore.list();
+    return JSON.stringify({ conversationId: context.conversationId, events }, null, 2);
+  }
   if (action === "read") {
     const event = await eventStore.read(requireFilename(params));
-    return textResult(JSON.stringify(event, null, 2));
+    return JSON.stringify(event, null, 2);
   }
   if (action === "delete") {
     const filename = requireFilename(params);
     await eventStore.delete(filename);
-    return textResult(`Deleted event ${filename}`);
+    return `Deleted event ${filename}`;
   }
   return writeEvent(eventStore, action, params, context);
-}
-
-async function listEvents(
-  eventStore: EventStore,
-  context: EventToolContext,
-): Promise<EventToolResult> {
-  const events = await eventStore.list();
-  return textResult(JSON.stringify({ conversationId: context.conversationId, events }, null, 2));
 }
 
 async function writeEvent(
@@ -147,7 +101,7 @@ async function writeEvent(
   action: "create" | "update",
   params: EventToolParams,
   context: EventToolContext,
-): Promise<EventToolResult> {
+): Promise<string> {
   const payload = buildToolEventPayload(params, context);
 
   const filename =
@@ -176,7 +130,7 @@ async function writeEvent(
     throw err;
   }
 
-  return textResult(formatEventWriteResult(action, filename, payload));
+  return formatEventWriteResult(action, filename, payload);
 }
 
 function buildToolEventPayload(params: EventToolParams, context: EventToolContext): EventPayload {
@@ -188,11 +142,8 @@ function buildToolEventPayload(params: EventToolParams, context: EventToolContex
   }
 
   const payload = buildEventPayload({
+    ...context,
     type: params.type,
-    platform: context.platform,
-    conversationId: context.conversationId,
-    conversationKind: context.conversationKind,
-    userId: context.userId,
     text: params.text,
     at: params.at,
     schedule: params.schedule,

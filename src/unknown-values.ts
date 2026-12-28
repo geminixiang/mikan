@@ -19,3 +19,7 @@ export function toJsonValue(input: unknown): JsonValue {
   const copy: JsonValue = JSON.parse(JSON.stringify(input));
   return copy;
 }
+
+export function rejectionReasons(results: readonly PromiseSettledResult<unknown>[]): unknown[] {
+  return results.flatMap((result) => (result.status === "rejected" ? [result.reason] : []));
+}

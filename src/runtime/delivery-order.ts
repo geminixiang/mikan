@@ -1,18 +1,6 @@
-interface Route {
-  platform?: unknown;
-  installation?: unknown;
-  office?: unknown;
-  peer?: unknown;
-  thread?: unknown;
-}
+import type { PrivateRoute } from "./types.js";
+type Route = Partial<Record<"platform" | "installation" | "office" | "peer" | "thread", unknown>>;
 
-interface PrivateRoute {
-  platform: string;
-  installation: string;
-  privateOfficeId: string;
-  privatePeerId: string;
-  replyThreadId: string | null;
-}
 export function privateDeliveryRoute(a: PrivateRoute) {
   return {
     platform: a.platform,

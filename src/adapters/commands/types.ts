@@ -1,8 +1,9 @@
 import type { Person } from "../../identity/types.js";
-import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
-import type { Api, Model } from "@earendil-works/pi-ai";
+import type { SlackAutoReplyMode } from "../../settings/types.js";
+import type { Api, Model, ModelThinkingLevel } from "@earendil-works/pi-ai";
 
 import type {
+  ConversationResponder,
   HandleCompactCommandOptions,
   MessagingInfo,
   MessagingBot,
@@ -18,7 +19,7 @@ interface CommandArgSpec {
   required: boolean;
 }
 
-export interface SlackSlashRoute {
+interface SlackSlashRoute {
   includeText?: boolean;
   thread?: boolean;
   privateCommand?: boolean;
@@ -46,26 +47,24 @@ interface CommandRuntimeBridge extends RunnerCacheControl {
   handleCompactCommand(options: HandleCompactCommandOptions): Promise<CompactOutcome>;
 }
 
+export type DesktopResult = { token: string } | "outdated-image" | "stopped";
+
 export interface CommandServices {
   issueSessionLink?(): string | undefined;
   settings?: {
     readModel(): { provider: string; model: string; thinkingLevel: ModelThinkingLevel };
     applyModel(provider: string, model: string, thinkingLevel?: ModelThinkingLevel): boolean;
-    autoReply(): "on" | "off" | "jev";
+    autoReply(): SlackAutoReplyMode;
   };
   runtime?: CommandRuntimeBridge;
-  openDesktop?(): Promise<{ token: string } | "outdated-image" | "stopped">;
+  openDesktop?(): Promise<DesktopResult>;
   adminTokenStore: AdminTokenStoreLike;
   portalBaseUrl?: string;
 }
 
 export interface CommandContext {
   bot: MessagingBot;
-  responder: {
-    setTyping(value: boolean): Promise<void>;
-    setWorking(value: boolean): Promise<void>;
-    respondDiagnostic(text: string, options?: { style?: "muted" | "error" }): Promise<void>;
-  };
+  responder: Pick<ConversationResponder, "setTyping" | "setWorking" | "respondDiagnostic">;
   platform: PlatformName;
   address: OfficeAddress;
   platformUserId: string;

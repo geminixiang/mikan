@@ -1,40 +1,22 @@
-import type { ToolRegistration } from "@earendil-works/pi-durable";
 import { Type } from "typebox";
-import { defineHostFnTool } from "../../../harness/tools/host-fn-tool.js";
-import type {
-  GithubPullRequest,
-  GithubReadFn,
-  GithubReadRequest,
-  GithubReadResult,
-} from "../types.js";
+import { defineGithubTool } from "./github-tool.js";
+import { githubReviewCommentTs } from "../ids.js";
+import { optionalString, choiceParameter } from "../../../harness/tools/host-fn-tool.js";
+import type { GithubPullRequest, GithubReadFn, GithubReadResult } from "../types.js";
 
 export const GITHUB_READ_TOOL = "github_read";
 
-const githubReadSchema = Type.Object({
-  action: Type.Union(
-    [
-      Type.Literal("pr"),
-      Type.Literal("pr_files"),
-      Type.Literal("pr_reviews"),
-      Type.Literal("issue"),
-      Type.Literal("comments"),
-      Type.Literal("list"),
-    ],
-    {
-      description:
-        "pr: PR metadata (state, base/head, diff stats). pr_files: changed files. " +
-        "pr_reviews: submitted reviews + open inline threads (with rc- ids for " +
-        "github_review_reply). issue: issue metadata. comments: recent conversation " +
-        "comments. list: issues/PRs in this repo.",
-    },
+export const githubReadSchema = Type.Object({
+  action: choiceParameter(
+    ["pr", "pr_files", "pr_reviews", "issue", "comments", "list"],
+    "pr: PR metadata (state, base/head, diff stats). pr_files: changed files. " +
+      "pr_reviews: submitted reviews + open inline threads (with rc- ids for " +
+      "github_review_reply). issue: issue metadata. comments: recent conversation " +
+      "comments. list: issues/PRs in this repo.",
   ),
-  state: Type.Optional(
-    Type.String({ description: "list only: open | closed | all (default open)." }),
-  ),
-  labels: Type.Optional(
-    Type.String({ description: "list only: comma-separated label names to filter by." }),
-  ),
-  creator: Type.Optional(Type.String({ description: "list only: filter by author login." })),
+  state: optionalString("list only: open | closed | all (default open)."),
+  labels: optionalString("list only: comma-separated label names to filter by."),
+  creator: optionalString("list only: filter by author login."),
 });
 
 const MAX_BODY_CHARS = 1000;
@@ -82,7 +64,7 @@ function formatReviews({
       const location = comment.line !== null ? `${comment.path}:${comment.line}` : comment.path;
       const count = replyCounts.get(comment.id) ?? 0;
       const replyNote = count ? ` (${count} repl${count === 1 ? "y" : "ies"})` : "";
-      return `rc-${comment.id} ${location} @${comment.user.login}${replyNote}: ${truncate(comment.body, MAX_REVIEW_BODY_CHARS)}`;
+      return `${githubReviewCommentTs(comment.id)} ${location} @${comment.user.login}${replyNote}: ${truncate(comment.body, MAX_REVIEW_BODY_CHARS)}`;
     });
   return [
     reviewLines.length ? `Reviews:\n${reviewLines.join("\n")}` : "No submitted reviews.",
@@ -143,11 +125,8 @@ function formatResult(result: GithubReadResult): string {
   }
 }
 
-export function createGithubReadTool(): {
-  tool: ToolRegistration<typeof githubReadSchema>;
-  setGithubReadFunction: (fn: GithubReadFn | null) => void;
-} {
-  const { tool, setFn } = defineHostFnTool<GithubReadFn, typeof githubReadSchema>({
+export function createGithubReadTool() {
+  const { tool, setFn } = defineGithubTool<GithubReadFn, typeof githubReadSchema>({
     name: GITHUB_READ_TOOL,
     description:
       "Read GitHub metadata for this repo: PR state/diff stats (pr), changed files " +
@@ -155,14 +134,7 @@ export function createGithubReadTool(): {
       "recent comments (comments) on this conversation’s issue or PR, or a filtered listing " +
       "(list) in the same repository. Only available in GitHub conversations.",
     parameters: githubReadSchema,
-    unavailable: `${GITHUB_READ_TOOL} is only available in GitHub conversations.`,
-    run: async (readFn, args) => {
-      const result = await readFn(args as GithubReadRequest);
-      return {
-        output: [{ type: "text" as const, text: formatResult(result) }],
-        details: undefined,
-      };
-    },
+    run: async (readFn, args) => formatResult(await readFn(args)),
   });
 
   return { tool, setGithubReadFunction: setFn };

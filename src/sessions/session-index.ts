@@ -6,6 +6,9 @@ import {
   defineDoc,
   ROOT_CONVERSATION_ID,
   type ConversationId,
+  type ConversationInit,
+  type Harness,
+  type Tx,
   type ConversationRecord,
 } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
@@ -37,6 +40,18 @@ export const SessionIndexDoc = defineDoc<SessionIndexState>({
   initial: () => ({ sessions: {} }),
   checkpointWhen: () => false,
 });
+
+export function writeSessionIndex(tx: Tx, key: string, record: SessionIndexRecord): Promise<void> {
+  return tx.doc(SessionIndexDoc).then((doc) => {
+    doc.sessions[key] = record;
+  });
+}
+
+export function startSession(harness: Harness, root: boolean, init: ConversationInit) {
+  return root
+    ? harness.root(context, { init })
+    : harness.createConversation({ ownership: { kind: "ownerless" }, init }, context);
+}
 
 export async function listIndex(
   index: Readonly<Record<string, SessionIndexRecord>>,

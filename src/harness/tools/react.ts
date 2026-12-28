@@ -1,6 +1,5 @@
-import type { ToolRegistration } from "@earendil-works/pi-durable";
 import { Type } from "typebox";
-import { defineHostFnTool } from "./host-fn-tool.js";
+import { defineHostFnTool, textToolResult } from "./host-fn-tool.js";
 
 export const REACT_TOOL = "react";
 
@@ -11,10 +10,7 @@ const reactSchema = Type.Object({
   }),
 });
 
-export function createReactTool(): {
-  tool: ToolRegistration<typeof reactSchema>;
-  setReactFunction: (fn: ((emoji: string) => Promise<void>) | null) => void;
-} {
+export function createReactTool() {
   const { tool, setFn } = defineHostFnTool<(emoji: string) => Promise<void>, typeof reactSchema>({
     name: REACT_TOOL,
     description:
@@ -23,10 +19,7 @@ export function createReactTool(): {
     unavailable: "Reactions are not supported in this conversation.",
     run: async (reactFn, { emoji }) => {
       await reactFn(emoji);
-      return {
-        output: [{ type: "text" as const, text: `Reacted with :${emoji.replace(/^:|:$/g, "")}:` }],
-        details: undefined,
-      };
+      return textToolResult(`Reacted with :${emoji.replace(/^:|:$/g, "")}:`);
     },
   });
 

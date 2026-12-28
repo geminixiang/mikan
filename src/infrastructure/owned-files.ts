@@ -7,16 +7,12 @@ import {
   linkSync,
   mkdirSync,
   openSync,
-  readSync,
   renameSync,
   unlinkSync,
-  writeSync,
+  writeFileSync,
 } from "node:fs";
-import {
-  checkDirectoryBinding,
-  descriptorDirectory,
-  openDirectoryNoLinks,
-} from "./directory-descriptor.js";
+import * as disk from "./directory-descriptor.js";
+import { errorCode } from "../unknown-values.js";
 import type { OwnedFileRead, OwnedFileWrite, OwnedFileAppend } from "./types.js";
 
 type Mode = "read" | "create" | "writeAtomic" | "append";
@@ -36,23 +32,14 @@ interface Pinned {
 }
 const SEGMENT = /^\w[\w.-]*$/;
 const MAX_BYTES = 1024 * 1024 * 1024;
-const DIRECTORY = C.O_RDONLY | C.O_DIRECTORY | C.O_NOFOLLOW;
-
-function isMissing(error: unknown) {
-  return error instanceof Error && "code" in error && error.code === "ENOENT";
-}
 function owned(fd: number, kind: "directory" | "file", forbidden: number) {
   const st = fstatSync(fd);
-  if (
-    (kind === "directory" ? !st.isDirectory() : !st.isFile() || st.nlink !== 1) ||
-    st.uid !== process.getuid?.() ||
-    (st.mode & forbidden) !== 0
-  )
+  if (!disk.safeStateEntry(st, kind, forbidden))
     throw new Error("Owned file storage is not private");
   return st;
 }
 function pin(root: string, forbidden: number): Pinned {
-  const fd = openDirectoryNoLinks(root);
+  const fd = disk.openDirectoryNoLinks(root);
   try {
     owned(fd, "directory", forbidden);
     return { root, fd, forbidden };
@@ -61,29 +48,21 @@ function pin(root: string, forbidden: number): Pinned {
     throw error;
   }
 }
-function openLeaf(path: string, flags: number) {
-  try {
-    return openSync(path, flags | C.O_NOFOLLOW | C.O_NONBLOCK, 0o600);
-  } catch (error) {
-    if (isMissing(error)) return undefined;
-    throw error;
-  }
-}
 function writeAll(file: number, bytes: Uint8Array) {
-  for (let n = 0; n < bytes.byteLength;) n += writeSync(file, bytes, n);
+  writeFileSync(file, bytes);
   fsyncSync(file);
 }
 function stage(dir: string, bytes: Uint8Array) {
   const temp = `${dir}/.mint-${randomUUID()}`;
   const file = openSync(temp, C.O_CREAT | C.O_EXCL | C.O_WRONLY | C.O_NOFOLLOW, 0o600);
-  try {
-    writeAll(file, bytes);
-  } catch (error) {
-    unlinkSync(temp);
-    throw error;
-  } finally {
-    closeSync(file);
-  }
+  disk.withDescriptor(file, (fd) => {
+    try {
+      writeAll(fd, bytes);
+    } catch (error) {
+      unlinkSync(temp);
+      throw error;
+    }
+  });
   return temp;
 }
 const LEGACY_JSON_LEAF = "*.json";
@@ -127,55 +106,22 @@ interface SubRoot {
   readonly depth: number;
   check(dir: number): void;
 }
-function walk<T>(
-  pinned: Pinned,
-  parts: readonly string[],
-  create: boolean,
-  operate: (dir: number, leaf: string) => T,
-  subRoot?: SubRoot,
-): T | undefined {
-  checkDirectoryBinding(pinned.root, pinned.fd);
-  owned(pinned.fd, "directory", pinned.forbidden);
-  const held: number[] = [];
+function openOwnedSubdirectory(path: string, mode: Mode) {
   try {
-    let dir = pinned.fd;
-    for (const part of parts.slice(0, -1)) {
-      const path = `${descriptorDirectory(dir)}/${part}`;
-      let next: number;
-      try {
-        next = openSync(path, DIRECTORY);
-      } catch (error) {
-        if (!isMissing(error)) throw error;
-        if (!create) return undefined;
-        mkdirSync(path, { mode: 0o700 });
-        next = openSync(path, DIRECTORY);
-      }
-      held.push(next);
-      owned(next, "directory", pinned.forbidden);
-      dir = next;
-      if (held.length === subRoot?.depth) subRoot.check(next);
-    }
-    return operate(dir, parts.at(-1)!);
-  } finally {
-    for (const each of held) closeSync(each);
+    return disk.openDirectory(path);
+  } catch (error) {
+    if (errorCode(error) !== "ENOENT") throw error;
+    if (mode === "read") return undefined;
+    mkdirSync(path, { mode: 0o700 });
+    return disk.openDirectory(path);
   }
 }
 function readLeaf(path: string, limit: number, forbidden: number) {
-  const file = openLeaf(path, C.O_RDONLY);
-  if (file === undefined) return undefined;
-  try {
-    const { size } = owned(file, "file", forbidden);
+  return disk.withReaderIfPresent(path, (fd) => {
+    const { size } = owned(fd, "file", forbidden);
     if (size > limit) throw new Error("Owned file read limit exceeded");
-    const bytes = Buffer.alloc(size);
-    for (let n = 0; n < size;) {
-      const got = readSync(file, bytes, n, size - n, n);
-      if (!got) throw new Error("Owned file truncated");
-      n += got;
-    }
-    return bytes;
-  } finally {
-    closeSync(file);
-  }
+    return disk.readExact(fd, size, "Owned file truncated");
+  });
 }
 function appendLeaf(path: string, bytes: Uint8Array, limit: number, forbidden: number) {
   const file = openSync(
@@ -183,49 +129,31 @@ function appendLeaf(path: string, bytes: Uint8Array, limit: number, forbidden: n
     C.O_WRONLY | C.O_APPEND | C.O_CREAT | C.O_NOFOLLOW | C.O_NONBLOCK,
     0o600,
   );
-  try {
-    if (owned(file, "file", forbidden).size + bytes.byteLength > limit)
+  disk.withDescriptor(file, (fd) => {
+    if (owned(fd, "file", forbidden).size + bytes.byteLength > limit)
       throw new Error("Owned file append limit exceeded");
-    writeAll(file, bytes);
-  } finally {
-    closeSync(file);
-  }
+    writeAll(fd, bytes);
+  });
 }
-function replaceLeaf(
-  dir: string,
-  leaf: string,
-  bytes: Uint8Array,
-  {
-    staging,
-    forbidden,
-    create,
-  }: { staging: Pinned | undefined; forbidden: number; create: boolean },
-) {
-  const target = `${dir}/${leaf}`;
-  const existing = openLeaf(target, C.O_RDONLY);
-  if (existing !== undefined) {
-    try {
-      owned(existing, "file", forbidden);
-    } finally {
-      closeSync(existing);
-    }
-  }
-  if (create) {
-    if (staging) checkDirectoryBinding(staging.root, staging.fd);
-    const temp = stage(staging ? descriptorDirectory(staging.fd) : dir, bytes);
-    try {
-      linkSync(temp, target);
-    } finally {
-      unlinkSync(temp);
-    }
-    return;
-  }
-  const temp = stage(dir, bytes);
+interface ReplaceOptions {
+  staging: Pinned | undefined;
+  forbidden: number;
+  mode: "create" | "writeAtomic";
+}
+function replaceLeaf(dir: string, target: string, bytes: Uint8Array, options: ReplaceOptions) {
+  const { staging, forbidden, mode } = options;
+  disk.withReaderIfPresent(target, (fd) => owned(fd, "file", forbidden));
+  if (staging) disk.checkDirectoryBinding(staging.root, staging.fd);
+  const temp = stage(staging ? disk.descriptorDirectory(staging.fd) : dir, bytes);
+  let renamed = false;
   try {
-    renameSync(temp, target);
-  } catch (error) {
-    unlinkSync(temp);
-    throw error;
+    if (mode === "create") linkSync(temp, target);
+    else {
+      renameSync(temp, target);
+      renamed = true;
+    }
+  } finally {
+    if (!renamed) unlinkSync(temp);
   }
 }
 
@@ -236,9 +164,9 @@ function pinnedSubRoot(prefix: string): SubRoot {
   return {
     depth: head.length,
     check(dir) {
-      const { dev, ino } = fstatSync(dir, { bigint: true });
-      identity ??= `${dev}:${ino}`;
-      if (identity !== `${dev}:${ino}`) throw new Error("Owned file sub-root changed");
+      const current = disk.inodeId(fstatSync(dir, { bigint: true }));
+      identity ??= current;
+      if (identity !== current) throw new Error("Owned file sub-root changed");
     },
   };
 }
@@ -254,80 +182,61 @@ export function bindOwnedFiles(root: string, rules: readonly Rule[], options: Bi
     throw error;
   }
   let closed = false;
-  function run<T>(
-    ref: string,
-    mode: Mode,
-    operate: (dir: string, leaf: string, rule: Rule) => T,
-    subRoot?: SubRoot,
-  ) {
-    const parts = ref.split("/");
-    const rule = permissions.find(
-      ({ pattern }) =>
-        pattern.length === parts.length &&
-        pattern.every((part, index) => matchesPart(part, parts[index]!)),
-    );
-    if (closed || !rule?.modes.includes(mode))
-      throw new Error("Owned file operation not permitted");
-    return walk(
-      pinned,
-      parts,
-      mode !== "read",
-      (dir, leaf) => {
-        const result = operate(descriptorDirectory(dir), leaf, rule);
-        if (mode !== "read") fsyncSync(dir);
-        return result;
-      },
-      subRoot,
-    );
-  }
-  function write(
-    ref: string,
-    bytes: Uint8Array,
-    mode: "create" | "writeAtomic",
-    subRoot?: SubRoot,
-  ) {
-    return run(
-      ref,
-      mode,
-      (dir, leaf, rule) => {
-        if (bytes.byteLength > rule.maxBytes) throw new Error("Owned file write limit exceeded");
-        replaceLeaf(dir, leaf, bytes, {
+  function operations(scope: (ref: string) => string, subRoot?: SubRoot) {
+    function run<T>(
+      ref: string,
+      mode: Mode,
+      operate: (dir: string, path: string, limit: number) => T,
+    ) {
+      const parts = scope(ref).split("/");
+      const rule = permissions.find(
+        ({ pattern }) =>
+          pattern.length === parts.length &&
+          pattern.every((part, index) => matchesPart(part, parts[index]!)),
+      );
+      if (closed || !rule?.modes.includes(mode))
+        throw new Error("Owned file operation not permitted");
+      disk.checkDirectoryBinding(pinned.root, pinned.fd);
+      owned(pinned.fd, "directory", pinned.forbidden);
+      return disk.withDirectoryDescendant(
+        pinned.fd,
+        parts.slice(0, -1),
+        (dir) => {
+          const base = disk.descriptorDirectory(dir);
+          const result = operate(base, `${base}/${parts.at(-1)!}`, rule.maxBytes);
+          if (mode !== "read") fsyncSync(dir);
+          return result;
+        },
+        (path) => openOwnedSubdirectory(path, mode),
+        (dir, depth) => {
+          owned(dir, "directory", pinned.forbidden);
+          if (depth === subRoot?.depth) subRoot.check(dir);
+        },
+      );
+    }
+    function write(ref: string, bytes: Uint8Array, mode: "create" | "writeAtomic") {
+      run(ref, mode, (dir, path, limit) => {
+        if (bytes.byteLength > limit) throw new Error("Owned file write limit exceeded");
+        replaceLeaf(dir, path, bytes, {
           staging: mode === "create" ? staging : undefined,
           forbidden: pinned.forbidden,
-          create: mode === "create",
+          mode,
         });
-      },
-      subRoot,
-    );
-  }
-  function operations(scope: (ref: string) => string, subRoot?: SubRoot) {
-    const files: OwnedFileRead & OwnedFileWrite & OwnedFileAppend = Object.freeze({
-      read: (ref: string) =>
-        run(
-          scope(ref),
-          "read",
-          (dir, leaf, rule) => readLeaf(`${dir}/${leaf}`, rule.maxBytes, pinned.forbidden),
-          subRoot,
-        ),
-      create: (ref: string, bytes: Uint8Array) => write(scope(ref), bytes, "create", subRoot),
-      writeAtomic: (ref: string, bytes: Uint8Array) =>
-        write(scope(ref), bytes, "writeAtomic", subRoot),
-      append: (ref: string, bytes: Uint8Array) =>
-        run(
-          scope(ref),
-          "append",
-          (dir, leaf, rule) => appendLeaf(`${dir}/${leaf}`, bytes, rule.maxBytes, pinned.forbidden),
-          subRoot,
-        ),
+      });
+    }
+    return Object.freeze<OwnedFileRead & OwnedFileWrite & OwnedFileAppend>({
+      read: (ref) => run(ref, "read", (_, path, limit) => readLeaf(path, limit, pinned.forbidden)),
+      create: (ref, bytes) => write(ref, bytes, "create"),
+      writeAtomic: (ref, bytes) => write(ref, bytes, "writeAtomic"),
+      append: (ref, bytes) =>
+        run(ref, "append", (_, path, limit) => appendLeaf(path, bytes, limit, pinned.forbidden)),
     });
-    return files;
-  }
-  function narrow(prefix: string) {
-    return operations((ref) => `${prefix}/${ref}`, pinnedSubRoot(prefix));
   }
   return {
     files: operations((ref) => ref),
-    narrow,
+    narrow(prefix: string) {
+      return operations((ref) => `${prefix}/${ref}`, pinnedSubRoot(prefix));
+    },
     close() {
       if (closed) return;
       closed = true;

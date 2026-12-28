@@ -1,14 +1,10 @@
-import type { InstallNativeChat } from "../types.js";
-import type { BindNoticeTarget } from "../../runtime/types.js";
-import type { NativeEvent, PublicConnection } from "../types.js";
-import type { ConnectNativeSource } from "../types.js";
+import type { NativeChatOptions, NativeEvent } from "../types.js";
 import type { Api, BotError } from "grammy";
 import type { CallbackQuery, Message } from "grammy/types";
 import type { TelegramMessagingBot } from "./bot.js";
 
 export interface TelegramEvent extends NativeEvent {
   type: "message" | "command";
-  userName?: string;
 }
 
 interface TelegramUpdate {
@@ -43,14 +39,8 @@ export interface TelegramClient {
   on(filter: "message" | "callback_query:data", handler: TelegramUpdateHandler): unknown;
 }
 
-export interface TelegramMessagingBotOptions {
-  installIntake?: InstallNativeChat;
-  installNoticeTarget?: (bind: BindNoticeTarget) => void;
-  connectPublic?: PublicConnection;
-  token: string;
-  client?: TelegramClient;
+export interface TelegramMessagingBotOptions extends NativeChatOptions<TelegramClient> {
   onPollingFailure?: (error: Error) => void;
-  connectLive?: ConnectNativeSource;
 }
 
 export type TelegramResponseBot = Pick<

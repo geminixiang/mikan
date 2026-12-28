@@ -1,4 +1,3 @@
-import type { Api, Model } from "@earendil-works/pi-ai";
 import { createAttachTool, normalizeAttachRuntimePath, readRuntimeFile } from "./attach.js";
 import { posix } from "node:path";
 import type { createEventTool } from "./event.js";
@@ -31,11 +30,7 @@ export function createMikanTools(
   event: ReturnType<typeof createEventTool>,
   sandboxController: Parameters<typeof createSandboxTool>[0],
   platform = platformToolBindings(),
-  imageGeneration?: {
-    model: Model<Api>;
-    getApiKey: () => Promise<string | undefined>;
-    outputDir: string;
-  },
+  imageGeneration?: Parameters<typeof createGenerateImageTool>[0],
 ): {
   tools: ToolRegistration[];
   bindRun: (ctx: MikanToolRunContext) => void;
@@ -43,22 +38,19 @@ export function createMikanTools(
   const { tool: attachTool, setUploadFunction } = createAttachTool();
   const imageTool = imageGeneration ? createGenerateImageTool(imageGeneration) : undefined;
   const { tool: reactTool, setReactFunction } = createReactTool();
-  const jevTool = createJevTool();
   const { tool: eventTool, setEventContext } = event;
-  const { tool: sandboxTool } = createSandboxTool(sandboxController);
-  const packTools = platform.packs.flatMap((pack) => pack.tools);
   return {
     tools: [
       ...createSandboxTools(),
       eventTool,
-      sandboxTool,
+      createSandboxTool(sandboxController).tool,
       attachTool,
       ...(imageTool ? [imageTool.tool] : []),
       reactTool,
-      jevTool,
+      createJevTool(),
       createWebFetchTool(),
       createSubagentTool(toolContext),
-      ...packTools,
+      ...platform.packs.flatMap((pack) => pack.tools),
     ].map(withSecretRedaction),
     bindRun: ({ message, responder, platformName, runtimeWorkspaceRoot }) => {
       const { address, userId } = message;

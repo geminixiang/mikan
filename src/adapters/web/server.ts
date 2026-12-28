@@ -5,13 +5,10 @@ import {
   handleDesktopUpgrade,
   type DesktopWebOptions,
 } from "./desktop/index.js";
-import type { MessagingBot } from "../../runtime/types.js";
-import type { PlatformName } from "../../office/types.js";
 import { resolveLinkBaseUrl } from "../../env-manifest.js";
 import * as log from "../../log.js";
 import { handleAdminRequest } from "./admin/portal.js";
 import type { AdminServices } from "./admin/types.js";
-import type { InMemoryAdminTokenStore } from "./admin/portal.js";
 import { readRawBody, requestBaseUrl } from "./portal-shell.js";
 import { handleSessionViewRequest } from "./session-view/portal.js";
 import type { SessionViewInteractiveOptions } from "./session-view/types.js";
@@ -26,17 +23,7 @@ interface StartWebServerOptions {
   enrollmentPage?: (req: Request) => Promise<Response>;
   sessionViewTokenStore?: InMemorySessionViewTokenStore;
   sessionViewInteractive?: SessionViewInteractiveOptions;
-  adminOptions?: {
-    readOffice: AdminServices["readOffice"];
-    withAdminOffice: AdminServices["withAdminOffice"];
-    mutateSkill: AdminServices["mutateSkill"];
-    adminTokenStore: InMemoryAdminTokenStore;
-    describeSkills: AdminServices["describeSkills"];
-    issueSessionLink?: AdminServices["issueSessionLink"];
-    officeSettings: AdminServices["officeSettings"];
-    botsByPlatform?: Partial<Record<PlatformName, MessagingBot>>;
-    schedules?: AdminServices["schedules"];
-  };
+  adminOptions?: Omit<AdminServices, "portalBaseUrl">;
   githubWebhook?: GithubWebhookOptions;
   desktop?: DesktopWebOptions;
 }
@@ -87,16 +74,8 @@ export function startWebServer(options: StartWebServerOptions): Server {
       if (
         adminOptions?.adminTokenStore &&
         (await handleAdminRequest(req, res, url, {
-          issueSessionLink: adminOptions.issueSessionLink,
-          adminTokenStore: adminOptions.adminTokenStore,
+          ...adminOptions,
           portalBaseUrl: resolveLinkBaseUrl() ?? undefined,
-          describeSkills: adminOptions.describeSkills,
-          readOffice: adminOptions.readOffice,
-          mutateSkill: adminOptions.mutateSkill,
-          withAdminOffice: adminOptions.withAdminOffice,
-          schedules: adminOptions.schedules,
-          officeSettings: adminOptions.officeSettings,
-          botsByPlatform: adminOptions.botsByPlatform,
         }))
       ) {
         return;

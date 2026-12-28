@@ -1,4 +1,4 @@
-import type { RecentLine } from "./types.js";
+import type { SlackRecentLine } from "../../office/types.js";
 
 export type SlackNameResolver = (userId: string) => string | undefined;
 
@@ -14,6 +14,6 @@ export function humanizeMentions(
   });
 }
 
-export function formatRecentScope(lines: RecentLine[]): string {
+export function formatRecentScope(lines: SlackRecentLine[]): string {
   return lines.length ? lines.map((l) => `- ${l.speaker}: ${l.text}`).join("\n") : "(none)";
 }

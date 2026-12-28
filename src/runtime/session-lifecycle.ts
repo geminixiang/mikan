@@ -4,6 +4,7 @@ import { officeKey } from "../office/index.js";
 import type { ConversationRuntimeState, SessionLifecycleOptions } from "./types.js";
 import { errorMessage } from "../unknown-values.js";
 
+type Materialize = (signal: AbortSignal) => Promise<ConversationRuntimeState>;
 const DEFAULT_MAX_SESSIONS = 500;
 const DEFAULT_IDLE_TIMEOUT_MS = 3_600_000;
 const MATERIALIZATION_ABORT_GRACE_MS = 5_000;
@@ -18,7 +19,7 @@ export class SessionLifecycle {
   private readonly transitions = new Map<string, Promise<void>>();
   private readonly queues = new Map<string, Promise<void>>();
   private readonly leases = new Map<string, number>();
-  private readonly settlementSessions = new Map<Promise<void>, string>();
+  private activeSettlements = 0;
   private readonly pendingConversationClears = new Set<string>();
   private readonly conversationGenerations = new Map<string, number>();
   private readonly maxSessions: number;
@@ -45,21 +46,13 @@ export class SessionLifecycle {
   async acquire(
     address: OfficeAddress,
     sessionKey: string,
-    materialize: (signal: AbortSignal) => Promise<ConversationRuntimeState>,
+    materialize: Materialize,
   ): Promise<{ state: ConversationRuntimeState; release: () => void }> {
     if (this.shuttingDown) throw new Error("Session lifecycle is shutting down");
     return this.transition(address, sessionKey, async () => {
       const state = await this.materializeExclusive(address, sessionKey, materialize);
-      const id = runtimeSessionId(address, sessionKey);
-      this.leases.set(id, (this.leases.get(id) ?? 0) + 1);
-      return { state, release: this.createLeaseRelease(id, address) };
+      return { state, release: this.hold({ address, sessionKey }) };
     });
-  }
-
-  private reusableState(id: string): ConversationRuntimeState | undefined {
-    const existing = this.states.get(id);
-    if (existing) existing.lastAccessedAt = this.now();
-    return existing;
   }
 
   private async publishMaterialized(
@@ -80,14 +73,17 @@ export class SessionLifecycle {
   private async materializeExclusive(
     address: OfficeAddress,
     sessionKey: string,
-    materialize: (signal: AbortSignal) => Promise<ConversationRuntimeState>,
+    materialize: Materialize,
   ): Promise<ConversationRuntimeState> {
     const id = runtimeSessionId(address, sessionKey);
     while (true) {
       if (this.shuttingDown) throw new Error("Session lifecycle is shutting down");
       await this.waitForClose(address, sessionKey);
-      const reusable = this.reusableState(id);
-      if (reusable) return reusable;
+      const reusable = this.states.get(id);
+      if (reusable) {
+        reusable.lastAccessedAt = this.now();
+        return reusable;
+      }
 
       const generation = this.generation(address);
       const state = await materialize(this.materializationAbort.signal);
@@ -95,59 +91,50 @@ export class SessionLifecycle {
     }
   }
 
-  private createLeaseRelease(id: string, address: OfficeAddress): () => void {
+  private hold(session: Pick<ConversationRuntimeState, "address" | "sessionKey">) {
+    const id = runtimeSessionId(session.address, session.sessionKey);
+    this.leases.set(id, (this.leases.get(id) ?? 0) + 1);
     let released = false;
     return () => {
       if (released) return;
       released = true;
-      this.releaseLease(id, address);
+      const count = this.leases.get(id) ?? 0;
+      if (count <= 1) this.leases.delete(id);
+      else this.leases.set(id, count - 1);
+      const { address } = session;
+      if (this.pendingConversationClears.has(officeKey(address))) this.clearConversation(address);
     };
   }
 
-  private releaseLease(id: string, address: OfficeAddress): void {
-    const count = this.leases.get(id) ?? 0;
-    if (count <= 1) this.leases.delete(id);
-    else this.leases.set(id, count - 1);
-    this.applyDeferredClear(address);
-  }
-
   settle(state: ConversationRuntimeState, work: () => Promise<void>): Promise<void> {
-    const id = runtimeSessionId(state.address, state.sessionKey);
-    this.leases.set(id, (this.leases.get(id) ?? 0) + 1);
+    const release = this.hold(state);
     state.running = true;
     state.stopRequested = false;
     state.turnCancellation = new AbortController();
     state.startedAt = this.now();
     state.lastActivityAt = this.now();
 
-    let settlement!: Promise<void>;
-    settlement = Promise.resolve()
+    const settlement = Promise.resolve()
       .then(work)
-      .finally(() => this.finishSettlement(state, settlement, id));
+      .finally(() => {
+        this.activeSettlements--;
+        if (state.runSettlement === settlement) {
+          state.runSettlement = undefined;
+          state.turnCancellation = undefined;
+        }
+        state.running = false;
+        state.startedAt = 0;
+        state.lastAccessedAt = this.now();
+        release();
+        this.evictIdle();
+      });
     state.runSettlement = settlement;
-    this.settlementSessions.set(settlement, id);
+    this.activeSettlements++;
     return settlement;
   }
 
-  private finishSettlement(
-    state: ConversationRuntimeState,
-    settlement: Promise<void>,
-    id: string,
-  ): void {
-    this.settlementSessions.delete(settlement);
-    if (state.runSettlement === settlement) {
-      state.runSettlement = undefined;
-      state.turnCancellation = undefined;
-    }
-    state.running = false;
-    state.startedAt = 0;
-    state.lastAccessedAt = this.now();
-    this.releaseLease(id, state.address);
-    this.evictIdle();
-  }
-
   settlementCount(): number {
-    return this.settlementSessions.size;
+    return this.activeSettlements;
   }
 
   async enqueue(
@@ -196,9 +183,14 @@ export class SessionLifecycle {
   }
 
   clearConversation(address: OfficeAddress): boolean {
-    if (this.hasActiveWork(address)) return false;
-    this.pendingConversationClears.delete(officeKey(address));
-    this.discardConversation(address);
+    const key = officeKey(address);
+    for (const state of this.states.values()) {
+      if (officeKey(state.address) === key && this.isStateActive(state)) return false;
+    }
+    this.pendingConversationClears.delete(key);
+    for (const state of Array.from(this.states.values())) {
+      if (officeKey(state.address) === key) this.discard(state);
+    }
     return true;
   }
 
@@ -206,31 +198,9 @@ export class SessionLifecycle {
     this.pendingConversationClears.add(officeKey(address));
   }
 
-  private applyDeferredClear(address: OfficeAddress): void {
-    const key = officeKey(address);
-    if (!this.pendingConversationClears.has(key) || this.hasActiveWork(address)) return;
-    this.pendingConversationClears.delete(key);
-    this.discardConversation(address);
-  }
-
-  private hasActiveWork(address: OfficeAddress): boolean {
-    const key = officeKey(address);
-    for (const state of this.states.values()) {
-      const id = runtimeSessionId(state.address, state.sessionKey);
-      if (officeKey(state.address) === key && this.isStateActive(id, state)) return true;
-    }
-    return false;
-  }
-
-  private isStateActive(id: string, state: ConversationRuntimeState): boolean {
-    return (this.leases.get(id) ?? 0) > 0 || state.running || state.runSettlement !== undefined;
-  }
-
-  private discardConversation(address: OfficeAddress): void {
-    const key = officeKey(address);
-    for (const state of Array.from(this.states.values())) {
-      if (officeKey(state.address) === key) this.discard(state.address, state.sessionKey);
-    }
+  private isStateActive(state: ConversationRuntimeState): boolean {
+    const id = runtimeSessionId(state.address, state.sessionKey);
+    return this.leases.has(id) || state.running || state.runSettlement !== undefined;
   }
 
   private generation(address: OfficeAddress): string {
@@ -259,15 +229,7 @@ export class SessionLifecycle {
 
   async discardAndWait(address: OfficeAddress, sessionKey: string): Promise<void> {
     const id = runtimeSessionId(address, sessionKey);
-    const state = this.states.get(id);
-    if (!state) {
-      await this.closing.get(id);
-      return;
-    }
-    this.states.delete(id);
-    const close = state.controls.dispose();
-    this.trackClosing(id, close);
-    await close;
+    await (this.removeState(id) ?? this.closing.get(id));
   }
 
   async waitForClose(address: OfficeAddress, sessionKey: string): Promise<void> {
@@ -275,13 +237,9 @@ export class SessionLifecycle {
   }
 
   async closeAll(): Promise<void> {
-    const detached = this.detachedSessionIds();
-    if (detached.size > 0) {
-      log.logInfo(`Leaving ${detached.size} runs to continue after restart`);
-    }
-    const states = Array.from(this.states.entries()).flatMap(([id, state]) =>
-      detached.has(id) ? [] : [state],
-    );
+    const states = Array.from(this.states.values()).filter((state) => !detached(state));
+    const continuing = this.states.size - states.length;
+    if (continuing) log.logInfo(`Leaving ${continuing} runs to continue after restart`);
     this.states.clear();
     for (const state of states) {
       const id = runtimeSessionId(state.address, state.sessionKey);
@@ -290,43 +248,44 @@ export class SessionLifecycle {
     await Promise.all(this.closing.values());
   }
 
-  private discard(address: OfficeAddress, sessionKey: string): void {
-    const id = runtimeSessionId(address, sessionKey);
-    const state = this.states.get(id);
-    if (!state) return;
-    this.states.delete(id);
-    const close = state.controls.dispose();
-    this.trackClosing(id, close);
+  private discard({ address, sessionKey }: ConversationRuntimeState): void {
+    const close = this.removeState(runtimeSessionId(address, sessionKey));
+    if (!close) return;
     close.catch((err: unknown) => {
       log.logWarning(`Runner dispose failed: ${sessionKey}`, errorMessage(err));
     });
   }
 
-  private trackClosing(id: string, close: Promise<void>): void {
+  private removeState(id: string) {
+    const state = this.states.get(id);
+    if (!state) return;
+    this.states.delete(id);
+    return this.trackClosing(id, state.controls.dispose());
+  }
+
+  private trackClosing(id: string, close: Promise<void>) {
     this.closing.set(id, close);
     const clear = () => {
       if (this.closing.get(id) === close) this.closing.delete(id);
     };
     void close.then(clear, clear);
+    return close;
   }
 
   evictIdle(): void {
     const now = this.now();
     for (const state of Array.from(this.states.values())) {
-      const id = runtimeSessionId(state.address, state.sessionKey);
-      if (!this.isStateActive(id, state) && now - state.lastAccessedAt > this.idleTimeoutMs) {
-        this.discard(state.address, state.sessionKey);
+      if (!this.isStateActive(state) && now - state.lastAccessedAt > this.idleTimeoutMs) {
+        this.discard(state);
       }
     }
     if (this.states.size <= this.maxSessions) return;
 
     const idle = Array.from(this.states.values())
-      .filter(
-        (state) => !this.isStateActive(runtimeSessionId(state.address, state.sessionKey), state),
-      )
+      .filter((state) => !this.isStateActive(state))
       .toSorted((left, right) => left.lastAccessedAt - right.lastAccessedAt);
     const toEvict = this.states.size - this.maxSessions;
-    for (const state of idle.slice(0, toEvict)) this.discard(state.address, state.sessionKey);
+    for (const state of idle.slice(0, toEvict)) this.discard(state);
   }
 
   async shutdown(timeoutMs: number): Promise<void> {
@@ -334,8 +293,7 @@ export class SessionLifecycle {
     this.shuttingDown = true;
     const materializationDeadline = Date.now() + MATERIALIZATION_ABORT_GRACE_MS;
     this.materializationAbort.abort(new Error("Session lifecycle is shutting down"));
-    const timeout = Date.now() + timeoutMs;
-    await this.waitForActiveWork(timeout, 500);
+    await this.waitForActiveWork(Date.now() + timeoutMs, 500);
 
     if (this.activeWorkCount() > 0) {
       log.logWarning(
@@ -383,19 +341,12 @@ export class SessionLifecycle {
   }
 
   private activeWorkCount(): number {
-    const sessionIds = new Set(this.leases.keys());
-    for (const sessionId of this.settlementSessions.values()) {
-      sessionIds.add(sessionId);
-    }
-    for (const sessionId of this.detachedSessionIds()) sessionIds.delete(sessionId);
-    return sessionIds.size;
+    let count = 0;
+    for (const id of this.leases.keys()) if (!detached(this.states.get(id))) count++;
+    return count;
   }
+}
 
-  private detachedSessionIds(): Set<string> {
-    const ids = new Set<string>();
-    for (const [id, state] of this.states) {
-      if (state.running && state.detachOnShutdown) ids.add(id);
-    }
-    return ids;
-  }
+function detached(state?: ConversationRuntimeState) {
+  return state?.running && state.detachOnShutdown;
 }

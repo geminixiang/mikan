@@ -1,61 +1,52 @@
 import type { CommandManifestEntry } from "./types.js";
 
-export const COMMAND_MANIFEST: readonly CommandManifestEntry[] = [
-  {
-    name: "login",
-    description: "Manage optional personal accounts in your DM",
+interface SlashOptions extends Pick<
+  CommandManifestEntry,
+  "arg" | "bare" | "telegramCommand" | "slackRoute"
+> {
+  slackOnly?: boolean;
+  slackAlias?: string;
+}
+
+function slash<Name extends string>(name: Name, description: string, options: SlashOptions = {}) {
+  const { slackOnly, slackAlias, slackRoute, ...fields } = options;
+  return {
+    name,
+    description,
+    ...fields,
+    ...(slackAlias && { aliases: [slackAlias] }),
+    slackCommand: `/pi-${slackAlias ?? name}`,
+    slackRoute: { ...(fields.arg && { includeText: true }), ...slackRoute },
+    ...(slackOnly ? {} : { discord: true, telegramMenu: {} }),
+  };
+}
+
+const entries = [
+  slash("login", "Manage optional personal accounts in your DM", {
     arg: {
       name: "service",
       description: "Service to connect, or forget <service> to remove only Mikan’s access",
       required: false,
     },
-    slackCommand: "/pi-login",
-    slackRoute: { includeText: true, privateCommand: true },
-    discord: true,
-    telegramMenu: {},
-  },
-  {
-    name: "session",
-    description: "Open the current session in the web viewer",
+    slackRoute: { privateCommand: true },
+  }),
+  slash("session", "Open the current session in the web viewer", {
     bare: true,
-    slackCommand: "/pi-session",
     slackRoute: { thread: true },
-    discord: true,
-    telegramMenu: {},
-  },
-  {
-    name: "desktop",
-    description: "Open this conversation's desktop to watch or use its sandbox",
-    slackCommand: "/pi-desktop",
-    slackRoute: {},
-    discord: true,
-    telegramMenu: {},
-  },
-  {
-    name: "model",
-    description: "Switch this conversation's LLM model",
+  }),
+  slash("desktop", "Open this conversation's desktop to watch or use its sandbox"),
+  slash("model", "Switch this conversation's LLM model", {
     arg: {
       name: "model",
       description: "provider/model[:thinking], e.g. anthropic/claude-sonnet-4-6:off",
       required: false,
     },
-    slackCommand: "/pi-model",
-    slackRoute: { includeText: true },
-    discord: true,
-    telegramMenu: {},
-  },
-  {
-    name: "autoreply",
-    aliases: ["auto-reply"],
-    description: "Enable, disable, or Jev-assist replies without mentions",
-    arg: {
-      name: "state",
-      description: "on, off, or jev",
-      required: true,
-    },
-    slackCommand: "/pi-auto-reply",
-    slackRoute: { includeText: true },
-  },
+  }),
+  slash("autoreply", "Enable, disable, or Jev-assist replies without mentions", {
+    slackAlias: "auto-reply",
+    arg: { name: "state", description: "on, off, or jev", required: true },
+    slackOnly: true,
+  }),
   {
     name: "stop",
     description: "Stop the current conversation",
@@ -63,30 +54,18 @@ export const COMMAND_MANIFEST: readonly CommandManifestEntry[] = [
     discord: true,
     telegramMenu: { description: "Stop ongoing conversation" },
   },
-  {
-    name: "compact",
-    description: "Summarize older messages to free up context",
-    arg: {
-      name: "instructions",
-      description: "What the summary should keep",
-      required: false,
-    },
-    slackCommand: "/pi-compact",
-    slackRoute: { includeText: true },
-    discord: true,
-    telegramMenu: {},
+  slash("compact", "Summarize older messages to free up context", {
+    arg: { name: "instructions", description: "What the summary should keep", required: false },
     telegramCommand: true,
-  },
-  {
-    name: "admin",
-    description: "Open the admin portal",
-    slackCommand: "/pi-admin",
+  }),
+  slash("admin", "Open the admin portal", {
     slackRoute: { thread: true },
-    discord: true,
-    telegramMenu: {},
     telegramCommand: true,
-  },
+  }),
 ];
+
+export const COMMAND_MANIFEST: readonly CommandManifestEntry[] = entries;
+export const HANDLER_NAMES = entries.flatMap((entry) => ("magicWord" in entry ? [] : [entry.name]));
 
 export function commandManifestEntry(name: string): CommandManifestEntry {
   const entry = COMMAND_MANIFEST.find((candidate) => candidate.name === name);
@@ -123,13 +102,20 @@ export function matchCommand<Command extends string>(
   aliases: readonly Command[],
   options?: MatchCommandOptions,
 ): { command: Command; args: string[] } | null {
-  const tokens = text.trim().split(/\s+/).filter(Boolean);
-  const first = tokens[0];
-  if (first === undefined) return null;
+  const [first, ...args] = text.trim().split(/\s+/);
+  if (!first) return null;
 
   const token = options?.stripMention ? first.replace(/@\w+$/i, "") : first;
-  const command = token.toLowerCase() as Command;
-  return aliases.includes(command) ? { command, args: tokens.slice(1) } : null;
+  const normalized = token.toLowerCase();
+  const command = aliases.find((alias) => alias === normalized);
+  return command === undefined ? null : { command, args };
+}
+
+export type HandlerName = (typeof HANDLER_NAMES)[number];
+
+export function commandMatcher(name: HandlerName, options?: MatchCommandOptions) {
+  const forms = commandForms(name);
+  return (text: string) => matchCommand(text, forms, options)?.args;
 }
 
 const COMMAND_NAMES = COMMAND_MANIFEST.flatMap((entry) => [entry.name].concat(entry.aliases ?? []));

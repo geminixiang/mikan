@@ -2,11 +2,23 @@ import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 import { join } from "node:path";
-import { parseJsonSchemaValue } from "../file-guards.js";
-import type { OwnedFileRead, OwnedFileWrite } from "../infrastructure/types.js";
+import { realpathSync } from "node:fs";
+import { bindOwnedFiles } from "../infrastructure/owned-files.js";
+import { optionalFields, parseJsonSchemaValue } from "../file-guards.js";
 import { officeFiles, workspaceFiles } from "../office/index.js";
 
 export const SETTINGS_FILENAME = "settings.json";
+
+export function settingsFileRule(ref = SETTINGS_FILENAME) {
+  return { ref, modes: ["read", "writeAtomic"], maxBytes: 1024 * 1024 } as const;
+}
+
+export function pinGlobalSettings(stateDir: string): SettingsStore & { close(): void } {
+  const { files, close } = bindOwnedFiles(realpathSync(stateDir), [settingsFileRule()], {
+    readableByOthers: true,
+  });
+  return { stateDir, files, close };
+}
 
 export class MissingGlobalSettingsError extends Error {
   constructor(public readonly settingsPath: string) {
@@ -21,12 +33,13 @@ import type { OnboardLlmChoice } from "./types.js";
 import type { Office } from "../office/types.js";
 import { errorMessage, isRecord } from "../unknown-values.js";
 
+export const DEFAULT_ONBOARD_LLM: Readonly<OnboardLlmChoice> = {
+  provider: "anthropic",
+  model: "claude-sonnet-4-6",
+};
+
 const ONBOARD_SETTINGS: SettingsFileConfig = {
-  llm: {
-    provider: "anthropic",
-    model: "claude-sonnet-4-6",
-    thinkingLevel: "off",
-  },
+  llm: { ...DEFAULT_ONBOARD_LLM, thinkingLevel: "off" },
   slack: {
     replyMode: "top-level",
   },
@@ -68,71 +81,54 @@ const ApprovedSchedule = Type.Object(
   },
   { additionalProperties: false },
 );
-const SettingsFileSchema = Type.Object({
-  llm: Type.Optional(
-    Type.Object({
-      provider: Type.Optional(Type.String()),
-      model: Type.Optional(Type.String()),
-      thinkingLevel: Type.Optional(Type.Enum(THINKING_LEVELS)),
-    }),
-  ),
-  github: Type.Optional(
-    Type.Object({
-      repos: Type.Optional(Type.Array(Type.String())),
-      publicRepos: Type.Optional(Type.Boolean()),
-      users: Type.Optional(Type.Array(Type.String())),
-      minPermission: Type.Optional(Type.String()),
-      triggers: Type.Optional(Type.Array(Type.String())),
-      capabilities: Type.Optional(Type.Array(Type.String())),
-    }),
-  ),
-  slack: Type.Optional(
-    Type.Object({
-      replyMode: Type.Optional(Type.Union([Type.Literal("top-level"), Type.Literal("thread")])),
-      autoReply: Type.Optional(Type.Enum(STORED_AUTO_REPLY_MODES)),
-      githubApp: Type.Optional(
-        Type.Array(
-          Type.Object(
-            { ...channelConnection, repos: Type.Array(Type.String(), { minItems: 1 }) },
-            { additionalProperties: false },
-          ),
-        ),
+const SettingsFileSchema = optionalFields({
+  llm: optionalFields({
+    provider: Type.String(),
+    model: Type.String(),
+    thinkingLevel: Type.Enum(THINKING_LEVELS),
+  }),
+  github: optionalFields({
+    repos: Type.Array(Type.String()),
+    publicRepos: Type.Boolean(),
+    users: Type.Array(Type.String()),
+    minPermission: Type.String(),
+    triggers: Type.Array(Type.String()),
+    capabilities: Type.Array(Type.String()),
+  }),
+  slack: optionalFields({
+    replyMode: Type.Union([Type.Literal("top-level"), Type.Literal("thread")]),
+    autoReply: Type.Enum(STORED_AUTO_REPLY_MODES),
+    githubApp: Type.Array(
+      Type.Object(
+        { ...channelConnection, repos: Type.Array(Type.String(), { minItems: 1 }) },
+        { additionalProperties: false },
       ),
-      metabase: Type.Optional(
-        Type.Array(
-          Type.Object(
-            {
-              ...channelConnection,
-              sql: Type.Optional(Type.Boolean()),
-              schedules: Type.Optional(Type.Array(ApprovedSchedule)),
-            },
-            { additionalProperties: false },
-          ),
-        ),
-      ),
-    }),
-  ),
-  sandbox: Type.Optional(
-    Type.Object({
-      cpus: Type.Optional(Type.String()),
-      memory: Type.Optional(Type.String()),
-    }),
-  ),
-  mcpServers: Type.Optional(
-    Type.Record(
-      Type.String(),
-      Type.Object({
-        command: Type.Optional(Type.String()),
-        args: Type.Optional(Type.Array(Type.String())),
-        env: Type.Optional(Type.Record(Type.String(), Type.String())),
-        url: Type.Optional(Type.String()),
-        headers: Type.Optional(Type.Record(Type.String(), Type.String())),
-        disabled: Type.Optional(Type.Boolean()),
-        description: Type.Optional(Type.String()),
-      }),
     ),
+    metabase: Type.Array(
+      Type.Object(
+        {
+          ...channelConnection,
+          sql: Type.Optional(Type.Boolean()),
+          schedules: Type.Optional(Type.Array(ApprovedSchedule)),
+        },
+        { additionalProperties: false },
+      ),
+    ),
+  }),
+  sandbox: optionalFields({ cpus: Type.String(), memory: Type.String() }),
+  mcpServers: Type.Record(
+    Type.String(),
+    optionalFields({
+      command: Type.String(),
+      args: Type.Array(Type.String()),
+      env: Type.Record(Type.String(), Type.String()),
+      url: Type.String(),
+      headers: Type.Record(Type.String(), Type.String()),
+      disabled: Type.Boolean(),
+      description: Type.String(),
+    }),
   ),
-  skills: Type.Optional(Type.Array(Type.String({ pattern: "^[!+-]." }))),
+  skills: Type.Array(Type.String({ pattern: "^[!+-]." })),
 });
 
 type SettingsFileConfig = Static<typeof SettingsFileSchema>;
@@ -141,29 +137,30 @@ import { parseGithubPolicy } from "./github-policy.js";
 export type GithubSettings = NonNullable<SettingsFileConfig["github"]>;
 
 interface SettingsFile {
-  readonly files: OwnedFileRead & OwnedFileWrite;
-  readonly ref: string;
+  readonly files: SettingsStore["files"];
+  readonly scope: "global" | "conversation";
   readonly path: string;
 }
-function globalFile({ stateDir, files }: SettingsStore): SettingsFile {
-  return { files, ref: SETTINGS_FILENAME, path: globalSettingsPath(stateDir) };
+function settingsFile(
+  { stateDir, files }: SettingsStore,
+  scope: SettingsFile["scope"] = "global",
+): SettingsFile {
+  return { files, scope, path: globalSettingsPath(stateDir) };
 }
 function officeGlobalFile(office: Office): SettingsFile {
-  return globalFile({
-    stateDir: office.workspace.stateDir,
-    files: workspaceFiles(office.workspace).globalSettings,
+  const { workspace } = office;
+  return settingsFile({
+    stateDir: workspace.stateDir,
+    files: workspaceFiles(workspace).globalSettings,
   });
 }
 function officeFile(office: Office): SettingsFile {
-  return {
-    files: officeFiles(office).state,
-    ref: SETTINGS_FILENAME,
-    path: join(office.stateDir, SETTINGS_FILENAME),
-  };
+  const { stateDir } = office;
+  return settingsFile({ stateDir, files: officeFiles(office).state }, "conversation");
 }
 
 function loadSettingsFile(file: SettingsFile): SettingsFileConfig | undefined {
-  const bytes = file.files.read(file.ref);
+  const bytes = file.files.read(SETTINGS_FILENAME);
   if (bytes === undefined) return undefined;
   return parseJsonSchemaValue(
     Buffer.from(bytes).toString("utf8"),
@@ -175,19 +172,25 @@ function loadSettingsFile(file: SettingsFile): SettingsFileConfig | undefined {
   );
 }
 function writeSettingsFile(file: SettingsFile, content: string) {
-  file.files.writeAtomic(file.ref, Buffer.from(content));
+  file.files.writeAtomic(SETTINGS_FILENAME, Buffer.from(content));
 }
 
 function normalizeSettingsConfig(config: SettingsFileConfig): Partial<AgentConfig> {
   return {
-    ...(config.llm?.provider !== undefined ? { provider: config.llm.provider } : {}),
-    ...(config.llm?.model !== undefined ? { model: config.llm.model } : {}),
-    ...(config.llm?.thinkingLevel !== undefined ? { thinkingLevel: config.llm.thinkingLevel } : {}),
+    ...definedLlm(config.llm ?? {}),
     ...(config.sandbox !== undefined ? { sandbox: normalizeSandboxSettings(config.sandbox) } : {}),
     ...(config.slack?.replyMode !== undefined
       ? { slack: { replyMode: config.slack.replyMode } }
       : {}),
     ...(config.mcpServers !== undefined ? { mcpServers: config.mcpServers } : {}),
+  };
+}
+
+function definedLlm(config: Partial<AgentConfig>) {
+  return {
+    ...(config.provider !== undefined ? { provider: config.provider } : {}),
+    ...(config.model !== undefined ? { model: config.model } : {}),
+    ...(config.thinkingLevel !== undefined ? { thinkingLevel: config.thinkingLevel } : {}),
   };
 }
 
@@ -202,9 +205,7 @@ function mergeSandboxSettings(
   base: SandboxSettings | undefined,
   override: SandboxSettings | undefined,
 ): SandboxSettings | undefined {
-  if (!base) return override;
-  if (!override) return base;
-  return { ...base, ...override };
+  return base && override ? { ...base, ...override } : (base ?? override);
 }
 
 function unusedKeys(value: unknown, used: unknown, prefix: string): string[] {
@@ -213,22 +214,6 @@ function unusedKeys(value: unknown, used: unknown, prefix: string): string[] {
     const path = prefix ? `${prefix}.${key}` : key;
     return Object.hasOwn(used, key) ? unusedKeys(value[key], used[key], path) : [path];
   });
-}
-
-function unusedSettingsKeys(file: SettingsFile, scope: "global" | "conversation"): string[] {
-  let settings: SettingsFileConfig | undefined;
-  try {
-    settings = loadSettingsFile(file);
-  } catch {
-    return [];
-  }
-  const used = Value.Clean(SettingsFileSchema, structuredClone(settings));
-  if (scope === "global" && isRecord(used) && isRecord(used.slack)) delete used.slack.autoReply;
-  if (scope === "conversation" && isRecord(used) && isRecord(used.slack)) {
-    delete used.slack.githubApp;
-    delete used.slack.metabase;
-  }
-  return unusedKeys(settings, used, "");
 }
 
 export interface UnusedSettings {
@@ -240,12 +225,23 @@ export function findUnusedSettings(
   store: SettingsStore,
   offices: readonly Office[],
 ): UnusedSettings[] {
-  const files = [
-    { file: globalFile(store), scope: "global" as const },
-    ...offices.map((office) => ({ file: officeFile(office), scope: "conversation" as const })),
-  ];
-  return files.flatMap(({ file, scope }) => {
-    const keys = unusedSettingsKeys(file, scope);
+  const files = [settingsFile(store), ...offices.map(officeFile)];
+  return files.flatMap((file) => {
+    let settings: SettingsFileConfig | undefined;
+    try {
+      settings = loadSettingsFile(file);
+    } catch {
+      return [];
+    }
+    const used = Value.Clean(SettingsFileSchema, structuredClone(settings));
+    if (isRecord(used) && isRecord(used.slack)) {
+      if (file.scope === "global") delete used.slack.autoReply;
+      else {
+        delete used.slack.githubApp;
+        delete used.slack.metabase;
+      }
+    }
+    const keys = unusedKeys(settings, used, "");
     return keys.length > 0 ? [{ path: file.path, keys }] : [];
   });
 }
@@ -278,7 +274,7 @@ function requireOneMetabaseKeyPerChannel(bindings: readonly MetabaseBinding[], p
   }
 }
 
-function requireString(value: string | undefined, path: string): string {
+function requireString<T extends string>(value: T | undefined, path: string): T {
   if (!value) {
     throw new Error(
       `Missing required global setting: ${path}. Run \`mikan --onboard\` to create settings.json.`,
@@ -287,53 +283,42 @@ function requireString(value: string | undefined, path: string): string {
   return value;
 }
 
-function toAgentConfig(fromFile: Partial<AgentConfig>): AgentConfig {
-  const provider = requireString(fromFile.provider, "llm.provider");
-  const model = requireString(fromFile.model, "llm.model");
-  const thinkingLevel = requireString(
-    fromFile.thinkingLevel,
-    "llm.thinkingLevel",
-  ) as ModelThinkingLevel;
-  const sandbox = fromFile.sandbox;
-  const slack = fromFile.slack;
-  const mcpServers = fromFile.mcpServers;
-
+function resolveAgentConfig(file: SettingsFile, office?: Office): AgentConfig {
+  const global = normalizeSettingsConfig(requireGlobalSettings(file));
+  const overrides = office ? officeSettingsOverrides(office) : {};
+  const { provider, model, thinkingLevel, slack } = { ...global, ...overrides };
   return {
-    provider,
-    model,
-    thinkingLevel,
-    sandbox,
+    provider: requireString(provider, "llm.provider"),
+    model: requireString(model, "llm.model"),
+    thinkingLevel: requireString(thinkingLevel, "llm.thinkingLevel"),
+    sandbox: mergeSandboxSettings(global.sandbox, overrides.sandbox),
     slack,
-    mcpServers,
+    mcpServers: global.mcpServers,
   };
 }
 
-function loadRawGlobalSettings(file: SettingsFile): Partial<AgentConfig> {
-  return normalizeSettingsConfig(requireGlobalSettings(file));
-}
-
 export function loadGlobalSettings(store: SettingsStore): AgentConfig {
-  return toAgentConfig(loadRawGlobalSettings(globalFile(store)));
+  return resolveAgentConfig(settingsFile(store));
 }
 
 export function slackGitHubBinding(store: SettingsStore, team: string, channel: string) {
-  const matches = requireGlobalSettings(globalFile(store)).slack?.githubApp?.filter(
+  const matches = requireGlobalSettings(settingsFile(store)).slack?.githubApp?.filter(
     (entry) => entry.team === team && entry.channel === channel,
   );
   return matches?.length === 1 ? matches[0] : undefined;
 }
 export function slackMetabaseBinding(store: SettingsStore, team: string, channel: string) {
-  return requireGlobalSettings(globalFile(store)).slack?.metabase?.find(
+  return requireGlobalSettings(settingsFile(store)).slack?.metabase?.find(
     (entry) => entry.team === team && entry.channel === channel,
   );
 }
 export function loadGithubPolicy(store: SettingsStore) {
-  return parseGithubPolicy(requireGlobalSettings(globalFile(store)).github);
+  return parseGithubPolicy(requireGlobalSettings(settingsFile(store)).github);
 }
 
 function conversationSettings(office: Office): SettingsFile {
   const file = officeFile(office);
-  if (file.files.read(file.ref) === undefined) writeSettingsFile(file, "{}\n");
+  if (file.files.read(SETTINGS_FILENAME) === undefined) writeSettingsFile(file, "{}\n");
   return file;
 }
 
@@ -356,7 +341,7 @@ export function slackConversationAutoReplyMode(office: Office): SlackAutoReplyMo
 }
 
 export function setSlackConversationAutoReply(office: Office, mode: SlackAutoReplyMode): void {
-  rewriteSettingsFile(conversationSettings(office), {}, (existing) => ({
+  rewriteSettingsFile(conversationSettings(office), (existing) => ({
     ...existing,
     slack: { ...existing.slack, autoReply: mode === "off" ? undefined : mode },
   }));
@@ -367,23 +352,15 @@ export function officeSettingsOverrides(office: Office): Partial<AgentConfig> {
 }
 
 export function resolveConversationSettings(office: Office): AgentConfig {
-  const globalConfig = loadRawGlobalSettings(officeGlobalFile(office));
-  const conversationConfig = officeSettingsOverrides(office);
-  const sandbox = mergeSandboxSettings(globalConfig.sandbox, conversationConfig.sandbox);
-  return toAgentConfig({
-    ...globalConfig,
-    ...conversationConfig,
-    sandbox,
-    mcpServers: globalConfig.mcpServers,
-  });
+  return resolveAgentConfig(officeGlobalFile(office), office);
 }
 
 export function createGlobalSettingsFile(
   store: SettingsStore,
   choices: { llm?: OnboardLlmChoice; githubRepos?: string[] } = {},
 ): string {
-  const file = globalFile(store);
-  if (file.files.read(file.ref) !== undefined) {
+  const file = settingsFile(store);
+  if (file.files.read(SETTINGS_FILENAME) !== undefined) {
     throw new Error(`Global settings already exists at ${file.path}`);
   }
   const { llm, githubRepos } = choices;
@@ -419,12 +396,7 @@ function patchSettingsConfig(
 ): SettingsFileConfig {
   return {
     ...existing,
-    llm: {
-      ...existing.llm,
-      ...(config.provider !== undefined ? { provider: config.provider } : {}),
-      ...(config.model !== undefined ? { model: config.model } : {}),
-      ...(config.thinkingLevel !== undefined ? { thinkingLevel: config.thinkingLevel } : {}),
-    },
+    llm: { ...existing.llm, ...definedLlm(config) },
     sandbox: mergeSandboxSettings(existing.sandbox, config.sandbox) ?? {},
     slack: {
       ...existing.slack,
@@ -434,12 +406,13 @@ function patchSettingsConfig(
   };
 }
 
-function loadSettingsFileForUpdate(
+function rewriteSettingsFile(
   file: SettingsFile,
-  defaultSettings: SettingsFileConfig,
-): SettingsFileConfig {
+  change: (existing: SettingsFileConfig) => SettingsFileConfig,
+): void {
+  let existing: SettingsFileConfig;
   try {
-    return loadSettingsFile(file) ?? defaultSettings;
+    existing = loadSettingsFile(file) ?? (file.scope === "global" ? ONBOARD_SETTINGS : {});
   } catch (err) {
     const detail = errorMessage(err);
     const message = detail.startsWith("Malformed settings file")
@@ -447,25 +420,15 @@ function loadSettingsFileForUpdate(
       : detail;
     throw new Error(message, { cause: err });
   }
-}
-
-function rewriteSettingsFile(
-  file: SettingsFile,
-  defaultSettings: SettingsFileConfig,
-  change: (existing: SettingsFileConfig) => SettingsFileConfig,
-): void {
-  const existing = loadSettingsFileForUpdate(file, defaultSettings);
   writeSettingsFile(file, JSON.stringify(compactSettingsConfig(change(existing)), null, 2));
 }
 
 export function updateGlobalSettings(store: SettingsStore, patch: Partial<AgentConfig>): void {
-  rewriteSettingsFile(globalFile(store), ONBOARD_SETTINGS, (existing) =>
-    patchSettingsConfig(existing, patch),
-  );
+  rewriteSettingsFile(settingsFile(store), (existing) => patchSettingsConfig(existing, patch));
 }
 
 export function updateConversationSettings(office: Office, patch: Partial<AgentConfig>): void {
-  rewriteSettingsFile(conversationSettings(office), {}, (existing) =>
+  rewriteSettingsFile(conversationSettings(office), (existing) =>
     patchSettingsConfig(existing, patch),
   );
 }
@@ -488,7 +451,6 @@ export function updateSkillPatterns(
 ): void {
   rewriteSettingsFile(
     scope === "conversation" ? conversationSettings(office) : officeGlobalFile(office),
-    scope === "conversation" ? {} : ONBOARD_SETTINGS,
     (existing) => ({
       ...existing,
       skills: skills.length > 0 ? [...skills] : undefined,
@@ -501,7 +463,7 @@ export function loadScopeMcpServers(office: Office): {
   conversation: Record<string, McpServerConfig>;
 } {
   return {
-    global: loadRawGlobalSettings(officeGlobalFile(office)).mcpServers ?? {},
+    global: requireGlobalSettings(officeGlobalFile(office)).mcpServers ?? {},
     conversation: loadSettingsFile(conversationSettings(office))?.mcpServers ?? {},
   };
 }

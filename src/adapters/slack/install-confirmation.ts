@@ -1,3 +1,5 @@
+import { actionsBlock, plainButton, plainSection } from "./cards.js";
+import { confirmedThreadPost } from "./confirm-delivery.js";
 import { randomUUID } from "node:crypto";
 import { isRecord } from "../../unknown-values.js";
 import type {
@@ -75,29 +77,15 @@ function sameReview(live: InstallReview, expected: InstallReview) {
     live.manifestDigest === expected.manifestDigest
   );
 }
-function prompt(target: InstallTarget, summary: string, value: string) {
+function reviewMessage(target: InstallTarget, text: string) {
   return {
     channel: target.channel,
     thread_ts: target.thread ?? undefined,
-    text: summary,
+    text,
     mrkdwn: false,
     parse: "none" as const,
     unfurl_links: false,
     unfurl_media: false,
-    blocks: [
-      { type: "section", text: { type: "plain_text", text: summary } },
-      {
-        type: "actions",
-        elements: [
-          {
-            type: "button",
-            text: { type: "plain_text", text: confirmLabel },
-            action_id: installAction,
-            value,
-          },
-        ],
-      },
-    ],
   };
 }
 export function installConfirmation<Reviewed extends InstallReview>(
@@ -108,15 +96,7 @@ export function installConfirmation<Reviewed extends InstallReview>(
   const pending = new Map<string, Pending>();
   const reporter = (target: InstallTarget) => async (text: string) => {
     if (!current()) return;
-    await chat.postMessage({
-      channel: target.channel,
-      thread_ts: target.thread ?? undefined,
-      text,
-      mrkdwn: false,
-      parse: "none",
-      unfurl_links: false,
-      unfurl_media: false,
-    });
+    await chat.postMessage(reviewMessage(target, text));
   };
   function offer(route: InstallRoute): NativeDelivery["offerInstall"] {
     if (!host.available()) return;
@@ -130,14 +110,17 @@ export function installConfirmation<Reviewed extends InstallReview>(
       const summary = reviewText(target, expected);
       const value = randomUUID();
       const expires = Date.now() + validMs;
-      const sent = await chat.postMessage(prompt(target, summary, value));
+      const sent = await chat.postMessage({
+        ...reviewMessage(target, summary),
+        blocks: [
+          plainSection(summary),
+          actionsBlock(plainButton(confirmLabel, installAction, { value })),
+        ],
+      });
       if (
         !active() ||
         !current() ||
-        !sent.ok ||
-        sent.channel !== target.channel ||
-        !sent.ts ||
-        (sent.message?.thread_ts ?? null) !== target.thread ||
+        !confirmedThreadPost(sent, target.channel, target.thread) ||
         Date.now() >= expires
       )
         throw Error("Unconfirmed install review");

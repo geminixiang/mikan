@@ -93,16 +93,21 @@ export class SlackReceipts {
   }
 
   resumeFrom(since: number): string | undefined {
+    const { oldestUnfinished, newest } = this.bounds(since);
+    return oldestUnfinished ?? newest;
+  }
+
+  private bounds(since?: number) {
     let oldestUnfinished: string | undefined;
     let newest: string | undefined;
     for (const { id, ts } of this.receipts.values()) {
       if (newest === undefined || Number(ts) > Number(newest)) newest = ts;
-      if (!this.unfinished.has(id) || Number(ts) < since) continue;
+      if (since === undefined || !this.unfinished.has(id) || Number(ts) < since) continue;
       if (oldestUnfinished === undefined || Number(ts) < Number(oldestUnfinished)) {
         oldestUnfinished = ts;
       }
     }
-    return oldestUnfinished ?? newest;
+    return { oldestUnfinished, newest };
   }
 
   threadsSince(since: number): string[] {
@@ -154,7 +159,7 @@ export class SlackReceipts {
 
   private prune(now: number): void {
     const oldest = now / 1000 - RETENTION_SECONDS;
-    const newest = this.resumeNewest();
+    const { newest } = this.bounds();
     let dropped = 0;
     for (const receipt of this.receipts.values()) {
       if (Number(receipt.ts) >= oldest || receipt.ts === newest) continue;
@@ -169,13 +174,5 @@ export class SlackReceipts {
         [...this.receipts.values()].map((receipt) => `${JSON.stringify(receipt)}\n`).join(""),
       ),
     );
-  }
-
-  private resumeNewest(): string | undefined {
-    let newest: string | undefined;
-    for (const { ts } of this.receipts.values()) {
-      if (newest === undefined || Number(ts) > Number(newest)) newest = ts;
-    }
-    return newest;
   }
 }

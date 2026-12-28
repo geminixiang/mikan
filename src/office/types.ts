@@ -30,10 +30,6 @@ export interface Office {
   readonly logPath: string;
   readonly stateDir: string;
   readonly workspace: Workspace;
-  bindScheduleRecord(name: string): {
-    create(content: string): void;
-    replace(content: string): void;
-  };
   receiveFiles(items: readonly IncomingAttachment[]): Promise<SavedAttachments>;
   ensure(): string;
 }
@@ -42,20 +38,17 @@ declare const projectionBrand: unique symbol;
 export type WorkspaceProjection = Readonly<{ [projectionBrand]: true }>;
 
 export type ConversationKind = "direct" | "shared";
+export type BindInstallation = (
+  address: OfficeAddress,
+  installation: string,
+  kind: ConversationKind,
+) => (() => boolean) | undefined;
 
 export type PlatformName = "slack" | "discord" | "telegram" | "github";
 
-interface BrowserEntry {
-  name: string;
-  kind: "dir" | "file";
-  size: number;
-  mtime: number;
-}
+import type { Browser } from "../infrastructure/workspace-browser.js";
 export interface AdminOfficeScope {
-  workspaceBrowser(): {
-    list(relativeDir: string): readonly BrowserEntry[];
-    preview(relativePath: string): { bytes: Buffer; contentType: string; mtime: number };
-  };
+  workspaceBrowser(): Browser;
 }
 
 export interface UnsafeScheduleFile {
@@ -78,17 +71,10 @@ export interface OfficeAddress {
 
 export type OfficeKey = string & { readonly __brand: "OfficeKey" };
 
-export interface OfficeRecord {
+export interface OfficeRecord extends OfficeAddress {
   readonly installation?: number;
   readonly login?: string;
-  readonly platform: PlatformName;
-  readonly conversationId: string;
   readonly recordedAt: string;
-}
-
-export interface OfficeRegistryState {
-  readonly version: 1;
-  readonly offices: readonly OfficeRecord[];
 }
 
 export interface RunAnswer {
@@ -117,6 +103,149 @@ export interface ConversationLogMessage {
   botId?: string;
   appId?: string;
   subtype?: string;
+}
+
+export interface DirectFacts {
+  office: { platform: string; conversationId: string };
+  installation: string;
+  occurrence: string;
+  peer: string | null;
+  user: string;
+  origin: string;
+  click?: Readonly<{ channel: string; message: string; actionId: string; value: string }>;
+  kind: string;
+}
+
+export interface AdmittedFacts {
+  office: OfficeAddress;
+  occurrence?: string;
+  sessionKey?: string;
+  installation?: string;
+  threadId?: string;
+}
+
+import type { openIntakeChat } from "./chat-file.js";
+export type ChatTarget = ReturnType<typeof openIntakeChat>["target"];
+
+export interface SettingsInstruction {
+  family: "model" | "autoreply";
+  args: readonly string[];
+  registered(provider: string, model: string): boolean;
+  refresh(): boolean;
+}
+
+export interface GithubReceipt {
+  login: string;
+  installation: string;
+  ref: GithubConversationRef;
+  ts: string;
+  text: string;
+  user: string;
+  date: string;
+  bodyEvent: boolean;
+  firstContact: boolean;
+  skipLog: boolean;
+  active(): boolean;
+  send(text: string): Promise<{ id: number; issue_url: string }>;
+  fetchBody(): Promise<{
+    number: number;
+    repository_url?: string;
+    title: string;
+    body: string | null;
+    user: { login: string };
+  }>;
+}
+export interface GithubParticipationReceipt {
+  conversation: string;
+  installation: string;
+  login: string;
+  control: boolean;
+}
+
+interface ChatMessage {
+  channel: string;
+  ts: string;
+  thread?: string;
+  text: string;
+  user: string;
+  userName?: string;
+  files: readonly string[];
+}
+
+export interface NativeChatMessage extends ChatMessage {
+  attachments?: {
+    items: readonly IncomingAttachment[];
+    bind(read: () => Promise<SavedAttachments>): void;
+  };
+  sessionKey?: string;
+  nativeId: string;
+  direct: boolean;
+  peer?: string;
+  date: string;
+}
+export interface NativeChatReceipt extends NativeChatMessage {
+  installation: string;
+  replyId(proof: object): string | undefined;
+  active(): boolean;
+}
+
+export interface SlackHistoryListing<Entry = ConversationLogMessage> {
+  installation: string;
+  channels: readonly {
+    id: string;
+    kind: ConversationKind;
+    fetch(): Promise<readonly Entry[]>;
+  }[];
+}
+
+import type { slackRoutingSnapshot } from "../settings/index.js";
+export type SlackRouting = ReturnType<typeof slackRoutingSnapshot>;
+export interface SlackRecentLine {
+  ts: string;
+  speaker: string;
+  text: string;
+  isMikan: boolean;
+}
+export interface SlackIntakeMessage extends ChatMessage {
+  control?: true;
+  verifiedSlackFileShare?: true;
+  interaction?: Readonly<Record<string, unknown>>;
+  date?: string;
+  directPeer?: string;
+  botId?: string;
+  appId?: string;
+  subtype?: string;
+  installation: string;
+  displayName?: string;
+  items?: readonly IncomingAttachment[];
+  bot: boolean;
+}
+export type SlackRequestState = "unseen" | "admitted" | "answered";
+export interface SlackIntakeScope {
+  routing: SlackRouting;
+  stageFiles(): Promise<SavedAttachments>;
+  requestState(): Promise<SlackRequestState>;
+  append(): void;
+  readRecent(): readonly SlackRecentLine[];
+}
+
+export interface SlackQueryBinding {
+  source: Readonly<
+    Pick<SlackIntakeMessage, "channel" | "ts" | "thread" | "user" | "installation">
+  > & {
+    actionId?: unknown;
+    actionMessage?: unknown;
+  };
+  check(): void;
+  storage<T>(run: (handle: BoundSessionStorage) => Promise<T>): Promise<T>;
+}
+export interface SlackSend {
+  target: object;
+  installation: string;
+  channel: string;
+  ts: string;
+  thread?: string;
+  suggestions?: readonly string[];
 }
 
 export interface IncomingAttachment {

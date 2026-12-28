@@ -9,7 +9,7 @@ type CommandSource<H extends object, C> = Omit<
 >;
 
 export function enrollmentRouting<H extends object, C>(source: CommandSource<H, C>) {
-  let receive: ((actual: H) => Promise<void>) | undefined;
+  let receive: (actual: H) => Promise<void>;
   const receipts = vaultCommandReceipts<H, C>({
     ...source,
     install: (next) => {
@@ -26,9 +26,8 @@ export function enrollmentRouting<H extends object, C>(source: CommandSource<H, 
   };
   receipts.installReceipt(async () => "Personal accounts are not enabled here.");
   return Object.freeze({
-    route: (actual: H) => (receive ? receive(actual) : Promise.resolve()),
+    route: (actual: H) => receive(actual),
     unavailable,
-    installReceipt: receipts.installReceipt,
-    readReceipt: receipts.readReceipt,
+    ...receipts,
   });
 }

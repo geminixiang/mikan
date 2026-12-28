@@ -1,26 +1,31 @@
+import { scopedReceipts } from "./chat-receipt.js";
 import type { PlatformName } from "../office/types.js";
-import type { PublicInput } from "../runtime/types.js";
-import type { PublicOccurrence, PublicConnection } from "./types.js";
+import type { PublicInput, PublicFacts } from "../runtime/types.js";
+import type { NativeEvent, PublicOccurrence, PublicConnection } from "./types.js";
 export function connectPublicListener(
   platform: PlatformName,
   connect: PublicConnection,
   installed: () => string | null | undefined,
 ) {
-  const records = new WeakMap<
-    PublicOccurrence,
-    Readonly<PublicInput & { platform: PlatformName; installation: string }>
-  >();
-  const bind = connect(
-    Object.freeze({ lookup: (actual: PublicOccurrence) => records.get(actual) }),
-  );
+  const records = scopedReceipts<PublicFacts | undefined>();
+  const bind = connect(Object.freeze({ lookup: records.lookup }));
   return (input: PublicInput) => {
-    const actual = Object.freeze({}) as PublicOccurrence;
     const installation = installed();
-    if (installation) records.set(actual, Object.freeze({ ...input, platform, installation }));
-    try {
-      return bind(actual);
-    } finally {
-      records.delete(actual);
-    }
+    const record = installation ? Object.freeze({ ...input, platform, installation }) : undefined;
+    return records.issue(record, (actual) => bind(actual as PublicOccurrence));
+  };
+}
+
+export function publicEventFields(event: NativeEvent, nativeId: string | undefined) {
+  return {
+    conversation: event.address.conversationId,
+    thread: event.thread_ts,
+    kind: event.conversationKind,
+    type: event.type,
+    occurrence: event.ts,
+    nativeId,
+    actor: event.user,
+    actorName: event.userName,
+    text: event.text,
   };
 }

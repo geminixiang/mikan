@@ -1,5 +1,6 @@
 import { Type } from "typebox";
 import { Value } from "typebox/value";
+import { bindOwnedFiles } from "../../infrastructure/owned-files.js";
 import type { OwnedFileRead, OwnedFileWrite } from "../../infrastructure/types.js";
 
 import { MintJournalFailure } from "../startup-diagnostic.js";
@@ -11,9 +12,20 @@ const MintJournalSchema = Type.Object({
   intents: Type.Record(Type.String(), Type.Union([Type.String(), Type.Null()])),
 });
 
-type MintClass = "dm" | "public";
-function journalFile(kind: MintClass) {
-  return kind === "dm" ? "open-connector-mint-intents.json" : "public-mint-intents.json";
+const journalFiles = {
+  public: "public-mint-intents.json",
+  dm: "open-connector-mint-intents.json",
+};
+type MintClass = keyof typeof journalFiles;
+export function pinMintJournals(root: string) {
+  return bindOwnedFiles(
+    root,
+    Object.values(journalFiles).map((ref) => ({
+      ref,
+      modes: ["read", "writeAtomic"],
+      maxBytes: 4 * 1024 * 1024,
+    })),
+  );
 }
 
 export function isTokenId(value: unknown): value is string {
@@ -26,7 +38,7 @@ function readIntents(
   issuerIdentity: string,
   kind: MintClass,
 ): Map<string, string | null> {
-  const bytes = files.read(journalFile(kind));
+  const bytes = files.read(journalFiles[kind]);
   if (bytes === undefined) return new Map();
   const parsed: unknown = JSON.parse(Buffer.from(bytes).toString("utf8"));
   if (!Value.Check(MintJournalSchema, parsed)) {
@@ -69,7 +81,7 @@ export function mintJournal(
     else next.set(name, id);
     try {
       files.writeAtomic(
-        journalFile(kind),
+        journalFiles[kind],
         Buffer.from(
           JSON.stringify({
             version: 2,

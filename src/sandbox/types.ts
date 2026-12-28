@@ -11,15 +11,12 @@ export interface SandboxConfig {
   image: string;
 }
 
-interface SandboxEnvOptions {
+export interface ContainerExecutionEnvOptions {
   cwd: string;
   env?: Record<string, string>;
   ensureReady?: () => Promise<string>;
   markUsed?: () => void;
   guestEnv?: () => Promise<Record<string, string> | undefined>;
-}
-
-export interface ContainerExecutionEnvOptions extends SandboxEnvOptions {
   lease?: AbortSignal;
   container: string;
   engine?: string;

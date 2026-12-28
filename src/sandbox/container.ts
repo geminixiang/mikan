@@ -6,6 +6,7 @@ import type { ContainerExecutionEnvOptions } from "./types.js";
 import { execSimple } from "./utils.js";
 import { containerEngine } from "./engine.js";
 import { errorMessage, isRecord } from "../unknown-values.js";
+import { isInstanceId, inspectFields } from "./oci.js";
 import * as log from "../log.js";
 
 const PATH_ONLY = new Set<PropertyKey>(["absolutePath", "joinPath"]);
@@ -133,14 +134,9 @@ export function createContainerExecutionEnv(options: ContainerExecutionEnvOption
 
 async function ensureContainerRunning(container: string, engine: string): Promise<string> {
   try {
-    const info = await execSimple(engine, [
-      "inspect",
-      "-f",
-      "{{.Id}} {{.State.Running}}",
-      container,
-    ]);
+    const info = await execSimple(engine, inspectFields(container, "{{.Id}} {{.State.Running}}"));
     const [id, running] = info.trim().split(" ");
-    if (!id || !/^[a-f0-9]{64}$/.test(id)) throw Error("Invalid OCI instance");
+    if (!isInstanceId(id)) throw Error("Invalid OCI instance");
     if (running !== "true") await execSimple(engine, ["start", id]);
     return id;
   } catch (error) {

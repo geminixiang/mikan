@@ -1,7 +1,4 @@
 import type { ToolRegistration } from "@earendil-works/pi-durable";
-import type { Office } from "../office/types.js";
-import type { Api, Model } from "@earendil-works/pi-ai";
-import type { MikanModels } from "./models.js";
 import { SessionStore } from "../sessions/session-store.js";
 import { MikanAgentSession, DEFAULT_EVENT_BUDGET } from "./session.js";
 import { createMikanTools, platformToolBindings } from "./tools/index.js";
@@ -11,23 +8,19 @@ import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import type { ConversationMessage, MessagingInfo } from "../runtime/types.js";
 import type {
-  RunnerExecutionContext,
-  RuntimeRoots,
-  PlatformToolRoles,
-  PreparedRunContext,
+  TurnResponder,
+  CreateRunnerOptions,
+  PiAgentWrapper,
   RunPresentation,
-  RunEventListener,
   PiTurnExecution,
   RunnerSessionState,
   MikanToolContext,
 } from "./types.js";
-import type { TurnResponder, CreateRunnerOptions, PiAgentWrapper } from "./types.js";
 import { createHash } from "node:crypto";
 import { loadSkillPatterns, resolveConversationSettings } from "../settings/index.js";
 import { eventRunName, isEventRunId } from "../events/index.js";
 import { addLifecycleEvent, updateActiveSpanAttribution } from "../observability/index.js";
 import { conversationIdOf, isThreadSessionKey } from "../sessions/session-key.js";
-import type { PlatformToolPack } from "./tools/types.js";
 import { loadMikanSkills } from "./skills.js";
 import {
   buildPromptPayload,
@@ -41,34 +34,32 @@ import {
   attachSessionEventHandlers,
   activateRunPresentation,
   createRunState,
-  finalizeRunResponse,
-  reportUsageSummary,
 } from "./presenter.js";
 
 import * as log from "../log.js";
 
-interface PrepareRunParams {
+interface RunInput {
   message: ConversationMessage;
   responder: TurnResponder;
   platform: MessagingInfo;
-  office: Office;
-  execution: RunnerExecutionContext;
-  session: MikanAgentSession;
+}
+
+interface RunnerContext extends Pick<CreateRunnerOptions, "sessionKey" | "office" | "execution"> {
   bindTools: ReturnType<typeof createMikanTools>["bindRun"];
+  session: MikanAgentSession;
+  sessionUuid: string;
+  agentConfig: ReturnType<typeof resolveConversationSettings>;
+  runState: RunnerSessionState;
+  registrations: readonly ToolRegistration[];
 }
 
-interface RunPromptContext {
-  pathContext: RuntimeRoots;
-  memory: string;
-  systemPrompt: string;
-  triggerAttribution: string | undefined;
-}
-
-async function preparePromptContext(params: PrepareRunParams): Promise<RunPromptContext> {
-  const { message, platform, office, execution, session } = params;
+async function prepareRunContext(runner: RunnerContext, input: RunInput) {
+  const { message, platform, responder } = input;
+  const { office, execution, session } = runner;
+  const sessionConversation = conversationIdOf(message.sessionKey);
+  await mkdir(join(office.dir, "scratch"), { recursive: true });
   const conversationId = office.address.conversationId;
-  const decision = await execution.resolveForRun(message.projection);
-  const { pathContext, projection } = decision;
+  const { pathContext, projection } = await execution.resolveForRun(message.projection);
   const memory = getMemory(office);
   const conversationSkillLoad = loadMikanSkills(office, pathContext, loadSkillPatterns(office));
   const triggerAttribution = resolveTriggerAttribution(message);
@@ -76,9 +67,8 @@ async function preparePromptContext(params: PrepareRunParams): Promise<RunPrompt
     paths: pathContext,
     memory,
     platform,
-    skills: conversationSkillLoad.skills,
+    ...conversationSkillLoad,
     projection,
-    skippedSkillLinks: conversationSkillLoad.skippedSkillLinks,
     scratch: listScratchFolders(office),
   });
   session.setSystemPrompt(systemPrompt);
@@ -86,18 +76,9 @@ async function preparePromptContext(params: PrepareRunParams): Promise<RunPrompt
   log.logInfo(
     `[${conversationId}] System prompt (base): ${systemPrompt.length} chars, sha ${promptHash}`,
   );
-  return { pathContext, memory, systemPrompt, triggerAttribution };
-}
-
-async function prepareRunContext(params: PrepareRunParams): Promise<PreparedRunContext> {
-  const { message, platform, office } = params;
-  const sessionConversation = conversationIdOf(message.sessionKey);
-  await mkdir(join(office.dir, "scratch"), { recursive: true });
-  const { pathContext, memory, systemPrompt, triggerAttribution } =
-    await preparePromptContext(params);
-  params.bindTools({
+  runner.bindTools({
     message,
-    responder: params.responder,
+    responder,
     platformName: platform.name,
     runtimeWorkspaceRoot: pathContext.runtimeWorkspaceRoot,
   });
@@ -109,95 +90,34 @@ async function prepareRunContext(params: PrepareRunParams): Promise<PreparedRunC
 
   const { userMessage, imageAttachments } = await buildPromptPayload(message);
   const turnInstructions = buildTurnInstructions(eventRunName(message.id));
-  const finalUserMessage = turnInstructions ? `${turnInstructions}\n\n${userMessage}` : userMessage;
   return {
     sessionConversation,
-    userMessage: finalUserMessage,
+    userMessage: turnInstructions ? `${turnInstructions}\n\n${userMessage}` : userMessage,
     imageAttachments,
     triggerAttribution,
   };
 }
 
-async function rollbackRunnerResource(label: string, cleanup: () => Promise<void>): Promise<void> {
-  try {
-    await cleanup();
-  } catch (error) {
-    log.logWarning(`Runner rollback failed to ${label}`, String(error));
-  }
-}
+type Submission = Parameters<PiAgentWrapper["run"]>[3];
+type BoundTurn = Awaited<ReturnType<typeof prepareRunContext>> &
+  Pick<PiTurnExecution, "boundTools">;
 
-async function openRunnerSessionManager(params: {
-  office: Office;
-  sessionKey: string;
-  threadSessionName?: string;
-}) {
-  const { office, sessionKey, threadSessionName } = params;
-  const sessionManager = await SessionStore.open(office, sessionKey);
-  try {
-    if (
-      isThreadSessionKey(sessionKey) &&
-      threadSessionName &&
-      (await sessionManager.getSessionName()) !== threadSessionName
-    ) {
-      await sessionManager.setSessionName(threadSessionName);
-    }
-    return sessionManager;
-  } catch (error) {
-    await rollbackRunnerResource("close the session writer", () => sessionManager.close());
-    throw error;
-  }
-}
-
-async function createRunnerAgentSession(params: {
-  model: Model<Api>;
-  agentConfig: ReturnType<typeof resolveConversationSettings>;
-  tools: ReturnType<typeof createMikanTools>["tools"];
-  toolContext: MikanToolContext;
-  sessionManager: SessionStore;
-  modelRegistry: MikanModels;
-  signal?: AbortSignal;
-}) {
-  const { model, agentConfig, tools, toolContext, sessionManager, modelRegistry, signal } = params;
-  const mcpTools = await sessionManager.connectMcp(agentConfig.mcpServers ?? {}, signal);
-  const session = new MikanAgentSession({
-    model,
-    thinkingLevel: agentConfig.thinkingLevel,
-    tools: [],
-    toolContext,
-    models: modelRegistry,
-    sessionStore: sessionManager,
-  });
-  return { session, registrations: [...tools, ...mcpTools.map(withSecretRedaction)] };
-}
-
-interface PreparedTurnParams {
-  boundTools: readonly ToolRegistration[];
-  signal: AbortSignal;
-  emit: RunEventListener;
-  dispatch: (prepared: PiTurnExecution) => Promise<void>;
-  prepared: PreparedRunContext;
-  presentation: RunPresentation;
-  message: ConversationMessage;
-  responder: TurnResponder;
-  platform: MessagingInfo;
-  runState: RunnerSessionState;
-  session: MikanAgentSession;
-  model: Model<Api>;
-  agentConfig: ReturnType<typeof resolveConversationSettings>;
-  sessionUuid: string;
-}
-
-interface AcceptedPiSubmission {
-  turn: PiTurnExecution["turn"];
-  boundTools: PiTurnExecution["boundTools"];
-  emit: RunEventListener;
-  signal: AbortSignal;
-  dispatch: (prepared: PiTurnExecution) => Promise<void>;
-  submit: (input: PiTurnExecution["turn"], tools: PiTurnExecution["boundTools"]) => Promise<void>;
-  publish(listener: RunEventListener | undefined): void;
-}
-async function executeAcceptedSubmission(binding: AcceptedPiSubmission) {
-  const { turn, boundTools, emit, signal } = binding;
+async function dispatchPreparedTurn(
+  runner: RunnerContext,
+  message: ConversationMessage,
+  prepared: BoundTurn,
+  { emit, dispatch }: Submission,
+  signal: AbortSignal,
+): Promise<void> {
+  const { session, runState } = runner;
+  const { boundTools } = prepared;
+  const { taskFence, transcriptPin, requestId } = message;
+  const budget = isEventRunId(message.id) ? DEFAULT_EVENT_BUDGET : undefined;
+  const resume = taskFence?.resume || transcriptPin !== undefined;
+  const images = Object.freeze(
+    prepared.imageAttachments.map((image) => Object.freeze({ ...image })),
+  );
+  const turn = Object.freeze({ text: prepared.userMessage, images });
   let open = true;
   let submitted: Promise<void> | undefined;
   const execute: PiTurnExecution["execute"] = async (input, tools, publish, abortSignal) => {
@@ -211,158 +131,28 @@ async function executeAcceptedSubmission(binding: AcceptedPiSubmission) {
     )
       throw new Error("Unbound or retired Pi execution");
     open = false;
-    binding.publish(publish);
-    submitted = binding.submit(input, tools);
+    runState.publishRunEvent = publish;
+    submitted = resume
+      ? session.continueInterrupted({ tools, taskFence, transcriptPin })
+      : session.prompt(input.text, {
+          tools,
+          images: input.images.length ? [...input.images] : undefined,
+          budget,
+          requestId,
+          taskFence,
+        });
     try {
       await submitted;
     } finally {
-      binding.publish(undefined);
+      runState.publishRunEvent = undefined;
     }
   };
   try {
-    await binding.dispatch(Object.freeze({ turn, boundTools, execute }));
+    await dispatch(Object.freeze({ turn, boundTools, execute }));
     if (!submitted) throw new Error("Prepared Pi turn was not submitted");
   } finally {
     open = false;
     await submitted;
-  }
-}
-
-function dispatchPreparedTurn(params: PreparedTurnParams) {
-  const { session, message, prepared, boundTools, signal, emit, dispatch, runState } = params;
-  const taskFence = message.taskFence,
-    transcriptPin = message.transcriptPin,
-    requestId = message.requestId,
-    budget = isEventRunId(message.id) ? DEFAULT_EVENT_BUDGET : undefined;
-  const submit: AcceptedPiSubmission["submit"] =
-    taskFence?.resume || transcriptPin !== undefined
-      ? (_input, tools) => session.continueInterrupted({ tools, taskFence, transcriptPin })
-      : (input, tools) =>
-          session.prompt(input.text, {
-            tools,
-            images: input.images.length ? [...input.images] : undefined,
-            budget,
-            requestId,
-            taskFence,
-          });
-  const images = Object.freeze(
-    prepared.imageAttachments.map((image) => Object.freeze({ ...image })),
-  );
-  return executeAcceptedSubmission({
-    turn: Object.freeze({ text: prepared.userMessage, images }),
-    boundTools,
-    signal,
-    emit,
-    dispatch,
-    submit,
-    publish(listener) {
-      runState.publishRunEvent = listener;
-    },
-  });
-}
-
-async function runPreparedTurn(params: PreparedTurnParams): Promise<{
-  stopReason: string;
-  errorMessage?: string;
-}> {
-  const {
-    prepared,
-    presentation,
-    message,
-    responder,
-    platform,
-    runState,
-    session,
-    model,
-    agentConfig,
-    sessionUuid,
-  } = params;
-  if (runState.logCtx) {
-    log.logAgentRunStart(runState.logCtx, model.provider, model.id, model.name);
-  }
-
-  updateActiveSpanAttribution({
-    provider: model.provider,
-    model: model.id,
-    channel_id: prepared.sessionConversation,
-    session_id: sessionUuid,
-    "mikan.input.message_count": 1,
-    "mikan.input.characters": prepared.userMessage.length,
-    "mikan.input.attachment_count": message.attachments?.length ?? 0,
-    "mikan.input.image_count": prepared.imageAttachments.length,
-    "mikan.input.has_text": prepared.userMessage.length > 0,
-  });
-  addLifecycleEvent("agent.prompt.sent", {
-    provider: model.provider,
-    model: agentConfig.model,
-    channel_id: prepared.sessionConversation,
-    session_id: sessionUuid,
-    attachment_count: message.attachments?.length ?? 0,
-    image_attachment_count: prepared.imageAttachments.length,
-  });
-
-  if (message.turnEntry) {
-    await session.sessionStore.appendCustomEntry(message.turnEntry.type, message.turnEntry.data);
-  }
-  if (params.signal?.aborted) return { stopReason: "aborted" };
-  await dispatchPreparedTurn(params);
-  await presentation.wait();
-  const status = session.getLastRunStats().status;
-  if (status === "aborted") runState.stopReason = "aborted";
-
-  await finalizeRunResponse(responder, session, runState, {
-    triggerSessionLink: isEventRunId(message.id) ? responder.eventSessionLink?.() : undefined,
-    platform: platform.name,
-    model,
-    sessionConversation: prepared.sessionConversation,
-    sessionUuid,
-  });
-  await reportUsageSummary({
-    session,
-    runState,
-    responder,
-    platform,
-    model,
-    sessionConversation: prepared.sessionConversation,
-    sessionUuid,
-    waitForQueue: presentation.wait,
-  });
-  return {
-    stopReason: status === "failed" ? "error" : runState.stopReason,
-    errorMessage: runState.errorMessage,
-  };
-}
-
-type MikanToolBindings = ReturnType<typeof createMikanTools>;
-
-interface RunnerInterfaceParams {
-  registrations: readonly ToolRegistration[];
-  sessionKey: string;
-  office: Office;
-  sessionUuid: string;
-  runState: RunnerSessionState;
-  execution: RunnerExecutionContext;
-  session: MikanAgentSession;
-  model: Model<Api>;
-  agentConfig: ReturnType<typeof resolveConversationSettings>;
-  sessionManager: SessionStore;
-  toolBindings: MikanToolBindings;
-}
-
-async function publishRunLifecycle<T>(
-  publish: RunEventListener | undefined,
-  message: ConversationMessage,
-  run: () => Promise<T>,
-): Promise<T> {
-  publish?.({
-    type: "run_started",
-    userName: message.userName ?? message.userId,
-    text: message.text,
-  });
-  try {
-    return await run();
-  } finally {
-    publish?.({ type: "run_ended" });
   }
 }
 
@@ -394,36 +184,99 @@ function admittedTools(m: ConversationMessage) {
   const tools = [m.publicJob, m.teamGitHub, m.continueInDm, ...(m.teamMetabase ?? [])];
   return tools.filter((tool) => tool !== undefined);
 }
-function historyWriter(store: SessionStore) {
-  return Object.freeze({
+
+async function presentTurn(
+  runner: RunnerContext,
+  input: RunInput,
+  submission: Submission,
+  signal: AbortSignal,
+): ReturnType<PiAgentWrapper["run"]> {
+  const { office, session, agentConfig, sessionKey, sessionUuid, runState, execution } = runner;
+  const { model } = session;
+  const { message, responder, platform } = input;
+  let presentation: RunPresentation | undefined;
+  let live = true;
+  try {
+    const prepared = await prepareRunContext(runner, input);
+    if (signal?.aborted) return { stopReason: "aborted" };
+    const { sessionConversation, triggerAttribution } = prepared;
+    presentation = activateRunPresentation(runState, {
+      responder,
+      sessionConversation,
+      userName: message.userName,
+      sessionUuid,
+      triggerAttribution,
+      signal,
+    });
+    const registrations = message.taskFence
+      ? runner.registrations
+      : [...runner.registrations, ...admittedTools(message)];
+    const history = withSecretRedaction(
+      createHistoryTool({ office, sessionKey, chat: message.chat }),
+    );
+    const boundTools = bindSubmissionTools(
+      [...registrations, history],
+      () => live && !signal?.aborted,
+    );
+    if (runState.logCtx) {
+      log.logAgentRunStart(runState.logCtx, model.provider, model.id, model.name);
+    }
+
+    const sessionAttrs = {
+      channel_id: sessionConversation,
+      session_id: sessionUuid,
+    };
+    const attachmentCount = message.attachments?.length ?? 0;
+    const imageCount = prepared.imageAttachments.length;
+    updateActiveSpanAttribution({
+      provider: model.provider,
+      model: model.id,
+      ...sessionAttrs,
+      "mikan.input.message_count": 1,
+      "mikan.input.characters": prepared.userMessage.length,
+      "mikan.input.attachment_count": attachmentCount,
+      "mikan.input.image_count": imageCount,
+      "mikan.input.has_text": prepared.userMessage.length > 0,
+    });
+    addLifecycleEvent("agent.prompt.sent", {
+      provider: model.provider,
+      model: agentConfig.model,
+      ...sessionAttrs,
+      attachment_count: attachmentCount,
+      image_attachment_count: imageCount,
+    });
+
+    if (message.turnEntry) {
+      await session.sessionStore.appendCustomEntry(message.turnEntry.type, message.turnEntry.data);
+    }
+    if (signal?.aborted) return { stopReason: "aborted" };
+    await dispatchPreparedTurn(runner, message, { ...prepared, boundTools }, submission, signal);
+    return await presentation.finish(session, platform, () =>
+      isEventRunId(message.id) ? responder.eventSessionLink?.() : undefined,
+    );
+  } finally {
+    live = false;
+    presentation?.dispose();
+    execution.endRun();
+  }
+}
+
+function createRunnerInterface(runner: RunnerContext): PiAgentWrapper {
+  const { office, sessionKey, session } = runner;
+  const store = session.sessionStore;
+  const writer = Object.freeze({
     getEntries: store.getEntries.bind(store),
     appendEntries: store.appendEntries.bind(store),
   });
-}
-function createRunnerInterface(params: RunnerInterfaceParams): PiAgentWrapper {
-  const {
-    office,
-    sessionUuid,
-
-    runState,
-    execution,
-    session,
-    model,
-    agentConfig,
-    sessionManager,
-    toolBindings,
-  } = params;
-  const writer = historyWriter(sessionManager);
   const abort = () => session.abort();
   let active = false;
   return {
-    captureSessionViewer: () => sessionManager.captureSessionViewer(),
+    captureSessionViewer: () => store.captureSessionViewer(),
     compact: (instructions) => session.compact(instructions),
     syncChatHistory: (apply) => apply(writer),
-
-    async run(message, responder, platform, { emit: publishRunEvent, dispatch }, signal) {
+    async run(message, responder, platform, { emit, dispatch }, signal) {
       if (
-        message.sessionKey !== params.sessionKey ||
+        message.sessionKey !== sessionKey ||
         message.address.platform !== office.address.platform ||
         message.address.conversationId !== office.address.conversationId
       )
@@ -433,132 +286,30 @@ function createRunnerInterface(params: RunnerInterfaceParams): PiAgentWrapper {
       active = true;
       signal?.addEventListener("abort", abort, { once: true });
       try {
-        let presentation: RunPresentation | undefined;
-        let live = true;
-        return await publishRunLifecycle(publishRunEvent, message, async () => {
-          try {
-            const prepared = await prepareRunContext({
-              message,
-              responder,
-              platform,
-              office,
-              execution,
-              session,
-              bindTools: toolBindings.bindRun,
-            });
-            if (signal?.aborted) return { stopReason: "aborted" };
-            presentation = activateRunPresentation(runState, {
-              responder,
-              sessionConversation: prepared.sessionConversation,
-              userName: message.userName,
-              sessionUuid,
-              triggerAttribution: prepared.triggerAttribution,
-              publishRunEvent: undefined,
-              signal,
-            });
-            const registrations = message.taskFence
-              ? params.registrations
-              : [...params.registrations, ...admittedTools(message)];
-            const history = withSecretRedaction(
-              createHistoryTool({ office, sessionKey: params.sessionKey, chat: message.chat }),
-            );
-            const boundTools = bindSubmissionTools(
-              [...registrations, history],
-              () => live && !signal?.aborted,
-            );
-            return await runPreparedTurn({
-              boundTools,
-              signal,
-              dispatch,
-              emit: publishRunEvent,
-              prepared,
-              presentation,
-              message,
-              responder,
-              platform,
-              runState,
-              session,
-              model,
-              agentConfig,
-              sessionUuid,
-            });
-          } finally {
-            live = false;
-            presentation?.dispose();
-            execution.endRun();
-          }
+        emit?.({
+          type: "run_started",
+          userName: message.userName ?? message.userId,
+          text: message.text,
         });
+        try {
+          return await presentTurn(
+            runner,
+            { message, responder, platform },
+            { emit, dispatch },
+            signal,
+          );
+        } finally {
+          emit?.({ type: "run_ended" });
+        }
       } finally {
         active = false;
         signal?.removeEventListener("abort", abort);
       }
     },
-
     async dispose(): Promise<void> {
-      await sessionManager.close();
+      await store.close();
     },
   };
-}
-
-async function finishRunnerCreation(params: {
-  options: CreateRunnerOptions;
-  execution: RunnerExecutionContext;
-  model: Model<Api>;
-  modelRegistry: MikanModels;
-  agentConfig: ReturnType<typeof resolveConversationSettings>;
-  sessionManager: SessionStore;
-  toolBindings: MikanToolBindings;
-  platformToolRoles: PlatformToolRoles;
-  toolContext: MikanToolContext;
-}): Promise<PiAgentWrapper> {
-  const {
-    options,
-
-    execution,
-    model,
-    modelRegistry,
-    agentConfig,
-    sessionManager,
-    toolBindings,
-    platformToolRoles,
-    toolContext,
-  } = params;
-  const { sessionKey, office } = options;
-  try {
-    const sessionUuid = sessionManager.getSessionId();
-    const { session, registrations } = await createRunnerAgentSession({
-      model,
-      agentConfig,
-      tools: toolBindings.tools,
-      toolContext,
-      sessionManager,
-      modelRegistry,
-      signal: options.signal,
-    });
-    options.signal?.throwIfAborted();
-    toolContext.subagents = session.subagentHost();
-
-    const runState = createRunState();
-    attachSessionEventHandlers({ session, runState, model, agentConfig, platformToolRoles });
-
-    return createRunnerInterface({
-      registrations,
-      sessionKey,
-      office,
-      sessionUuid,
-
-      runState,
-      execution,
-      session,
-      model,
-      agentConfig,
-      sessionManager,
-      toolBindings,
-    });
-  } catch (error) {
-    await rollbackRunnerResource("close the session writer", () => sessionManager.close());
-    throw error;
-  }
 }
 
 export async function createRunner(options: CreateRunnerOptions): Promise<PiAgentWrapper> {
@@ -580,9 +331,8 @@ export async function createRunner(options: CreateRunnerOptions): Promise<PiAgen
   const toolContext: MikanToolContext = { env: execution.env };
 
   const modelRegistry = options.models;
-  if (modelRegistry.getError()) {
-    log.logWarning("models.json load error", modelRegistry.getError()!);
-  }
+  const modelError = modelRegistry.getError();
+  if (modelError) log.logWarning("models.json load error", modelError);
   const model = modelRegistry.resolve(agentConfig.provider, agentConfig.model);
 
   const platform = platformToolBindings(platformToolPackFactories);
@@ -598,28 +348,51 @@ export async function createRunner(options: CreateRunnerOptions): Promise<PiAgen
     },
   );
 
-  const sessionManager = await openRunnerSessionManager({
-    office,
-    sessionKey,
-    threadSessionName,
-  });
-  return finishRunnerCreation({
-    options,
-
-    execution,
-    model,
-    modelRegistry,
-    agentConfig,
-    sessionManager,
-    toolBindings,
-    platformToolRoles: collectPlatformToolRoles(platform.packs),
-    toolContext,
-  });
-}
-
-function collectPlatformToolRoles(packs: readonly PlatformToolPack[]): PlatformToolRoles {
-  return {
-    platformTools: new Set(packs.flatMap((pack) => pack.tools.map((tool) => tool.name))),
-    finalResponseTools: new Set(packs.flatMap((pack) => pack.finalResponseTools ?? [])),
-  };
+  const sessionStore = await SessionStore.open(office, sessionKey);
+  try {
+    if (
+      isThreadSessionKey(sessionKey) &&
+      threadSessionName &&
+      (await sessionStore.getSessionName()) !== threadSessionName
+    ) {
+      await sessionStore.setSessionName(threadSessionName);
+    }
+    const platformToolRoles = {
+      platformTools: new Set(platform.packs.flatMap((pack) => pack.tools.map((tool) => tool.name))),
+      finalResponseTools: new Set(platform.packs.flatMap((pack) => pack.finalResponseTools ?? [])),
+    };
+    const sessionUuid = sessionStore.getSessionId();
+    const mcpTools = await sessionStore.connectMcp(agentConfig.mcpServers, options.signal);
+    const session = new MikanAgentSession({
+      model,
+      thinkingLevel: agentConfig.thinkingLevel,
+      tools: [],
+      toolContext,
+      models: modelRegistry,
+      sessionStore,
+    });
+    const registrations = [...toolBindings.tools, ...mcpTools.map(withSecretRedaction)];
+    options.signal?.throwIfAborted();
+    toolContext.subagents = session.subagentHost();
+    const runState = createRunState();
+    attachSessionEventHandlers({ session, runState, model, agentConfig, platformToolRoles });
+    return createRunnerInterface({
+      registrations,
+      sessionKey,
+      office,
+      sessionUuid,
+      runState,
+      execution,
+      session,
+      agentConfig,
+      bindTools: toolBindings.bindRun,
+    });
+  } catch (error) {
+    try {
+      await sessionStore.close();
+    } catch (cleanupError) {
+      log.logWarning("Runner rollback failed to close the session writer", String(cleanupError));
+    }
+    throw error;
+  }
 }

@@ -40,7 +40,7 @@ interface StreamPayload {
   timelineHtml?: string;
 }
 
-async function openSessionStream(runEvents: RunEventHub, sessionKey: string) {
+async function openSessionStream(runEvents: RunEventHub, sessionKey: string, reconnect = false) {
   const conversationDir = join(root, "C1");
   mkdirSync(conversationDir, { recursive: true });
   const office = createWorkspace({ root, stateDir: join(root, "state") }).office(
@@ -76,7 +76,13 @@ async function openSessionStream(runEvents: RunEventHub, sessionKey: string) {
   if (!server.listening) await new Promise<void>((resolve) => server!.once("listening", resolve));
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("web server has no TCP address");
-  const response = await fetch(`http://127.0.0.1:${address.port}/session/stream?token=${token}`);
+  return readSessionStream(`http://127.0.0.1:${address.port}`, token, reconnect);
+}
+
+async function readSessionStream(base: string, token: string, reconnect = false) {
+  const response = await fetch(`${base}/session/stream?token=${token}`, {
+    headers: reconnect ? { "Last-Event-ID": "session" } : {},
+  });
   const reader = response.body!.getReader();
   const decoder = new TextDecoder();
   const payloads: StreamPayload[] = [];
@@ -140,7 +146,7 @@ test("a Session View ignores runs of other sessions in the same conversation", a
   expect(JSON.stringify(payloads)).not.toContain("other");
 });
 
-test("a message sent through a shared session link never runs as the link's issuer", async () => {
+async function interactiveSession(turn?: Promise<void>) {
   const office = createWorkspace({ root, stateDir: join(root, "state") }).office(
     createOfficeAddress("slack", "C1"),
   );
@@ -187,6 +193,7 @@ test("a message sent through a shared session link never runs as the link's issu
             const launch = await new ActorExecutionResolver(undefined).resolve(context.message);
             expect(launch.projection.readableConversationIds).toEqual(["C1"]);
             dispatched.push(event);
+            await turn;
           },
           journal.claimPublic,
           {
@@ -213,6 +220,19 @@ test("a message sent through a shared session link never runs as the link's issu
       body: JSON.stringify({ token, submissionId, text: "push my branch", sessionKey: "C1" }),
     });
 
+  const anotherLink = () =>
+    sessionViewTokenStore.create({
+      platform: "slack",
+      platformUserId: "U2",
+      conversationId: "C1",
+      sessionKey: "C1",
+      office,
+    }).token;
+  return { base, token, send, dispatched, journal, anotherLink };
+}
+
+test("a message sent through a shared session link never runs as the link's issuer", async () => {
+  const { send, dispatched, journal } = await interactiveSession();
   const submissionId = "ab".repeat(16);
   try {
     expect((await send(submissionId)).ok).toBe(true);
@@ -225,3 +245,83 @@ test("a message sent through a shared session link never runs as the link's issu
   expect(dispatched[0]).not.toHaveProperty("authority");
   expect(dispatched[0]).not.toHaveProperty("personal");
 });
+
+test("a reconnect sees the accepted submission until dispatch settles, even without Run events", async () => {
+  let finish!: () => void;
+  const turn = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  const { base, token, send, dispatched, journal } = await interactiveSession(turn);
+  const submissionId = "ab".repeat(16);
+  try {
+    const first = await send(submissionId);
+    expect(first.status).toBe(202);
+    expect(await first.json()).toMatchObject({ revision: 1 });
+    const retry = await send(submissionId);
+    expect(await retry.json()).toMatchObject({ revision: 1 });
+    await expect.poll(() => dispatched.length).toBe(1);
+    const stream = await readSessionStream(base, token, true);
+    try {
+      const frames = await stream.readUntil((seen) =>
+        seen.some((frame) => frame.type === "snapshot"),
+      );
+      expect(frames[0]).toMatchObject({ type: "status", running: true, revision: 1 });
+      expect(frames[1]).toMatchObject({ type: "snapshot", running: true, revision: 1 });
+      finish();
+      await stream.readUntil((seen) => seen.some((frame) => !frame.running));
+      expect(frames.at(-1)).toMatchObject({ type: "status", running: false, revision: 1 });
+    } finally {
+      await stream.cancel();
+    }
+  } finally {
+    finish();
+    journal.close();
+  }
+});
+
+test.each([false, true])(
+  "a connection receives a verified timeline (prior event id: %s)",
+  async (reconnect) => {
+    const stream = await openSessionStream(new RunEventHub(), "C1", reconnect);
+    try {
+      const frames = await stream.readUntil((seen) =>
+        seen.some((frame) => frame.type === "snapshot"),
+      );
+      expect(frames[0]).toMatchObject({ type: "status", running: false, revision: 0 });
+      expect(frames[1]).toMatchObject({
+        type: "snapshot",
+        revision: 0,
+        running: false,
+        timelineHtml: expect.any(String),
+      });
+    } finally {
+      await stream.cancel();
+    }
+  },
+);
+
+test("a failed submission notifies another live link without sharing the sender's receipt", async () => {
+  let reject!: (error: Error) => void;
+  const turn = new Promise<void>((_, fail) => {
+    reject = fail;
+  });
+  const { base, send, dispatched, journal, anotherLink } = await interactiveSession(turn);
+  const stream = await readSessionStream(base, anotherLink());
+  try {
+    await stream.readUntil((seen) => seen.some((frame) => frame.type === "snapshot"));
+    const receipt = await send("ab".repeat(16));
+    expect(await receipt.json()).toMatchObject({ revision: 1 });
+    await expect.poll(() => dispatched.length).toBe(1);
+    reject(new Error("internal failure detail"));
+    const frames = await stream.readUntil((seen) => seen.some((frame) => frame.type === "error"));
+    expect(frames.find((f) => f.type === "error")).toMatchObject({
+      running: false,
+      revision: 0,
+      message: "Session message failed",
+    });
+    expect(JSON.stringify(frames)).not.toContain("internal failure detail");
+  } finally {
+    await stream.cancel();
+    journal.close();
+  }
+}, 3000);

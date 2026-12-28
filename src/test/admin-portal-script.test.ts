@@ -1,6 +1,9 @@
+import { once } from "node:events";
 import { runInNewContext } from "node:vm";
 import { describe, expect, test, vi } from "vitest";
 import { adminViewFunctionsScript } from "../adapters/web/admin/client-assets.js";
+import { InMemoryAdminTokenStore } from "../adapters/web/admin/portal.js";
+import { closeWebServer, startWebServer } from "../adapters/web/server.js";
 
 function page() {
   const nodes = new Map<
@@ -72,27 +75,70 @@ describe("admin embedded UI shared flows", () => {
     ])
       expect(p.run("typeof " + name)).toBe("undefined");
   });
-  test.each([
-    ["openLogin", "vault", "login"],
-    ["openSessionView", "session", "session"],
-  ])(
-    "%s retains route, new-tab open, escaping and silent reset",
-    async (action, resultId, kind) => {
-      const p = page();
-      await p.run(`${action}()`);
-      expect(p.fetch.mock.calls[0]?.[0]).toBe(`/admin/api/conversations/${kind}-link`);
-      const result = p.get(`${resultId}-link-result`);
-      expect(result.innerHTML).toContain("a=1&amp;b=2");
-      expect(result.innerHTML.includes("&lt;vault&gt;")).toBe(kind === "login");
-      expect(p.windowOpen).toHaveBeenCalledWith(
-        "https://example.com/?a=1&b=2",
-        "_blank",
-        "noopener",
+  test("Vault guides the owner to DM without providing portal enrollment", async () => {
+    const adminTokenStore = new InMemoryAdminTokenStore(() => "test-link");
+    const { token, platform, conversationId } = adminTokenStore.create({
+      platform: "slack",
+      platformUserId: "U1",
+      conversationId: "D1",
+    });
+    const unused = () => {
+      throw new Error("Unexpected office access");
+    };
+    const server = startWebServer({
+      host: "127.0.0.1",
+      port: 0,
+      adminOptions: {
+        adminTokenStore,
+        describeSkills: unused,
+        readOffice: unused,
+        withAdminOffice: unused,
+        mutateSkill: unused,
+        officeSettings: { skill: unused, model: unused, replyMode: unused },
+      },
+    });
+    try {
+      await once(server, "listening");
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("Missing loopback address");
+      const origin = `http://127.0.0.1:${address.port}`;
+      const response = await fetch(`${origin}/admin?token=${encodeURIComponent(token)}`);
+      expect(response.status).toBe(200);
+      const html = await response.text();
+      const pane = html.match(/<section\b[^>]*id="pane-vault"[^>]*>[\s\S]*?<\/section>/)?.[0];
+      expect(pane).toContain("If personal sign-in is supported for your service and chat platform");
+      expect(pane).toContain("your own direct message with mikan");
+      expect(pane).toContain("On Slack, send <code>/pi-login &lt;service&gt;</code>");
+      expect(pane).toContain(
+        "on other supported chat platforms, send <code>/login &lt;service&gt;</code>",
       );
-      await p.run(`${action}(true)`);
-      expect(result.style.display).toBe("none");
-    },
-  );
+      expect(pane).toContain("Never paste credentials into chat.");
+      expect(pane).not.toMatch(/<(?:a|button|form|input|textarea|select)\b/i);
+      expect(html).not.toMatch(/openLogin|login-link|vault-link-result/);
+
+      const retiredRoute = await fetch(`${origin}/admin/api/conversations/login-link`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token, platform, conversationId }),
+      });
+      expect(retiredRoute.status).toBe(404);
+      expect(await retiredRoute.json()).toEqual({ error: "Not found" });
+    } finally {
+      await closeWebServer(server, 100);
+    }
+  });
+
+  test("openSessionView retains route, new-tab open, escaping and silent reset", async () => {
+    const p = page();
+    await p.run("openSessionView()");
+    expect(p.fetch.mock.calls[0]?.[0]).toBe("/admin/api/conversations/session-link");
+    const result = p.get("session-link-result");
+    expect(result.innerHTML).toContain("a=1&amp;b=2");
+    expect(result.innerHTML).not.toContain("&lt;vault&gt;");
+    expect(p.windowOpen).toHaveBeenCalledWith("https://example.com/?a=1&b=2", "_blank", "noopener");
+    await p.run("openSessionView(true)");
+    expect(result.style.display).toBe("none");
+  });
 
   test.each(["loadConversationEvents"])(
     "%s retains scope and delete permissions",

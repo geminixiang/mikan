@@ -1,53 +1,33 @@
 import type { SlackAutoReplyMode } from "../../settings/types.js";
-import { slashForms, matchCommand } from "./manifest.js";
+import { commandMatcher } from "./manifest.js";
 import type { CommandContext, CommandHandler } from "./types.js";
 import { replySummary } from "./utils.js";
 
-const AUTO_REPLY_COMMANDS = slashForms("autoreply");
+const matchAutoReply = commandMatcher("autoreply");
 
-function isAutoReplyMode(value: string | undefined): value is SlackAutoReplyMode {
-  return value === "on" || value === "off" || value === "jev";
-}
+const DESCRIPTIONS: Record<SlackAutoReplyMode, string> = {
+  on: "Enabled. New messages in this channel will trigger mikan without a mention.",
+  jev: "Jev-assisted. Jev decides per message whether it addresses mikan.",
+  off: "Disabled. New messages in this channel must address mikan explicitly.",
+};
 
-function describeAutoReplyMode(mode: SlackAutoReplyMode): string {
-  switch (mode) {
-    case "on":
-      return "Enabled. New messages in this channel will trigger mikan without a mention.";
-    case "jev":
-      return "Jev-assisted. Jev decides per message whether it addresses mikan.";
-    case "off":
-      return "Disabled. New messages in this channel must address mikan explicitly.";
-  }
+function autoReplySummary(context: CommandContext, args: string[]) {
+  if (context.platform !== "slack") return "Auto-reply is currently available on Slack only.";
+  if (context.privateConversation)
+    return "Auto-reply only applies to shared channels. Direct messages already reply automatically.";
+  if (args.length !== 1 || !Object.hasOwn(DESCRIPTIONS, args[0]?.toLowerCase() ?? ""))
+    return "Usage: `/pi-auto-reply <on|off|jev>`";
+  const settings = context.services.settings;
+  return settings && DESCRIPTIONS[settings.autoReply()];
 }
 
 export class AutoReplyCommandHandler implements CommandHandler {
   async tryHandle(context: CommandContext): Promise<boolean> {
-    const matched = matchCommand(context.commandText, AUTO_REPLY_COMMANDS);
-    if (!matched) return false;
+    const args = matchAutoReply(context.commandText);
+    if (!args) return false;
 
-    if (context.platform !== "slack") {
-      await replySummary(context, "Auto-reply", [
-        "Auto-reply is currently available on Slack only.",
-      ]);
-      return true;
-    }
-
-    if (context.privateConversation) {
-      await replySummary(context, "Auto-reply", [
-        "Auto-reply only applies to shared channels. Direct messages already reply automatically.",
-      ]);
-      return true;
-    }
-
-    const value = matched.args[0]?.toLowerCase();
-    if (!isAutoReplyMode(value) || matched.args.length !== 1) {
-      await replySummary(context, "Auto-reply", ["Usage: `/pi-auto-reply <on|off|jev>`"]);
-      return true;
-    }
-
-    if (!context.services.settings) return true;
-    const mode = context.services.settings.autoReply();
-    await replySummary(context, "Auto-reply", [describeAutoReplyMode(mode)]);
+    const summary = autoReplySummary(context, args);
+    if (summary !== undefined) await replySummary(context, "Auto-reply", [summary]);
     return true;
   }
 }

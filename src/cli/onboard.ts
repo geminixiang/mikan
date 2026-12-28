@@ -1,12 +1,23 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import * as prompts from "@clack/prompts";
-import { ENV_MANIFEST, envSetReport, readEnv } from "../env-manifest.js";
+import {
+  beginOnboarding,
+  PLATFORM_ENV_GROUPS,
+  envSetReport,
+  pinOperatorInstallation,
+  readEnv,
+} from "../env-manifest.js";
+import { operatorInstallation } from "../office/operator-view.js";
+import { ensureSecureStateDir } from "./state-files.js";
+import { errorMessage } from "../unknown-values.js";
 type InspectOperatorSettings = () => Readonly<{ exists: boolean; displayPath: string }>;
-import { createGlobalSettingsFile } from "../settings/index.js";
-
-type SettingsStore = Parameters<typeof createGlobalSettingsFile>[0];
-import type { OnboardLlmChoice } from "../settings/types.js";
+import {
+  createGlobalSettingsFile,
+  DEFAULT_ONBOARD_LLM,
+  pinGlobalSettings,
+} from "../settings/index.js";
+import type { OnboardLlmChoice, SettingsStore } from "../settings/types.js";
 import { atomicWritePrivateFile } from "../file-guards.js";
 import {
   MINIMAL_SANDBOX_IMAGE,
@@ -48,10 +59,12 @@ class OnboardAborted extends Error {
   }
 }
 
-async function answer<T>(result: Promise<T>): Promise<Exclude<T, symbol>> {
+async function answer<T extends string | number | boolean>(
+  result: Promise<T | typeof prompts.CANCEL_SYMBOL>,
+): Promise<T> {
   const value = await result;
   if (prompts.isCancel(value)) throw new OnboardAborted();
-  return value as Exclude<T, symbol>;
+  return value;
 }
 
 function terminalIo(): OnboardIo {
@@ -77,10 +90,6 @@ async function askRequired(io: OnboardIo, query: string, secret = false): Promis
     if (value) return value;
     io.print("  (required)");
   }
-}
-
-async function askChoice(io: OnboardIo, labels: string[], prompt: string): Promise<number> {
-  return io.select(prompt, labels);
 }
 
 async function askSlackDisplay(io: OnboardIo): Promise<SlackAppCustomization> {
@@ -143,40 +152,36 @@ async function askAdapter(
   env: Record<string, string>,
   apps: SlackAppApi,
 ): Promise<AdapterAnswers> {
-  const platforms = ENV_MANIFEST.filter((group) => group.kind === "platform");
   io.print("\nStep 1/3 — chat adapter");
-  const index = await askChoice(
-    io,
-    platforms.map((g) => g.title),
+  const index = await io.select(
     "Platform",
+    PLATFORM_ENV_GROUPS.map((group) => group.title),
   );
-  const group = platforms[index]!;
+  const group = PLATFORM_ENV_GROUPS[index]!;
   if (group.key === "slack") {
     io.print(
       "If a previous setup stopped, check Your Apps in the intended Slack workspace first. If the app is there, choose “Use a Slack app I already created”.",
     );
-    const create = await askChoice(
-      io,
-      [
-        "Create a new Slack app for me (needs a Slack configuration token)",
-        "Use a Slack app I already created",
-      ],
-      "Slack app",
-    );
+    const create = await io.select("Slack app", [
+      "Create a new Slack app for me (needs a Slack configuration token)",
+      "Use a Slack app I already created",
+    ]);
     if (create === 0) return createSlackAppInteractively(io, env, apps);
     io.print("  Later, `mikan slack token` lets mikan keep this app configured when you upgrade.");
   }
-  for (const spec of group.vars.filter((v) => v.required)) {
+  for (const spec of group.vars) {
     env[spec.name] = await askRequired(io, `  ${spec.name} (${spec.doc}): `, spec.secret);
   }
   if (group.key !== "github") return {};
   const repos = await askRequired(io, "  Repositories (owner/repo or owner/*, comma-separated): ");
-  return {
-    githubRepos: repos
-      .split(",")
-      .map((repo) => repo.trim())
-      .filter(Boolean),
-  };
+  return { githubRepos: commaSeparatedValues(repos) };
+}
+
+function commaSeparatedValues(value: string) {
+  return value
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter(Boolean);
 }
 
 async function askLlm(
@@ -184,30 +189,24 @@ async function askLlm(
   env: Record<string, string>,
 ): Promise<{ llm: OnboardLlmChoice; modelsJson?: string }> {
   io.print("\nStep 2/3 — LLM provider");
-  const index = await askChoice(
-    io,
-    [
-      "Anthropic (ANTHROPIC_API_KEY)",
-      "OpenAI (OPENAI_API_KEY)",
-      "Custom OpenAI-compatible endpoint (vLLM, proxy, …) — writes models.json",
-    ],
-    "Provider",
-  );
-  if (index === 0) {
-    env.ANTHROPIC_API_KEY = await askRequired(io, "  ANTHROPIC_API_KEY: ", true);
-    return { llm: { provider: "anthropic", model: "claude-sonnet-4-6" } };
-  }
-  if (index === 1) {
-    env.OPENAI_API_KEY = await askRequired(io, "  OPENAI_API_KEY: ", true);
-    return { llm: { provider: "openai", model: "gpt-5.2" } };
+  const defaults = [
+    { label: "Anthropic", key: "ANTHROPIC_API_KEY", ...DEFAULT_ONBOARD_LLM },
+    { label: "OpenAI", key: "OPENAI_API_KEY", provider: "openai", model: "gpt-5.2" },
+  ];
+  const index = await io.select("Provider", [
+    ...defaults.map(({ label, key }) => `${label} (${key})`),
+    "Custom OpenAI-compatible endpoint (vLLM, proxy, …) — writes models.json",
+  ]);
+  const preset = defaults[index];
+  if (preset) {
+    const { key, provider, model } = preset;
+    env[key] = await askRequired(io, `  ${key}: `, true);
+    return { llm: { provider, model } };
   }
   const provider = (await io.ask("  Provider name [custom]: ")).trim() || "custom";
   const baseUrl = await askRequired(io, "  Base URL (e.g. http://host:8080/v1): ");
   const apiKey = (await io.askSecret("  API key (empty if none): ")).trim();
-  const ids = (await askRequired(io, "  Model ids (comma-separated): "))
-    .split(",")
-    .map((id) => id.trim())
-    .filter(Boolean);
+  const ids = commaSeparatedValues(await askRequired(io, "  Model ids (comma-separated): "));
   const modelsJson = JSON.stringify(
     {
       providers: {
@@ -229,15 +228,11 @@ async function askSandboxSpec(io: OnboardIo): Promise<string> {
   io.print(
     "\nStep 3/3 — sandbox image (one container per conversation; needs nerdctl, Podman, or Docker)",
   );
-  const index = await askChoice(
-    io,
-    [
-      `${publishedSandboxImage()} (recommended: git, gh, gcloud, node, python, browser; follows mikan upgrades)`,
-      `${MINIMAL_SANDBOX_IMAGE} (minimal: shell only, no git or package installs)`,
-      "Another image from Docker Hub or a registry…",
-    ],
-    "Sandbox image",
-  );
+  const index = await io.select("Sandbox image", [
+    `${publishedSandboxImage()} (recommended: git, gh, gcloud, node, python, browser; follows mikan upgrades)`,
+    `${MINIMAL_SANDBOX_IMAGE} (minimal: shell only, no git or package installs)`,
+    "Another image from Docker Hub or a registry…",
+  ]);
   if (index === 0) return PUBLISHED_SANDBOX_SPEC;
   if (index === 1) return `oci:${MINIMAL_SANDBOX_IMAGE}`;
   return `oci:${await askRequired(io, "  Image (e.g. registry/name:tag): ")}`;
@@ -270,9 +265,9 @@ export async function runOnboardWizard(
   paths?: { envFilePath?: string },
   deps: { slackApps?: SlackAppApi } = {},
 ): Promise<number> {
-  const { displayPath: settingsPath, exists } = inspect();
-  if (exists) {
-    io.print(`Global settings already exists at ${settingsPath}.`);
+  const existingSettings = inspect();
+  if (existingSettings.exists) {
+    io.print(`Global settings already exists at ${existingSettings.displayPath}.`);
     io.print(
       "Review the existing settings and credentials before making changes. Onboarding will not overwrite them.",
     );
@@ -281,18 +276,69 @@ export async function runOnboardWizard(
 
   const env: Record<string, string> = {};
   const apps = deps.slackApps ?? slackAppApi();
-  const adapter = await askAdapter(io, env, apps);
-  if (adapter.cancelled) return 1;
-  const { slackApp } = adapter;
-  let code: number;
+  const { cancelled, slackApp, githubRepos } = await askAdapter(io, env, apps);
+  if (cancelled) return 1;
+  let saved = false;
   try {
-    code = await finishOnboarding({ settings, inspect, io, env, adapter, paths });
-  } catch (error) {
-    await discardSlackApp(io, apps, slackApp);
-    throw error;
+    const { stateDir } = settings;
+    const { displayPath: settingsPath } = inspect();
+    const { llm, modelsJson } = await askLlm(io, env);
+    const sandboxSpec = await askSandboxSpec(io);
+
+    const modelsPath = join(stateDir, "models.json");
+    const envFilePath = paths?.envFilePath ?? join(stateDir, "mikan.env");
+    if (modelsJson && existsSync(modelsPath)) {
+      io.print(
+        `models.json already exists at ${modelsPath}. Add the provider manually before retrying; nothing was written.`,
+      );
+      return 1;
+    }
+    io.print(
+      `Review settings\nProvider: ${llm.provider}\nModel: ${llm.model}\nSandbox: ${sandboxSpec}\nSettings: ${settingsPath}\nCredentials: ${envFilePath}${modelsJson ? `\nModels: ${modelsPath}` : ""}\nSecrets are hidden.`,
+    );
+    if (!(await io.confirm("Save these settings?"))) {
+      io.print("Onboarding cancelled; nothing was written.");
+      return 1;
+    }
+
+    if (inspect().exists) throw new Error("Settings already exist; onboarding stopped");
+    createGlobalSettingsFile(settings, { llm, githubRepos });
+    io.print(`\nWrote ${settingsPath}`);
+
+    if (slackApp) {
+      writeConfigTokens(stateDir, slackApp.tokens);
+      if (slackApp.customization.display_information) {
+        writeSlackAppCustomization(stateDir, slackApp.customization);
+      }
+      io.print(`Wrote the Slack configuration token and app settings to ${stateDir}`);
+    }
+
+    if (modelsJson) {
+      atomicWritePrivateFile(modelsPath, `${modelsJson}\n`);
+      io.print(`Wrote ${modelsPath}`);
+    }
+
+    const existing = existsSync(envFilePath) ? readFileSync(envFilePath, "utf-8") : undefined;
+    atomicWritePrivateFile(envFilePath, renderEnvFile(existing, env));
+    io.print(`Wrote ${envFilePath} (0600)`);
+
+    io.print(`\n${envSetReport((name) => env[name] ?? readEnv(name))}`);
+
+    const ecosystemPath = join(stateDir, PM2_ECOSYSTEM_FILENAME);
+    if (existsSync(ecosystemPath)) {
+      io.print(`Kept existing ${ecosystemPath}`);
+    } else {
+      atomicWritePrivateFile(ecosystemPath, renderPm2Ecosystem(sandboxSpec));
+      io.print(`Wrote ${ecosystemPath}`);
+    }
+    io.print("Start mikan now or after a restart:");
+    io.print(`  mikan --env-file ~/.mikan/mikan.env --sandbox=${sandboxSpec}`);
+    io.print("Wait for the workspace check and bot startup, then send the bot a DM.");
+    saved = true;
+    return 0;
+  } finally {
+    if (!saved) await discardSlackApp(io, apps, slackApp);
   }
-  if (code !== 0) await discardSlackApp(io, apps, slackApp);
-  return code;
 }
 
 async function discardSlackApp(
@@ -310,79 +356,6 @@ async function discardSlackApp(
     return;
   }
   io.print(`Deleted the Slack app ${slackApp.appId} created during onboarding.`);
-}
-
-interface FinishOnboardingOptions {
-  settings: SettingsStore;
-  inspect: InspectOperatorSettings;
-  io: OnboardIo;
-  env: Record<string, string>;
-  adapter: AdapterAnswers;
-  paths?: { envFilePath?: string };
-}
-async function finishOnboarding({
-  settings,
-  inspect,
-  io,
-  env,
-  adapter: { githubRepos, slackApp },
-  paths,
-}: FinishOnboardingOptions): Promise<number> {
-  const { stateDir } = settings;
-  const { displayPath: settingsPath } = inspect();
-  const { llm, modelsJson } = await askLlm(io, env);
-  const sandboxSpec = await askSandboxSpec(io);
-
-  const modelsPath = join(stateDir, "models.json");
-  if (modelsJson && existsSync(modelsPath)) {
-    io.print(
-      `models.json already exists at ${modelsPath}. Add the provider manually before retrying; nothing was written.`,
-    );
-    return 1;
-  }
-  io.print(
-    `Review settings\nProvider: ${llm.provider}\nModel: ${llm.model}\nSandbox: ${sandboxSpec}\nSettings: ${settingsPath}\nCredentials: ${paths?.envFilePath ?? join(stateDir, "mikan.env")}${modelsJson ? `\nModels: ${modelsPath}` : ""}\nSecrets are hidden.`,
-  );
-  if (!(await io.confirm("Save these settings?"))) {
-    io.print("Onboarding cancelled; nothing was written.");
-    return 1;
-  }
-
-  if (inspect().exists) throw new Error("Settings already exist; onboarding stopped");
-  createGlobalSettingsFile(settings, { llm, githubRepos });
-  io.print(`\nWrote ${settingsPath}`);
-
-  if (slackApp) {
-    writeConfigTokens(stateDir, slackApp.tokens);
-    if (slackApp.customization.display_information) {
-      writeSlackAppCustomization(stateDir, slackApp.customization);
-    }
-    io.print(`Wrote the Slack configuration token and app settings to ${stateDir}`);
-  }
-
-  if (modelsJson) {
-    atomicWritePrivateFile(modelsPath, `${modelsJson}\n`);
-    io.print(`Wrote ${modelsPath}`);
-  }
-
-  const envFilePath = paths?.envFilePath ?? join(stateDir, "mikan.env");
-  const existing = existsSync(envFilePath) ? readFileSync(envFilePath, "utf-8") : undefined;
-  atomicWritePrivateFile(envFilePath, renderEnvFile(existing, env));
-  io.print(`Wrote ${envFilePath} (0600)`);
-
-  io.print(`\n${envSetReport((name) => env[name] ?? readEnv(name))}`);
-
-  const ecosystemPath = join(stateDir, PM2_ECOSYSTEM_FILENAME);
-  if (existsSync(ecosystemPath)) {
-    io.print(`Kept existing ${ecosystemPath}`);
-  } else {
-    atomicWritePrivateFile(ecosystemPath, renderPm2Ecosystem(sandboxSpec));
-    io.print(`Wrote ${ecosystemPath}`);
-  }
-  io.print("Start mikan now or after a restart:");
-  io.print(`  mikan --env-file ~/.mikan/mikan.env --sandbox=${sandboxSpec}`);
-  io.print("Wait for the workspace check and bot startup, then send the bot a DM.");
-  return 0;
 }
 
 export async function runOnboardCommand(
@@ -413,5 +386,30 @@ export async function runOnboardCommand(
     throw err;
   } finally {
     io.close();
+  }
+}
+
+export async function onboardInstallation(stateDir: string, workingDir: string): Promise<number> {
+  try {
+    const onboarding = beginOnboarding(stateDir, workingDir);
+    try {
+      ensureSecureStateDir(stateDir);
+      const root = operatorInstallation(stateDir, pinOperatorInstallation);
+      const settings = pinGlobalSettings(stateDir);
+      let code: number;
+      try {
+        code = await runOnboardCommand(settings, root.inspectSettings);
+      } finally {
+        settings.close();
+        root.close();
+      }
+      if (code === 0) onboarding.recordFreshBaseline();
+      return code;
+    } finally {
+      onboarding.release();
+    }
+  } catch (error) {
+    console.error(errorMessage(error));
+    return 1;
   }
 }

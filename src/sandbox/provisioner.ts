@@ -7,24 +7,20 @@ import * as log from "../log.js";
 import { isPublishedSandboxImage } from "./published-image.js";
 import { reportUserFacingError } from "../observability/index.js";
 
-const isolationArgs = [
-  "--cap-drop",
-  "ALL",
-  "--security-opt",
-  "no-new-privileges",
-  "--pids-limit",
-  "1024",
-] as const;
 const execFileAsync = promisify(execFile);
+
+const CONVERSATION_ID_LABEL_KEY = "mikan.conversation-id";
+const MOUNT_SIGNATURE_LABEL_KEY = "mikan.mount-signature";
+const NETWORK_LABEL_KEY = "mikan.network";
+const IMAGE_ID_LABEL_KEY = "mikan.image-id";
 
 function isSnapshotKey(key: string) {
   return /-snapshot-[a-f0-9]{24}$/.test(key);
 }
-type ContainerStatus = "running" | "stopped";
 type DriftReason = "binds" | "mount-content" | "network" | "image";
 
 interface ContainerState {
-  status: ContainerStatus;
+  running: boolean;
   lastUsed: number;
 }
 
@@ -53,7 +49,8 @@ import { jobLease } from "./job-lease.js";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
 import { createContainerExecutionEnv } from "./container.js";
 import { helperMount } from "./helper.js";
-import { SandboxBridges, managedLabel, imageLabel, keyLabel, workspaceLabel } from "./bridges.js";
+import { SandboxBridges } from "./bridges.js";
+import * as oci from "./oci.js";
 import { containerEngine } from "./engine.js";
 import { startInstaller, sweepInstallers } from "./installer.js";
 
@@ -62,14 +59,6 @@ export class DockerContainerManager {
   private state = new Map<string, ContainerState>();
   private keyQueues = new Map<string, Promise<unknown>>();
   private readonly bridges: SandboxBridges;
-  private static readonly MANAGED_LABEL = managedLabel;
-  private static readonly IMAGE_MODE_LABEL = imageLabel;
-  private static readonly VAULT_ID_LABEL_KEY = keyLabel;
-  private static readonly CONVERSATION_ID_LABEL_KEY = "mikan.conversation-id";
-  private static readonly MOUNT_SIGNATURE_LABEL_KEY = "mikan.mount-signature";
-  private static readonly NETWORK_LABEL_KEY = "mikan.network";
-  private static readonly IMAGE_ID_LABEL_KEY = "mikan.image-id";
-
   private readonly limits?: ResourceLimits;
   private readonly retained = new Map<string, number>();
   private readonly overrideLimits = new Map<string, ResourceLimits>();
@@ -83,7 +72,7 @@ export class DockerContainerManager {
     options: DockerContainerManagerOptions = {},
   ) {
     this.bridges = new SandboxBridges({
-      run: (args) => this.run(args),
+      run: this.run,
       pool: options.networkPool,
       workspaceRoot: options.workspaceRoot,
     });
@@ -92,16 +81,8 @@ export class DockerContainerManager {
       options.githubEgress &&
       new GithubComputerProvisioning(
         options.githubEgress,
-        async (key) =>
-          (
-            await this.run([
-              "inspect",
-              "-f",
-              engineEgressFormat,
-              DockerContainerManager.containerName(key),
-            ])
-          ).stdout.trim(),
-        (args) => this.run(args),
+        (key) => this.inspect(DockerContainerManager.containerName(key), engineEgressFormat),
+        this.run,
       );
     this.execFileImpl = options.execFileImpl ?? execFileAsync;
     this.configuredEngine = options.engine;
@@ -112,9 +93,7 @@ export class DockerContainerManager {
     return this.configuredEngine ?? containerEngine();
   }
 
-  private run(args: string[]): Promise<{ stdout: string }> {
-    return this.execFileImpl(this.engine, args);
-  }
+  private readonly run = (args: string[]) => this.execFileImpl(this.engine, args);
 
   projectedJobs(
     projection: Parameters<typeof materializeWorkspace>[0],
@@ -135,9 +114,8 @@ export class DockerContainerManager {
           "create",
           "--network",
           "none",
-          ...isolationArgs,
-          ...this.resourceLimitArgs(this.limits),
-          ...this.mountArgs([...plan.mounts]),
+          ...oci.isolation(this.limits),
+          ...oci.mountArgs(plan.mounts),
           "--workdir",
           cwd,
           "--entrypoint",
@@ -167,13 +145,13 @@ export class DockerContainerManager {
     try {
       const started = await startInstaller({
         ...options,
-        run: (args) => this.run(args),
+        run: this.run,
         engine: this.engine,
         image,
         token,
         network,
         owner: this.bridges.workspaceOwner,
-        isolation: [...isolationArgs, ...this.resourceLimitArgs(this.limits)],
+        isolation: oci.isolation(this.limits),
       });
       return {
         ...started,
@@ -215,30 +193,30 @@ export class DockerContainerManager {
     const containerName = DockerContainerManager.containerName(containerKey);
     const mounts = options.mounts ?? [];
     const snapshot = await this.inspectContainer(containerKey);
-    let created: string | undefined;
-
-    const drift = snapshot ? await this.runtimeDrift(containerKey, snapshot, mounts) : undefined;
+    const drift = snapshot && (await this.runtimeDrift(containerKey, snapshot, mounts));
     if (drift && this.retained.has(containerKey))
       throw Error("Conversation computer in use; cannot change mounts");
+    let id = snapshot?.id;
     try {
-      if (snapshot && drift) {
+      if (!snapshot || drift) {
         await this.github?.retire(containerKey);
-        log.logInfo(`Container ${containerName} is out of date (${drift}); replacing container`);
-        const leftBehind = await this.imageLeftBehind(snapshot);
-        created = await this.replaceContainer(containerKey, snapshot.id, mounts, options);
-        log.logInfo(`Container ${containerName} replaced from image ${this.image}`);
+        let leftBehind: string | undefined;
+        if (snapshot) {
+          log.logInfo(`Container ${containerName} is out of date (${drift}); replacing container`);
+          leftBehind = await this.imageLeftBehind(snapshot);
+          await this.removeInstance(snapshot.id, containerName, "replacement");
+        }
+        id = await this.runContainer(containerKey, containerName, mounts, options);
+        const action = snapshot ? `replaced from image ${this.image}` : "created";
+        log.logInfo(`Container ${containerName} ${action}`);
         if (leftBehind) await this.removeImageIfUnused(leftBehind);
-      } else if (snapshot && !snapshot.running) {
+      } else if (!snapshot.running) {
         await this.run(["start", snapshot.id]);
         const resumed = await this.inspectContainer(containerKey);
         if (!resumed?.running || resumed.id !== snapshot.id)
           throw Error(`Sandbox container ${containerName} changed or stopped during restart`);
         await this.assertMountsUsable(snapshot.id, mounts);
         log.logInfo(`Container ${containerName} started`);
-      } else if (!snapshot) {
-        await this.github?.retire(containerKey);
-        created = await this.runContainer(containerKey, containerName, mounts, options);
-        log.logInfo(`Container ${containerName} created`);
       }
     } catch (err) {
       await this.github?.retire(containerKey);
@@ -247,10 +225,9 @@ export class DockerContainerManager {
       throw err;
     }
 
-    this.setState(containerKey, "running");
+    this.state.set(containerKey, { running: true, lastUsed: Date.now() });
     await this.applyResourceLimits(containerKey);
-    const id = created ?? snapshot?.id;
-    if (!id || !/^[a-f0-9]{64}$/.test(id)) throw Error("Missing provisioned container ID");
+    if (!oci.isInstanceId(id)) throw Error("Missing provisioned container ID");
     await this.attachGithub(containerKey, id, options);
     return id;
   }
@@ -278,10 +255,7 @@ export class DockerContainerManager {
 
   async setLimits(containerKey: string, limits: ResourceLimits): Promise<SandboxLimitStatus> {
     this.overrideLimits.set(containerKey, { ...this.limits, ...limits });
-    const state = this.state.get(containerKey);
-    if (state?.status === "running") {
-      await this.applyResourceLimits(containerKey);
-    }
+    if (this.isRunning(containerKey)) await this.applyResourceLimits(containerKey);
     return this.getLimitStatus(containerKey);
   }
 
@@ -295,7 +269,7 @@ export class DockerContainerManager {
   }
 
   isRunning(containerKey: string): boolean {
-    return this.state.get(containerKey)?.status === "running";
+    return this.state.get(containerKey)?.running === true;
   }
 
   retain(containerKey: string): () => void {
@@ -329,7 +303,7 @@ export class DockerContainerManager {
     if (!snapshot) return;
     try {
       await this.run(["stop", snapshot.id]);
-      this.setState(containerKey, "stopped");
+      this.state.set(containerKey, { running: false, lastUsed: Date.now() });
       this.overrideLimits.delete(containerKey);
       log.logInfo(`Container ${containerName} stopped (idle)`);
     } catch (err) {
@@ -345,17 +319,7 @@ export class DockerContainerManager {
     await this.github?.retire(containerKey);
     const containerName = DockerContainerManager.containerName(containerKey);
     const snapshot = await this.inspectContainer(containerKey);
-    const removed =
-      !snapshot ||
-      (await this.forceRemoveContainer(
-        snapshot.id,
-        `Container ${containerName} removed`,
-        `Failed to remove container ${containerName}`,
-      ));
-    if (!removed) {
-      throw new Error(`Failed to remove container ${containerName}`);
-    }
-
+    if (snapshot) await this.removeInstance(snapshot.id, containerName);
     await this.bridges.remove(containerKey);
     this.state.delete(containerKey);
     this.overrideLimits.delete(containerKey);
@@ -366,7 +330,7 @@ export class DockerContainerManager {
     const toStop: string[] = [];
     for (const [containerKey, containerState] of this.state) {
       if (this.retained.has(containerKey)) continue;
-      if (containerState.status === "running" && now - containerState.lastUsed > maxIdleMs) {
+      if (containerState.running && now - containerState.lastUsed > maxIdleMs) {
         toStop.push(containerKey);
       }
     }
@@ -379,51 +343,36 @@ export class DockerContainerManager {
     const names = await this.listContainerNamesByLabel();
     this.state.clear();
 
-    const inspected = await Promise.all(
-      names.map(async (containerName) => ({
-        containerName,
-        details: await this.inspectContainerDetails(containerName),
-      })),
-    );
-
-    for (const { containerName, details } of inspected) {
+    const inspected = await Promise.all(names.map((name) => this.inspectContainerDetails(name)));
+    const prefix = DockerContainerManager.containerName("");
+    for (const details of inspected) {
       if (!details || workspaceOwnership(details.binds, workspaceRoot) !== "local") continue;
-      const containerKey = this.containerKeyFromContainerName(containerName);
+      const { containerName } = details;
+      const containerKey = containerName.startsWith(prefix) && containerName.slice(prefix.length);
       if (!containerKey) {
         log.logWarning(`Skipping unmanaged-style container without container key`, containerName);
         continue;
       }
-      const status: ContainerStatus = details.running ? "running" : "stopped";
       if (!details.running && isSnapshotKey(containerKey)) {
         await this.remove(containerKey);
         continue;
       }
-      const lastUsed = details.startedAtMs ?? Date.now();
-      this.state.set(containerKey, { status, lastUsed });
+      this.state.set(containerKey, {
+        running: details.running,
+        lastUsed: details.startedAtMs ?? Date.now(),
+      });
     }
 
-    const installers = await sweepInstallers((args) => this.run(args), this.bridges.workspaceOwner);
+    const installers = await sweepInstallers(this.run, this.bridges.workspaceOwner);
     if (installers) log.logInfo(`Removed ${installers} interrupted installer containers`);
     await this.bridges.reconcile((key) =>
       this.containerExists(DockerContainerManager.containerName(key)),
     );
-    const running = Array.from(this.state.values()).filter((s) => s.status === "running").length;
+    const running = Array.from(this.state.values()).filter((s) => s.running).length;
     const stopped = this.state.size - running;
     log.logInfo(
       `Reconciled ${this.state.size} managed containers (running=${running}, stopped=${stopped})`,
     );
-  }
-
-  private setState(containerKey: string, status: ContainerStatus): void {
-    this.state.set(containerKey, { status, lastUsed: Date.now() });
-  }
-
-  private mountArgs(mounts: ContainerMount[]): string[] {
-    return mounts.flatMap((mount) => ["-v", this.toBindSpec(mount)]);
-  }
-
-  private toBindSpec(mount: ContainerMount): string {
-    return `${mount.source}:${mount.target}${mount.readOnly ? ":ro" : ""}`;
   }
 
   private async runContainer(
@@ -435,54 +384,30 @@ export class DockerContainerManager {
     const networkId = await this.bridges.ensure(containerKey);
     const networkName = DockerContainerManager.networkName(containerKey);
     log.logInfo(`Creating container ${containerName} from image ${this.image}`);
-    const labels = [
-      "--label",
-      DockerContainerManager.MANAGED_LABEL,
-      "--label",
-      DockerContainerManager.IMAGE_MODE_LABEL,
-      "--label",
-      `${DockerContainerManager.VAULT_ID_LABEL_KEY}=${containerKey}`,
-      "--label",
-      `${workspaceLabel}=${this.bridges.workspaceOwner}`,
-    ];
-    if (options.conversationId) {
-      labels.push(
-        "--label",
-        `${DockerContainerManager.CONVERSATION_ID_LABEL_KEY}=${options.conversationId}`,
-      );
-    }
-    if (mounts.length > 0) {
-      labels.push(
-        "--label",
-        `${DockerContainerManager.MOUNT_SIGNATURE_LABEL_KEY}=${this.mountSignature(mounts)}`,
-      );
-    }
-    labels.push("--label", `${DockerContainerManager.NETWORK_LABEL_KEY}=${networkName}`);
+    const labels = oci.managedLabels(containerKey, this.bridges.workspaceOwner);
+    if (options.conversationId)
+      labels.push(`${CONVERSATION_ID_LABEL_KEY}=${options.conversationId}`);
+    if (mounts.length > 0)
+      labels.push(`${MOUNT_SIGNATURE_LABEL_KEY}=${this.mountSignature(mounts)}`);
     labels.push(
-      "--label",
-      `${DockerContainerManager.IMAGE_ID_LABEL_KEY}=${await this.pulledImageId()}`,
+      `${NETWORK_LABEL_KEY}=${networkName}`,
+      `${IMAGE_ID_LABEL_KEY}=${await this.pulledImageId()}`,
     );
     const launched = await this.run([
-      "run",
-      "-d",
-      "--name",
-      containerName,
-      "--network",
-      networkId,
-      ...isolationArgs,
+      ...oci.isolatedRun(containerName, networkId),
       "--env",
       `TZ=${this.timeZone}`,
-      ...labels,
-      ...this.resourceLimitArgs(this.effectiveLimits(containerKey)),
-      ...this.mountArgs([...mounts, helperMount]),
+      ...oci.labelArgs(labels),
+      ...oci.resourceLimitArgs(this.effectiveLimits(containerKey)),
+      ...oci.mountArgs([...mounts, helperMount]),
       this.image,
       "sleep",
       "infinity",
     ]);
-    if (!/^[a-f0-9]{64}$/.test(launched.stdout.trim()))
-      throw Error("Invalid launched container ID");
-    await this.assertMountsUsable(launched.stdout.trim(), mounts);
-    return launched.stdout.trim();
+    const id = launched.stdout.trim();
+    if (!oci.isInstanceId(id)) throw Error("Invalid launched container ID");
+    await this.assertMountsUsable(id, mounts);
+    return id;
   }
 
   private async assertMountsUsable(containerName: string, mounts: ContainerMount[]): Promise<void> {
@@ -491,11 +416,7 @@ export class DockerContainerManager {
       try {
         await this.run(["exec", containerName, "test", mount.readOnly ? "-r" : "-w", mount.target]);
       } catch (cause) {
-        await this.forceRemoveContainer(
-          containerName,
-          `Container ${containerName} removed: it cannot ${access} ${mount.target}`,
-          `Failed to remove container ${containerName}`,
-        );
+        await this.removeInstance(containerName, containerName, { access, target: mount.target });
         throw new Error(
           `The sandbox cannot ${access} ${mount.target} (${mount.source} on the host). ` +
             `Its container has no capabilities, so its root can use a directory only as the directory's owner. ` +
@@ -511,18 +432,8 @@ export class DockerContainerManager {
     return this.overrideLimits.get(containerKey) ?? this.limits;
   }
 
-  private resourceLimitArgs(limits: ResourceLimits | undefined): string[] {
-    const args: string[] = [];
-    if (limits?.cpus) args.push(...cpuQuotaArgs(limits.cpus));
-    if (limits?.memory) {
-      args.push("--memory", limits.memory);
-      args.push("--memory-swap", limits.memory);
-    }
-    return args;
-  }
-
   private async applyResourceLimits(containerKey: string): Promise<void> {
-    const limitArgs = this.resourceLimitArgs(this.effectiveLimits(containerKey));
+    const limitArgs = oci.resourceLimitArgs(this.effectiveLimits(containerKey));
     if (limitArgs.length === 0) return;
     const containerName = DockerContainerManager.containerName(containerKey);
     const snapshot = await this.inspectContainer(containerKey);
@@ -569,7 +480,7 @@ export class DockerContainerManager {
   }
 
   private bindSpecs(mounts: ContainerMount[]) {
-    return mounts.map((mount) => this.toBindSpec(mount)).toSorted();
+    return mounts.map(oci.bindSpec).toSorted();
   }
 
   private mountSignature(mounts: ContainerMount[]): string {
@@ -598,14 +509,14 @@ export class DockerContainerManager {
   }
 
   private async hasImageDrift(snapshot: ContainerSnapshot): Promise<boolean> {
-    const desired = await this.localImageId();
+    const desired = await this.imageField("{{.Id}}");
     if (!desired) return false;
     return snapshot.imageId !== desired;
   }
 
-  private async localImageId(): Promise<string | undefined> {
+  private async imageField(field: string, image = this.image) {
     try {
-      const { stdout } = await this.run(["image", "inspect", "-f", "{{.Id}}", this.image]);
+      const { stdout } = await this.run(["image", "inspect", "-f", field, image]);
       return this.normalizeDockerValue(stdout.trim());
     } catch {
       return undefined;
@@ -648,22 +559,15 @@ export class DockerContainerManager {
       dir = mkdtempSync(join(root, ".mikan-check-"));
       const name = `mikan-probe-${randomUUID()}`;
       const { stdout } = await this.run([
-        "run",
-        ...(basename(this.engine) === "nerdctl" ? [] : ["--rm"]),
-        "-d",
-        "--name",
-        name,
-        "--network",
-        "none",
-        ...isolationArgs,
-        ...this.mountArgs([{ source: dir, target: "/workspace" }, helperMount]),
+        ...oci.isolatedRun(name, "none", basename(this.engine) === "nerdctl" ? [] : ["--rm"]),
+        ...oci.mountArgs([{ source: dir, target: "/workspace" }, helperMount]),
         "--entrypoint",
         "sleep",
         this.image,
         "60",
       ]);
       const id = stdout.trim();
-      const valid = /^[a-f0-9]{64}$/.test(id);
+      const valid = oci.isInstanceId(id);
       try {
         if (!valid) throw Error("Invalid probe container ID");
         await this.probeWorkspace(id, dir);
@@ -702,19 +606,10 @@ export class DockerContainerManager {
 
   private async imageLeftBehind(snapshot: ContainerSnapshot): Promise<string | undefined> {
     const { image: reference, imageId } = snapshot;
-    if (imageId && imageId === (await this.localImageId())) return undefined;
+    if (imageId && imageId === (await this.imageField("{{.Id}}"))) return undefined;
     if (reference !== this.image && isPublishedSandboxImage(reference)) return reference;
-    if (imageId && (await this.isUnnamedImage(imageId))) return imageId;
+    if (imageId && (await this.imageField("{{len .RepoTags}}", imageId)) === "0") return imageId;
     return undefined;
-  }
-
-  private async isUnnamedImage(imageId: string): Promise<boolean> {
-    try {
-      const { stdout } = await this.run(["image", "inspect", "-f", "{{len .RepoTags}}", imageId]);
-      return stdout.trim() === "0";
-    } catch {
-      return false;
-    }
   }
 
   private async removeImageIfUnused(image: string): Promise<void> {
@@ -728,65 +623,39 @@ export class DockerContainerManager {
 
   private async pulledImageId(): Promise<string> {
     await this.imagePull;
-    const local = await this.localImageId();
+    const local = await this.imageField("{{.Id}}");
     if (local) return local;
     await this.run(["pull", this.image]);
-    const pulled = await this.localImageId();
+    const pulled = await this.imageField("{{.Id}}");
     if (!pulled) throw new Error(`Image ${this.image} has no ID after pulling it`);
     return pulled;
   }
 
-  private async replaceContainer(
-    containerKey: string,
-    id: string,
-    mounts: ContainerMount[],
-    options: ProvisionOptions,
-  ): Promise<string> {
-    const containerName = DockerContainerManager.containerName(containerKey);
-    const removed = await this.forceRemoveContainer(
-      id,
-      `Container ${containerName} removed for replacement`,
-      `Failed to remove container ${containerName} for replacement`,
-    );
-    if (!removed) throw new Error(`Failed to remove container ${containerName} for replacement`);
-    return this.runContainer(containerKey, containerName, mounts, options);
+  private async containerExists(containerName: string): Promise<boolean> {
+    return (await this.listContainers(oci.nameFilter(containerName))).includes(containerName);
   }
 
-  private async containerExists(containerName: string): Promise<boolean> {
-    const { stdout } = await this.run([
-      "ps",
-      "-a",
-      "--filter",
-      `name=^${containerName}$`,
-      "--format",
-      "{{.Names}}",
-    ]);
-    return this.parseNameLines(stdout).includes(containerName);
+  private async inspect(name: string, ...fields: string[]) {
+    const { stdout } = await this.run(oci.inspectFields(name, ...fields));
+    return stdout.trim();
   }
 
   private async inspectContainer(key: string): Promise<ContainerSnapshot | undefined> {
     const containerName = DockerContainerManager.containerName(key);
     if (!(await this.containerExists(containerName))) return undefined;
-    const { stdout } = await this.run([
-      "inspect",
-      "-f",
-      [
-        "{{.Id}}",
-        labelField("mikan.managed"),
-        labelField("mikan.sandbox"),
-        labelField(keyLabel),
-        labelField(workspaceLabel),
-        "{{.State.Running}}",
-        "{{.Config.Image}}",
-        labelField(DockerContainerManager.MOUNT_SIGNATURE_LABEL_KEY),
-        labelField(DockerContainerManager.NETWORK_LABEL_KEY),
-        labelField(DockerContainerManager.IMAGE_ID_LABEL_KEY),
-        "{{.HostConfig.NetworkMode}}",
-        "{{json .NetworkSettings.Networks}}",
-        "{{json .Mounts}}",
-      ].join("\t"),
+    const data = await this.inspect(
       containerName,
-    ]);
+      "{{.Id}}",
+      ...oci.ownershipFields,
+      "{{.State.Running}}",
+      "{{.Config.Image}}",
+      oci.labelField(MOUNT_SIGNATURE_LABEL_KEY),
+      oci.labelField(NETWORK_LABEL_KEY),
+      oci.labelField(IMAGE_ID_LABEL_KEY),
+      "{{.HostConfig.NetworkMode}}",
+      "{{json .NetworkSettings.Networks}}",
+      "{{json .Mounts}}",
+    );
     const [
       id,
       managed,
@@ -801,14 +670,11 @@ export class DockerContainerManager {
       networkMode,
       networkJson,
       ...mounts
-    ] = stdout.trim().split("\t");
+    ] = data.split("\t");
     const binds = parseBindMounts(mounts.join("\t"), containerName);
     if (
-      !id ||
-      !/^[a-f0-9]{64}$/.test(id) ||
-      managed !== "true" ||
-      mode !== "image" ||
-      vaultId !== key ||
+      !oci.isInstanceId(id) ||
+      !oci.managedBy(key, managed, mode, vaultId) ||
       owner !== this.bridges.workspaceOwner ||
       (this.bridges.workspaceRoot &&
         workspaceOwnership(binds, this.bridges.workspaceRoot) === "foreign")
@@ -816,30 +682,17 @@ export class DockerContainerManager {
       throw Error(
         `Container ${containerName} (${id}) is not owned by this workspace. Leave it untouched; reconcile offline on the recorded engine before retrying.`,
       );
-    const bridge = await this.bridges.find(key);
-    if (!bridge)
-      throw Error(`Missing bridge for ${containerName}; reconcile offline on the recorded engine.`);
-    if (running === "true") {
-      const networks: unknown = JSON.parse(networkJson || "null");
-      const expected = bridge.native ? "unknown-eth0" : DockerContainerManager.networkName(key);
-      const endpoint = isRecord(networks) ? networks[expected] : undefined;
-      if (
-        !isRecord(networks) ||
-        Object.keys(networks).length !== 1 ||
-        !isRecord(endpoint) ||
-        (bridge.native
-          ? networkMode !== bridge.id
-          : endpoint.NetworkID !== undefined &&
-            endpoint.NetworkID !== "" &&
-            endpoint.NetworkID !== bridge.id)
-      )
-        throw Error(
-          `Unexpected network attachment for ${containerName}. Reconcile offline before retrying.`,
-        );
-    }
+    const attachment = {
+      key,
+      containerName,
+      running: running === "true",
+      networkMode,
+      networkJson,
+    };
+    await this.bridges.assertAttachment(attachment);
     return {
       id,
-      running: running === "true",
+      running: attachment.running,
       image,
       mountSignature: this.normalizeDockerValue(mountSignature),
       network: this.normalizeDockerValue(network),
@@ -850,46 +703,38 @@ export class DockerContainerManager {
 
   private async listContainerNamesByLabel(): Promise<string[]> {
     try {
-      const { stdout } = await this.run([
-        "ps",
-        "-a",
-        "--filter",
-        `label=${DockerContainerManager.MANAGED_LABEL}`,
-        "--filter",
-        `label=${DockerContainerManager.IMAGE_MODE_LABEL}`,
-        "--filter",
-        `label=${workspaceLabel}=${this.bridges.workspaceOwner}`,
-        "--format",
-        "{{.Names}}",
-      ]);
-      return this.parseNameLines(stdout);
+      return await this.listContainers(oci.managedFilters(this.bridges.workspaceOwner));
     } catch (err) {
       log.logWarning("Failed to list labeled managed containers", errorMessage(err));
       return [];
     }
   }
 
-  private parseNameLines(stdout: string): string[] {
+  private async listContainers(filters: string[]) {
+    const { stdout } = await this.run(["ps", "-a", ...filters, "--format", "{{.Names}}"]);
     return stdout
       .split("\n")
       .map((line) => line.trim())
-      .filter((line) => line.length > 0);
+      .filter(Boolean);
   }
 
-  private async inspectContainerDetails(
-    containerName: string,
-  ): Promise<{ running: boolean; startedAtMs?: number; binds: ContainerMount[] } | undefined> {
+  private async inspectContainerDetails(containerName: string) {
     try {
-      const { stdout } = await this.run([
-        "inspect",
-        "-f",
-        `{{.State.Running}}\t{{.State.StartedAt}}\t{{json .Mounts}}`,
+      const data = await this.inspect(
         containerName,
-      ]);
-      const [runningRaw, startedAtRaw, mountsRaw] = stdout.trim().split("\t");
+        "{{.State.Running}}",
+        "{{.State.StartedAt}}",
+        "{{json .Mounts}}",
+      );
+      const [runningRaw, startedAtRaw, mountsRaw] = data.split("\t");
       const running = runningRaw === "true";
       const startedAtMs = parseEngineTimestamp(this.normalizeDockerValue(startedAtRaw));
-      return { running, startedAtMs, binds: parseBindMounts(mountsRaw ?? "", containerName) };
+      return {
+        containerName,
+        running,
+        startedAtMs,
+        binds: parseBindMounts(mountsRaw ?? "", containerName),
+      };
     } catch (err) {
       log.logWarning(
         `Failed to inspect container ${containerName} during reconcile`,
@@ -901,44 +746,28 @@ export class DockerContainerManager {
 
   private normalizeDockerValue(value?: string): string | undefined {
     if (!value || value === "<no value>") return undefined;
-    const trimmed = value.trim();
-    return trimmed.length > 0 ? trimmed : undefined;
+    return value.trim() || undefined;
   }
 
-  private containerKeyFromContainerName(containerName: string): string | undefined {
-    const prefix = DockerContainerManager.containerName("");
-    if (!containerName.startsWith(prefix)) return undefined;
-    const containerKey = containerName.slice(prefix.length);
-    return containerKey.length > 0 ? containerKey : undefined;
-  }
-
-  private async forceRemoveContainer(
-    containerName: string,
-    successLog: string,
-    failureLog: string,
-  ): Promise<boolean> {
+  private async removeInstance(
+    id: string,
+    name: string,
+    cause?: "replacement" | { access: string; target: string },
+  ) {
+    const reason = cause === "replacement" ? " for replacement" : "";
+    const message = `Failed to remove container ${name}${reason}`;
     try {
-      await this.run(["kill", containerName]).catch(() => undefined);
-      await this.run(["rm", "-f", containerName]);
-      log.logInfo(successLog);
-      return true;
+      await this.run(["kill", id]).catch(() => undefined);
+      await this.run(["rm", "-f", id]);
+      const detail =
+        typeof cause === "object" ? `: it cannot ${cause.access} ${cause.target}` : reason;
+      log.logInfo(`Container ${name} removed${detail}`);
+      return;
     } catch (err) {
-      log.logWarning(failureLog, errorMessage(err));
-      return false;
+      log.logWarning(message, errorMessage(err));
     }
+    if (typeof cause !== "object") throw new Error(message);
   }
-}
-
-function labelField(key: string): string {
-  return `{{index .Config.Labels "${key}"}}`;
-}
-
-const CPU_PERIOD_MICROSECONDS = 100_000;
-
-function cpuQuotaArgs(cpus: string): string[] {
-  const quota = Math.round(Number(cpus) * CPU_PERIOD_MICROSECONDS);
-  if (!Number.isFinite(quota) || quota <= 0) throw new Error(`Invalid CPU limit: ${cpus}`);
-  return ["--cpu-period", String(CPU_PERIOD_MICROSECONDS), "--cpu-quota", String(quota)];
 }
 
 function parseBindMounts(raw: string, containerName: string): ContainerMount[] {

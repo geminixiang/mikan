@@ -1,10 +1,11 @@
+import { eventRunName } from "../../events/index.js";
 import { isJobRunId } from "../../events/jobs.js";
 import type { ConversationResponder } from "../../runtime/types.js";
 import * as log from "../../log.js";
 import { createProgressiveRenderer } from "../progressive-renderer.js";
-import { codePointEnd, splitText } from "../shared.js";
+import { codePointEnd, responseContext, splitText } from "../shared.js";
 import type { HandleTooLongInput } from "../types.js";
-import { buildMrkdwnContextBlock, italicizeLines } from "./bot.js";
+import { slackDiagnosticContent } from "./bot.js";
 import type {
   SlackAdapterOptions,
   SlackEvent,
@@ -17,13 +18,11 @@ import { normalizeSlackCurrencyBold } from "./markdown.js";
 import { errorMessage } from "../../unknown-values.js";
 
 import { responseParts } from "../response-parts.js";
-const { maxLength: MAX_MAIN_LENGTH, formatContinuation: formatSlackContinuation } =
-  responseParts.slack;
 
-const MAX_THREAD_LENGTH = 20000;
 export function slackDiagnosticParts(text: string) {
-  return splitText(text, MAX_THREAD_LENGTH, formatSlackContinuation);
+  return splitText(text, 20000, responseParts.slack.formatContinuation);
 }
+
 const FALLBACK_MAIN_LENGTH = 3000;
 const WORKING_INDICATOR = "\n\n...";
 const TRUNCATION_NOTE_INCREMENTAL =
@@ -41,38 +40,24 @@ function truncationCut(text: string, limit: number): number {
   return codePointEnd(text, lastBreak > limit * 0.75 ? lastBreak : limit);
 }
 
-function fallbackLongSlackText(
-  text: string,
-  overflowLink?: string,
-  prefixLength = FALLBACK_MAIN_LENGTH,
-): { text: string; cut: number } {
+async function postSlackTextWithFallback({ text, write, options }: HandleTooLongInput) {
+  const overflowLink = options?.createOverflowLink?.();
   const suffix = overflowLink
     ? `\n\n_(message too long for Slack; continued in thread; session view: <${overflowLink}|open>)_`
     : "\n\n_(message too long for Slack; continued in thread)_";
-  const cut = truncationCut(text, prefixLength);
-  return { text: `${text.slice(0, cut)}${suffix}`, cut };
-}
-
-async function postSlackTextWithFallback(
-  post: (text: string) => Promise<void>,
-  text: string,
-  overflowLink?: string,
-): Promise<{ text: string; prefixLength: number }> {
-  let prefixLength = FALLBACK_MAIN_LENGTH;
-  for (;;) {
-    const fallback = fallbackLongSlackText(text, overflowLink, prefixLength);
+  for (let limit = FALLBACK_MAIN_LENGTH; ; limit = Math.floor(limit / 2)) {
+    const prefixLength = truncationCut(text, limit);
+    const shown = `${text.slice(0, prefixLength)}${suffix}`;
     try {
-      await post(fallback.text);
-      return { text: fallback.text, prefixLength: fallback.cut };
+      await write(shown);
+      return { text: shown, prefixLength };
     } catch (err) {
-      if (!isSlackMsgTooLong(err)) throw err;
-      if (prefixLength === 0) throw err;
-      prefixLength = Math.max(0, Math.floor(prefixLength / 2));
+      if (!isSlackMsgTooLong(err) || limit === 0) throw err;
     }
   }
 }
 
-function closeOpenFences(text: string): string {
+function formatProvisionalSlackText(text: string, working: boolean): string {
   let openMarker: string | null = null;
   for (const line of text.split("\n")) {
     const marker = line.match(/^\s*(`{3,}|~{3,})/)?.[1];
@@ -80,281 +65,234 @@ function closeOpenFences(text: string): string {
     if (openMarker === null) openMarker = marker;
     else if (marker[0] === openMarker[0] && marker.length >= openMarker.length) openMarker = null;
   }
-  return openMarker ? `${text}\n${openMarker}` : text;
-}
-
-interface SlackResponseLifecycleOptions {
-  history: SlackAdapterOptions["history"];
-  event: SlackEvent;
-  slack: SlackResponderBot;
-  sessionPlan: SlackAdapterSessionPlan;
-  replyInThread: boolean;
-  eventFilename: string | undefined;
-}
-
-class SlackResponseLifecycle {
-  private assistantStatusFailureWarned = false;
-  private statusEnded = false;
-  private statusRequested = false;
-  private pendingContinuation = "";
-  private continuationAnchor: string | null = null;
-  private continuationSent = "";
-  private shownSuggestions: readonly string[] | undefined;
-
-  constructor(private readonly context: SlackResponseLifecycleOptions) {}
-
-  errorContext(responseId: string | null) {
-    const {
-      event,
-      sessionPlan: { sessionKey, rootTs, isThreaded },
-    } = this.context;
-    return {
-      platform: "slack",
-      conversationId: event.address.conversationId,
-      channelId: event.channel,
-      messageId: event.ts,
-      sessionKey,
-      responseMessageId: responseId,
-      threadTs: rootTs,
-      conversationKind: event.conversationKind,
-      isThreaded,
-    };
-  }
-  private onAssistantStatusError(label: string, err: unknown): void {
-    if (this.assistantStatusFailureWarned) return;
-    this.assistantStatusFailureWarned = true;
-    log.logWarning(
-      `Slack setAssistantStatus failed (${label}; further occurrences suppressed for this session)`,
-      errorMessage(err),
-    );
-  }
-
-  async postThreadDiagnostic(
-    text: string,
-    options: { style?: "muted" | "error" } = {},
-    responseId: string | null,
-  ): Promise<Array<string | number>> {
-    const { event, sessionPlan, slack } = this.context;
-    const threadAnchor = responseId ?? sessionPlan.rootTs;
-    if (!threadAnchor) return [];
-    const ids: string[] = [];
-    for (const part of slackDiagnosticParts(text)) {
-      if (options.style === "muted") {
-        ids.push(
-          await slack.postInThreadBlocks(event.channel, threadAnchor, part, [
-            buildMrkdwnContextBlock(part),
-          ]),
-        );
-      } else {
-        ids.push(
-          await slack.postInThread(
-            event.channel,
-            threadAnchor,
-            options.style === "error" ? italicizeLines(part) : part,
-          ),
-        );
-      }
-    }
-    return ids;
-  }
-
-  private async flushContinuation(): Promise<void> {
-    if (!this.pendingContinuation || this.pendingContinuation === this.continuationSent) return;
-    const extendsSentPrefix = this.pendingContinuation.startsWith(this.continuationSent);
-    const unsent = extendsSentPrefix
-      ? this.pendingContinuation.slice(this.continuationSent.length)
-      : this.pendingContinuation;
-    if (!unsent.trim()) return;
-    await this.postThreadDiagnostic(
-      extendsSentPrefix && this.continuationSent
-        ? unsent
-        : `_(continued from truncated message)_\n\n${unsent}`,
-      {},
-      this.continuationAnchor,
-    );
-    this.continuationSent = this.pendingContinuation;
-  }
-
-  private requestStatus(status: string): void {
-    const { event, sessionPlan, slack } = this.context;
-    if (!sessionPlan.rootTs) return;
-    void slack
-      .setAssistantStatus(event.channel, sessionPlan.rootTs, status)
-      .catch((err) => this.onAssistantStatusError(status ? "typing" : "clear-on-idle", err));
-  }
-
-  endStatus(): void {
-    if (this.statusEnded) return;
-    this.statusEnded = true;
-    this.requestStatus("");
-  }
-
-  async deleteMessage(id: string): Promise<void> {
-    this.endStatus();
-    const { event, slack } = this.context;
-    await slack.deleteMessage(event.channel, id);
-  }
-
-  async setTyping(isTyping: boolean, responseId: string | null): Promise<void> {
-    const { eventFilename, sessionPlan } = this.context;
-    if (!isTyping || responseId || !sessionPlan.rootTs || this.statusEnded || this.statusRequested)
-      return;
-    this.statusRequested = true;
-    this.requestStatus(eventFilename ? `Starting event: ${eventFilename}` : "Thinking");
-  }
-
-  async onWorkingChanged(working: boolean): Promise<void> {
-    if (!working) this.endStatus();
-  }
-
-  async onFinish(text: string, responseId: string | null): Promise<void> {
-    if (responseId && text.trim())
-      this.context.history?.finish(text, responseId, this.shownSuggestions);
-    this.endStatus();
-    await this.flushContinuation();
-  }
-
-  async sendWithSuggestions<T>(
-    suggestions: readonly string[],
-    send: (suggestions?: readonly string[]) => Promise<T>,
-  ): Promise<T> {
-    try {
-      const result = await send(suggestions);
-      this.shownSuggestions = suggestions;
-      return result;
-    } catch (err) {
-      if (isSlackMsgTooLong(err)) throw err;
-      log.logWarning(
-        "Slack rejected a reply with suggested replies; sending it without them",
-        errorMessage(err),
-      );
-      return send();
-    }
-  }
-
-  async handleTooLong({
-    text,
-    operation,
-    options,
-    responseId,
-    write,
-    getResponseId,
-  }: HandleTooLongInput): Promise<{ text: string; prefixLength: number }> {
-    const { replyInThread, sessionPlan } = this.context;
-    let overflowLink: string | undefined;
-    const resolveOverflowLink = (): string | undefined => {
-      if (overflowLink === undefined && options?.createOverflowLink) {
-        overflowLink = options.createOverflowLink();
-      }
-      return overflowLink;
-    };
-    const fallback = await postSlackTextWithFallback(write, text, resolveOverflowLink());
-
-    this.pendingContinuation = text.slice(fallback.prefixLength).trimStart();
-    this.continuationAnchor = replyInThread
-      ? (sessionPlan.rootTs ?? getResponseId() ?? responseId)
-      : (getResponseId() ?? responseId);
-    if (operation === "replace") await this.flushContinuation();
-    return fallback;
-  }
-}
-
-function formatProvisionalSlackText(text: string, working: boolean): string {
-  const closed = closeOpenFences(text);
+  const closed = openMarker ? `${text}\n${openMarker}` : text;
   return working ? `${closed}${WORKING_INDICATOR}` : closed;
 }
 
-function prepareSlackSource(text: string, working: boolean): string {
-  text = normalizeSlackCurrencyBold(text);
-  const limit = MAX_MAIN_LENGTH - WORKING_INDICATOR.length;
-  if (!working || text.length <= limit) return text;
-  return `${text.slice(0, codePointEnd(text, limit - TRUNCATION_NOTE_INCREMENTAL.length))}${TRUNCATION_NOTE_INCREMENTAL}`;
-}
-
-export function createSlackResponseContext({
-  event,
-  slack,
-  sessionPlan,
-  replyMode,
-  history,
-}: {
+interface SlackResponseOptions {
   history?: SlackAdapterOptions["history"];
   event: SlackEvent;
   slack: SlackResponderBot;
   sessionPlan: SlackAdapterSessionPlan;
-  replyMode: "top-level" | "thread";
-}): ConversationResponder {
-  const { rootTs, isThreaded } = sessionPlan;
-  const replyInThread = Boolean(rootTs && (isThreaded || replyMode === "thread"));
-  const eventFilename = event.ts.match(/^event:([^:]+(?:\.json)?)/)?.[1];
-  const lifecycle = new SlackResponseLifecycle({
-    event,
-    slack,
-    sessionPlan,
-    replyInThread,
-    history,
-    eventFilename,
-  });
+  replyMode: NonNullable<SlackAdapterOptions["replyMode"]>;
+}
 
+function assistantStatus({ event, slack, sessionPlan }: SlackResponseOptions, filename?: string) {
+  let status: "idle" | "requested" | "ended" = "idle";
+  let warned = false;
+  function request(text: string) {
+    if (!sessionPlan.rootTs) return;
+    void slack.setAssistantStatus(event.channel, sessionPlan.rootTs, text).catch((err) => {
+      if (warned) return;
+      warned = true;
+      const label = text ? "typing" : "clear-on-idle";
+      log.logWarning(
+        `Slack setAssistantStatus failed (${label}; further occurrences suppressed for this session)`,
+        errorMessage(err),
+      );
+    });
+  }
+  function end() {
+    if (status === "ended") return;
+    status = "ended";
+    request("");
+  }
+  return {
+    end,
+    async setTyping(typing: boolean, responseId: string | null) {
+      if (!typing || responseId || !sessionPlan.rootTs || status !== "idle") return;
+      status = "requested";
+      request(filename ? `Starting event: ${filename}` : "Thinking");
+    },
+    async onWorkingChanged(working: boolean) {
+      if (!working) end();
+    },
+  };
+}
+
+function threadReplies({ event, slack, sessionPlan, replyMode }: SlackResponseOptions) {
+  const { rootTs, isThreaded } = sessionPlan;
+  const replyThread = rootTs && (isThreaded || replyMode === "thread") ? rootTs : undefined;
+  let pending: { id: string | null; source: string; main: string; tail: string } | undefined;
+  let sent = "";
+  const unconfirmed = new Map<string, unknown>();
+  const confirmed = new Map<string, string>();
+  const thread = (responseId: string | null) => responseId ?? rootTs ?? "";
+
+  async function postDiagnostic(
+    text: string,
+    options: { style?: "muted" | "error" },
+    responseId: string | null,
+  ) {
+    const target = thread(responseId);
+    if (!target) return [];
+    const ids: string[] = [];
+    for (const part of slackDiagnosticParts(text)) {
+      const { text: shown, blocks } = slackDiagnosticContent(part, options.style);
+      ids.push(
+        blocks
+          ? await slack.postInThreadBlocks(event.channel, target, shown, blocks)
+          : await slack.postInThread(event.channel, target, shown),
+      );
+    }
+    return ids;
+  }
+
+  async function flush(source: string, id: string | null) {
+    if (!pending) return;
+    if (
+      pending.id !== id ||
+      (pending.source !== source && pending.source !== normalizeSlackCurrencyBold(source))
+    ) {
+      pending = undefined;
+      return;
+    }
+    const { tail } = pending;
+    const prefix = tail.startsWith(sent) ? sent : "";
+    const unsent = tail.slice(prefix.length);
+    if (!unsent.trim()) return;
+    const text = prefix ? unsent : `_(continued from truncated message)_\n\n${unsent}`;
+    const target = replyThread ?? thread(id);
+    for (const [index, part] of slackDiagnosticParts(text).entries()) {
+      const write = `${target}:${part}`;
+      if (unconfirmed.has(write)) throw unconfirmed.get(write);
+      const position = `${prefix.length}:${index}:${write}`;
+      if (confirmed.has(position)) continue;
+      try {
+        confirmed.set(position, await slack.postInThread(event.channel, target, part));
+      } catch (error) {
+        unconfirmed.set(write, error);
+        throw error;
+      }
+    }
+    sent = tail;
+  }
+
+  return {
+    replyThread,
+    thread,
+    postDiagnostic,
+    flush,
+    formatProvisional(text: string, working: boolean) {
+      if (pending?.source !== text) pending = undefined;
+      if (!working && pending) return pending.main;
+      return formatProvisionalSlackText(text, working);
+    },
+    async delete(id: string) {
+      pending = undefined;
+      sent = "";
+      const extras = new Set(confirmed.values());
+      confirmed.clear();
+      for (const extra of extras) {
+        if (extra === id) continue;
+        try {
+          await slack.deleteMessage(event.channel, extra);
+        } catch {}
+      }
+      await slack.deleteMessage(event.channel, id);
+    },
+    async handleTooLong(input: HandleTooLongInput) {
+      const source = pending?.source ?? input.text;
+      const fallback = await postSlackTextWithFallback({ ...input, text: source });
+      const id = input.getResponseId() ?? input.responseId;
+      const tail = source.slice(fallback.prefixLength).trimStart();
+      pending = { id, source, main: fallback.text, tail };
+      if (input.operation === "replace") await flush(source, id);
+      return fallback;
+    },
+  };
+}
+
+function prepareSlackSource(text: string, working: boolean): string {
+  text = normalizeSlackCurrencyBold(text);
+  const limit = responseParts.slack.maxLength - WORKING_INDICATOR.length;
+  if (!working || text.length <= limit) return text;
+  return `${text.slice(0, codePointEnd(text, limit - TRUNCATION_NOTE_INCREMENTAL.length))}${TRUNCATION_NOTE_INCREMENTAL}`;
+}
+
+export function createSlackResponseContext(options: SlackResponseOptions): ConversationResponder {
+  const { event, slack, sessionPlan, history } = options;
+  const { rootTs, isThreaded, sessionKey } = sessionPlan;
+  const eventFilename = eventRunName(event.ts);
+  const status = assistantStatus(options, eventFilename);
+  const replies = threadReplies(options);
+  const { replyThread } = replies;
   const post = history?.post ?? (<T>(send: () => Promise<T>) => send());
-  const streamKind =
-    replyInThread && rootTs && slack.tryReserveStreamStart() ? "native" : "buffered";
+  const nativeStream = replyThread && slack.tryReserveStreamStart();
+  let shownSuggestions: readonly string[] | undefined;
+
   const { responder } = createProgressiveRenderer({
     label: "Slack",
-    maxLength: MAX_MAIN_LENGTH,
+    ...responseParts.slack,
     initialResponseId: sessionPlan.initialMessageTs ?? null,
-    formatContinuation: formatSlackContinuation,
     errorPrefix: "",
-    workingIndicator: streamKind === "buffered" ? WORKING_INDICATOR : undefined,
-    formatProvisional: formatProvisionalSlackText,
+    formatProvisional: replies.formatProvisional,
     prepareSource: prepareSlackSource,
     showsPartialAnswer: true,
-    stream:
-      streamKind === "native"
-        ? {
-            start: (text) =>
-              post(() => slack.startMessageStream(event.channel, text, rootTs, event.user)),
-            append: (id, delta) => slack.appendMessageStream(event.channel, id, delta),
-            stop: (id) => slack.stopMessageStream(event.channel, id),
-          }
-        : undefined,
+    stream: nativeStream
+      ? {
+          start: (text) =>
+            post(() => slack.startMessageStream(event.channel, text, replyThread, event.user)),
+          append: (id, delta) => slack.appendMessageStream(event.channel, id, delta),
+          stop: (id) => slack.stopMessageStream(event.channel, id),
+        }
+      : undefined,
     needsCanonicalRender: needsSlackCanonicalRender,
-    responseErrorContext: lifecycle.errorContext.bind(lifecycle),
+    responseErrorContext: (id) => ({
+      ...responseContext(event, sessionKey, id),
+      channelId: event.channel,
+      threadTs: rootTs,
+      isThreaded,
+    }),
     post: (text) =>
       post(() =>
-        replyInThread && rootTs
-          ? slack.postInThread(event.channel, rootTs, text)
+        replyThread
+          ? slack.postInThread(event.channel, replyThread, text)
           : slack.postMessage(event.channel, text),
       ),
     update: (id, text) => slack.updateMessage(event.channel, id, text),
     postExtra: (text, responseId) =>
-      slack.postInThread(event.channel, responseId ?? rootTs ?? "", text),
-    withSuggestions: (suggestions) => ({
-      post: (text) =>
-        lifecycle.sendWithSuggestions(suggestions, (shown) =>
-          post(() =>
-            slack.postMessage(event.channel, text, replyInThread ? rootTs : undefined, shown),
+      slack.postInThread(event.channel, replies.thread(responseId), text),
+    withSuggestions(suggestions) {
+      async function attempt<T>(send: (shown?: readonly string[]) => Promise<T>) {
+        try {
+          const result = await send(suggestions);
+          shownSuggestions = suggestions;
+          return result;
+        } catch (err) {
+          if (isSlackMsgTooLong(err)) throw err;
+          log.logWarning(
+            "Slack rejected a reply with suggested replies; sending it without them",
+            errorMessage(err),
+          );
+          return send();
+        }
+      }
+
+      return {
+        post: (text) =>
+          attempt((shown) =>
+            post(() => slack.postMessage(event.channel, text, replyThread, shown)),
           ),
-        ),
-      update: (id, text) =>
-        lifecycle.sendWithSuggestions(suggestions, (shown) =>
-          slack.updateMessage(event.channel, id, text, shown),
-        ),
-      postExtra: (text, responseId) =>
-        lifecycle.sendWithSuggestions(suggestions, (shown) =>
-          slack.postMessage(event.channel, text, responseId ?? rootTs ?? "", shown),
-        ),
-    }),
-    postDiagnostic: lifecycle.postThreadDiagnostic.bind(lifecycle),
-    delete: lifecycle.deleteMessage.bind(lifecycle),
+        update: (id, text) =>
+          attempt((shown) => slack.updateMessage(event.channel, id, text, shown)),
+        postExtra: (text, id) =>
+          attempt((shown) => slack.postMessage(event.channel, text, replies.thread(id), shown)),
+      };
+    },
+    postDiagnostic: replies.postDiagnostic,
+    delete: replies.delete,
     deleteExtra: (id) => slack.deleteMessage(event.channel, String(id)),
-    setTyping: lifecycle.setTyping.bind(lifecycle),
-    onWorkingChanged: lifecycle.onWorkingChanged.bind(lifecycle),
-    onFinish: lifecycle.onFinish.bind(lifecycle),
+    setTyping: status.setTyping,
+    onWorkingChanged: status.onWorkingChanged,
+    async onFinish(text, id) {
+      status.end();
+      await replies.flush(text, id);
+      if (id && text.trim()) history?.finish(text, id, shownSuggestions);
+    },
     isTooLongError: isSlackMsgTooLong,
-    handleTooLong: lifecycle.handleTooLong.bind(lifecycle),
-    uploadFile: (filePath, title) =>
-      slack.uploadFile(event.channel, filePath, title, replyInThread ? rootTs : undefined),
+    handleTooLong: replies.handleTooLong,
+    uploadFile: (filePath, title) => slack.uploadFile(event.channel, filePath, title, replyThread),
     react: async (emoji) => {
       if (!eventFilename && !isJobRunId(event.ts) && !event.ts.startsWith(SLACK_ACTION_TS_PREFIX)) {
         await slack.addReaction(event.channel, event.ts, emoji);
@@ -365,7 +303,7 @@ export function createSlackResponseContext({
   return {
     ...responder,
     deleteResponse: async () => {
-      lifecycle.endStatus();
+      status.end();
       await responder.deleteResponse();
     },
   };

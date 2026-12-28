@@ -10,33 +10,25 @@ function resolvePlatformName(source: PlatformSource): string {
   return source.name;
 }
 
-function supportsHtmlFormatting(platformName: string): boolean {
-  return platformName === "telegram";
-}
-
-function formatItalic(platformName: string, text: string): string {
-  return supportsHtmlFormatting(platformName) ? text : `_${text}_`;
-}
-
-function formatCode(platformName: string, text: string): string {
-  return supportsHtmlFormatting(platformName) ? `<code>${text}</code>` : `\`${text}\``;
+function formatItalic(source: PlatformSource, text: string): string {
+  return resolvePlatformName(source) === "telegram" ? text : `_${text}_`;
 }
 
 export function formatNothingRunning(source: PlatformSource): string {
-  return formatItalic(resolvePlatformName(source), "Nothing running.");
+  return formatItalic(source, "Nothing running.");
 }
 
 export function formatStopping(source: PlatformSource): string {
-  return formatItalic(resolvePlatformName(source), "Stopping…");
+  return formatItalic(source, "Stopping…");
 }
 
 export function formatStopped(source: PlatformSource): string {
-  return formatItalic(resolvePlatformName(source), "Stopped.");
+  return formatItalic(source, "Stopped.");
 }
 
 export function formatRestarting(source: PlatformSource): string {
   return formatItalic(
-    resolvePlatformName(source),
+    source,
     "Restarting for an update; this reply was interrupted. Please send your message again.",
   );
 }
@@ -51,7 +43,8 @@ export function formatAlreadyWorking(
   options?: FormatAlreadyWorkingOptions,
 ): string {
   const platformName = resolvePlatformName(source);
-  const command = formatCode(platformName, stopCommand);
+  const command =
+    platformName === "telegram" ? `<code>${stopCommand}</code>` : `\`${stopCommand}\``;
   const prefix =
     options?.scope === "thread" ? "Already working in this thread." : "Already working.";
   return formatItalic(platformName, `${prefix} Send ${command} to cancel.`);

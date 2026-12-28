@@ -11,36 +11,24 @@ import type {
   Identity,
 } from "./types.js";
 
-type OfficeAddress = EdgeFacts["office"];
-type PlatformName = OfficeAddress["platform"];
-
-interface CauseState {
-  personal: boolean;
-  office: Readonly<OfficeAddress>;
-  installation: string;
-  occurrence: string;
+type Platform = EdgeFacts["office"]["platform"];
+type Origin = Pick<EdgeFacts, "office" | "installation" | "occurrence">;
+interface CauseState extends Origin {
   owner?: Person;
   interaction?: VerifiedInteraction;
 }
 
 const STORED_VERSION = 2;
 
-function sameAddress(left: Readonly<OfficeAddress>, right: Readonly<OfficeAddress>): boolean {
-  return left.platform === right.platform && left.conversationId === right.conversationId;
-}
-
-function freezeAddress(address: Readonly<OfficeAddress>): Readonly<OfficeAddress> {
-  return Object.freeze({ platform: address.platform, conversationId: address.conversationId });
-}
-
+const nonempty = Type.String({ minLength: 1 });
 const StoredShapeSchema = Type.Object({
   version: Type.Literal(STORED_VERSION),
   personal: Type.Boolean(),
-  platform: Type.String({ minLength: 1 }),
-  conversationId: Type.String({ minLength: 1 }),
-  installation: Type.String({ minLength: 1 }),
-  user: Type.Union([Type.String({ minLength: 1 }), Type.Null()]),
-  occurrence: Type.String({ minLength: 1 }),
+  platform: nonempty,
+  conversationId: nonempty,
+  installation: nonempty,
+  user: Type.Union([nonempty, Type.Null()]),
+  occurrence: nonempty,
 });
 
 type StoredShape = Static<typeof StoredShapeSchema>;
@@ -52,16 +40,7 @@ function decodeStored(stored: StoredCause): StoredShape | undefined {
   } catch {
     return undefined;
   }
-  if (!Value.Check(StoredShapeSchema, value)) return undefined;
-  return {
-    version: STORED_VERSION,
-    personal: value.personal,
-    platform: value.platform,
-    conversationId: value.conversationId,
-    installation: value.installation,
-    user: value.user,
-    occurrence: value.occurrence,
-  };
+  return Value.Check(StoredShapeSchema, value) ? value : undefined;
 }
 
 function isOwnDM(found: EdgeFacts): boolean {
@@ -77,9 +56,8 @@ function isOwnDM(found: EdgeFacts): boolean {
 function encodeStored(bound: CauseState): string {
   return JSON.stringify({
     version: STORED_VERSION,
-    personal: bound.personal,
-    platform: bound.office.platform,
-    conversationId: bound.office.conversationId,
+    personal: bound.owner !== undefined,
+    ...bound.office,
     installation: bound.installation,
     user: bound.owner?.user ?? null,
     occurrence: bound.occurrence,
@@ -106,13 +84,9 @@ export function createIdentity(deps: IdentityDeps): Identity {
     if (!found) throw new Error("identity: not a verified interaction");
     return found;
   };
-  const person = (platform: PlatformName, installation: string, user: string): Person => {
+  const person = (platform: Platform, installation: string, user: string): Person => {
     const value = Object.freeze({ platform, installation, user }) as Person;
     persons.add(value);
-    return value;
-  };
-  const known = (value: Person): Person => {
-    if (!persons.has(value)) throw new Error("identity: unknown person");
     return value;
   };
   const state = (cause: Cause): CauseState => {
@@ -120,37 +94,31 @@ export function createIdentity(deps: IdentityDeps): Identity {
     if (!found) throw new Error("identity: unknown cause");
     return found;
   };
-  const issue = (next: CauseState): Cause => {
+  const edgePerson = (found: EdgeFacts) =>
+    person(found.office.platform, found.installation, found.user);
+  function issue(source: Origin, owner?: () => Person, interaction?: VerifiedInteraction): Cause {
+    const { platform, conversationId } = source.office;
+    const office = Object.freeze({ platform, conversationId });
+    const { installation, occurrence } = source;
     const cause = Object.freeze({}) as Cause;
-    causes.set(cause, Object.freeze(next));
+    causes.set(
+      cause,
+      Object.freeze({ office, installation, occurrence, owner: owner?.(), interaction }),
+    );
     return cause;
-  };
-  const nonpersonal = (office: Readonly<OfficeAddress>, installation: string, occurrence: string) =>
-    issue({ personal: false, office: freezeAddress(office), installation, occurrence });
+  }
 
   return Object.freeze({
-    personOf(interaction) {
-      const found = facts(interaction);
-      return person(found.office.platform, found.installation, found.user);
-    },
+    personOf: (interaction) => edgePerson(facts(interaction)),
     attestDM(interaction) {
       const found = facts(interaction);
-      const personal = isOwnDM(found);
-      return issue({
-        personal,
-        office: freezeAddress(found.office),
-        installation: found.installation,
-        occurrence: found.occurrence,
-        owner: personal ? person(found.office.platform, found.installation, found.user) : undefined,
-        interaction,
-      });
+      return issue(found, isOwnDM(found) ? () => edgePerson(found) : undefined, interaction);
     },
     samePerson(a, b) {
-      known(a);
-      known(b);
+      if (!persons.has(a) || !persons.has(b)) throw new Error("identity: unknown person");
       return a.platform === b.platform && a.installation === b.installation && a.user === b.user;
     },
-    isPersonal: (cause) => state(cause).personal,
+    isPersonal: (cause) => state(cause).owner !== undefined,
     causeOwner: (cause) => state(cause).owner,
     causeOffice: (cause) => state(cause).office,
     persistenceFor(cause) {
@@ -164,20 +132,12 @@ export function createIdentity(deps: IdentityDeps): Identity {
       return Object.freeze({
         restoreCause() {
           const host = deps.hostRecords(record);
-          if (!host) return nonpersonal(office, installation, occurrence);
+          if (!host) return issue({ office, installation, occurrence });
           const stored = decodeStored(host.stored);
-          if (!stored || !stored.personal || stored.user === null) {
-            return nonpersonal(host.office, host.installation, host.occurrence);
-          }
+          if (!stored?.personal || stored.user === null) return issue(host);
           if (!matchesHost(stored, host))
             throw new Error("identity: host record does not match its stored cause");
-          return issue({
-            personal: true,
-            office: freezeAddress(host.office),
-            installation: host.installation,
-            occurrence: host.occurrence,
-            owner: person(host.office.platform, host.installation, host.owner),
-          });
+          return issue(host, () => person(host.office.platform, host.installation, host.owner));
         },
       });
     },
@@ -191,7 +151,8 @@ export function createIdentity(deps: IdentityDeps): Identity {
             bound.interaction === actual &&
             bound.occurrence === found.occurrence &&
             bound.installation === found.installation &&
-            sameAddress(bound.office, found.office)
+            bound.office.platform === found.office.platform &&
+            bound.office.conversationId === found.office.conversationId
           );
         },
       });

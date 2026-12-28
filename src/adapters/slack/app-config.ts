@@ -45,21 +45,21 @@ const BOT_SCOPES = [
 
 const BOT_EVENTS = ["app_mention", "message.channels", "message.groups", "message.im"] as const;
 
-const SlackAppCustomizationSchema = Type.Object(
+const displayInformation = Type.Object(
   {
-    display_information: Type.Optional(
-      Type.Object(
-        {
-          name: Type.Optional(Type.String({ minLength: 1, maxLength: 35 })),
-          description: Type.Optional(Type.String({ maxLength: 140 })),
-          long_description: Type.Optional(Type.String({ maxLength: 4000 })),
-          background_color: Type.Optional(Type.String({ pattern: "^#[0-9a-fA-F]{6}$" })),
-        },
-        { additionalProperties: false },
-      ),
-    ),
+    name: Type.Optional(Type.String({ minLength: 1, maxLength: 35 })),
+    description: Type.Optional(Type.String({ maxLength: 140 })),
+    long_description: Type.Optional(Type.String({ maxLength: 4000 })),
+    background_color: Type.Optional(Type.String({ pattern: "^#[0-9a-fA-F]{6}$" })),
   },
   { additionalProperties: false },
+);
+export const SlackAppCustomizationSchema = Type.Object(
+  { display_information: Type.Optional(displayInformation) },
+  { additionalProperties: false },
+);
+const displayPaths = Object.keys(displayInformation.properties).map(
+  (key) => `/display_information/${key}`,
 );
 
 const ConfigTokenFileSchema = Type.Object({
@@ -134,12 +134,7 @@ function readSlackSettings<T extends TSchema>(stateDir: string, filename: string
     return readJsonSchemaFileIfExists(join(stateDir, filename), schema, (detail, kind) => {
       const field =
         kind === "field" && filename === SLACK_APP_CUSTOMIZATION_FILE
-          ? [
-              "/display_information/name",
-              "/display_information/description",
-              "/display_information/long_description",
-              "/display_information/background_color",
-            ].find((path) => detail.startsWith(path + ":"))
+          ? displayPaths.find((path) => detail.startsWith(path + ":"))
           : undefined;
       throw new SlackSetupDiagnostic(
         `Invalid ${filename}: ${field ?? (kind === "syntax" ? "invalid JSON" : "unexpected settings format")}`,
@@ -200,15 +195,9 @@ function canonical(value: unknown): unknown {
   );
 }
 
-const SLACK_MANAGED_APP_HOME_FIELDS = new Set(["agent_tasks_enabled"]);
-
 function withoutSlackManagedFields(live: unknown): unknown {
   if (!isRecord(live) || !isRecord(live.features) || !isRecord(live.features.app_home)) return live;
-  const appHome = Object.fromEntries(
-    Object.entries(live.features.app_home).filter(
-      ([key]) => !SLACK_MANAGED_APP_HOME_FIELDS.has(key),
-    ),
-  );
+  const { agent_tasks_enabled: _managed, ...appHome } = live.features.app_home;
   return { ...live, features: { ...live.features, app_home: appHome } };
 }
 
@@ -229,35 +218,27 @@ interface SyncSlackAppOptions {
   bot: SlackBotApi;
 }
 
+const safePlatformErrors = new Set([
+  "invalid_refresh_token",
+  "invalid_auth",
+  "token_revoked",
+  "missing_scope",
+  "invalid_manifest",
+  "app_not_found",
+  "channel_not_found",
+]);
+const safeFileErrors = new Set(["EACCES", "EPERM", "EIO", "ENOSPC", "EROFS"]);
+
 export function slackAppFailureReason(error: unknown): string {
   if (error instanceof SlackSetupDiagnostic) return error.message;
   if (error instanceof WebAPIPlatformError) {
-    switch (error.data.error) {
-      case "invalid_refresh_token":
-      case "invalid_auth":
-      case "token_revoked":
-      case "missing_scope":
-      case "invalid_manifest":
-      case "app_not_found":
-      case "channel_not_found":
-        return error.data.error;
-      default:
-        return "Slack API error";
-    }
+    const code = error.data.error;
+    return safePlatformErrors.has(code) ? code : "Slack API error";
   }
   if (error instanceof WebAPIHTTPError) return `Slack HTTP ${error.statusCode}`;
   if (error instanceof WebAPIRequestError) return "Slack request failed";
-  if (isRecord(error)) {
-    switch (error.code) {
-      case "EACCES":
-      case "EPERM":
-      case "EIO":
-      case "ENOSPC":
-      case "EROFS":
-        return error.code;
-    }
-  }
-  return "details unavailable";
+  const code = isRecord(error) ? error.code : undefined;
+  return typeof code === "string" && safeFileErrors.has(code) ? code : "details unavailable";
 }
 
 export async function syncSlackApp(options: SyncSlackAppOptions): Promise<SlackAppSyncResult> {

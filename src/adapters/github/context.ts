@@ -2,7 +2,7 @@ import { isJobRunId } from "../../events/jobs.js";
 import type { ConversationResponder } from "../../runtime/types.js";
 import { parseGithubConversationId } from "../../office/index.js";
 import { createProgressiveRenderer } from "../progressive-renderer.js";
-import { persistentTopLevelSessionKey } from "../shared.js";
+import { persistentTopLevelSessionKey, responseContext } from "../shared.js";
 import { formatGithubContinuation } from "./bot.js";
 import { GITHUB_MAX_COMMENT_LENGTH } from "./client.js";
 import type { GithubConversationBot, GithubEvent, GithubReplyPost } from "./types.js";
@@ -17,20 +17,14 @@ export function createGithubResponder(
 
   const sessionKey = persistentTopLevelSessionKey(event);
   let confirmed: Awaited<ReturnType<GithubReplyPost>> | undefined;
-  const { responder } = createProgressiveRenderer({
+  return createProgressiveRenderer({
     label: "GitHub",
     maxLength: GITHUB_MAX_COMMENT_LENGTH,
     formatContinuation: formatGithubContinuation,
     errorPrefix: "**Error:** ",
     logIntermediateResponses: true,
-    responseErrorContext: (responseId) => ({
-      platform: "github",
-      conversationId,
-      messageId: event.ts,
-      sessionKey,
-      responseMessageId: responseId === null ? null : Number(responseId),
-      conversationKind: event.conversationKind,
-    }),
+    responseErrorContext: (id) =>
+      responseContext(event, sessionKey, id === null ? null : Number(id)),
     post: async (text) => {
       if (!postReply) return String(await bot.postComment(ref, text));
       confirmed = await postReply(text);
@@ -49,7 +43,5 @@ export function createGithubResponder(
     react: isJobRunId(event.ts)
       ? undefined
       : (emoji) => bot.addReaction(conversationId, event.ts, emoji),
-  });
-
-  return responder;
+  }).responder;
 }

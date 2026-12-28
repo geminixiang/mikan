@@ -2,21 +2,16 @@ import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 import { repositoryName } from "../vault/connector-binding/team-github.js";
 import { guardedTeamCall } from "./team-guard.js";
-import type { PersonalInvocation, TeamWork } from "./types.js";
+import type { TeamRoute, TeamVerification } from "./types.js";
 
-interface ChannelTurn extends TeamWork {
-  installation: string;
-  channel: string;
-  actor: string;
+interface ChannelTurn extends TeamRoute {
   text: string;
   thread: string | undefined;
   occurrence: string;
 }
 export type HandoffRequest = ChannelTurn & Static<typeof parameters>;
-interface Ports {
-  engine: PersonalInvocation;
+interface Ports extends TeamVerification {
   available(): boolean;
-  verify(team: string, channel: string, user: string): Promise<boolean>;
   send(request: HandoffRequest): Promise<keyof typeof replies>;
 }
 const parameters = Type.Object(

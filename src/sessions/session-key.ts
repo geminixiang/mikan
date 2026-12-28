@@ -1,25 +1,15 @@
 import type { OfficeAddress } from "../office/types.js";
 import type { ResolveSessionKeyOptions } from "../runtime/types.js";
 
-const PATH_SEPARATOR_PATTERN = /[\\/]/;
-
-function containsControlCharacter(value: string): boolean {
-  for (const character of value) {
-    const codePoint = character.codePointAt(0)!;
-    if (codePoint <= 0x1f || codePoint === 0x7f) return true;
-  }
-  return false;
-}
-
 function assertSafeIdentityPart(value: string, label: string): string {
-  if (!value || value === "." || value === "..") {
-    throw new Error(`${label} must be a non-empty identity segment (got ${JSON.stringify(value)})`);
+  function invalid(reason: string): never {
+    throw new Error(`${label} must ${reason} (got ${JSON.stringify(value)})`);
   }
-  if (PATH_SEPARATOR_PATTERN.test(value)) {
-    throw new Error(`${label} must not contain path separators (got ${JSON.stringify(value)})`);
-  }
-  if (containsControlCharacter(value)) {
-    throw new Error(`${label} must not contain control characters (got ${JSON.stringify(value)})`);
+  if (!value || value === "." || value === "..") invalid("be a non-empty identity segment");
+  if (/[\\/]/.test(value)) invalid("not contain path separators");
+  for (const character of value) {
+    const code = character.charCodeAt(0);
+    if (code <= 0x1f || code === 0x7f) invalid("not contain control characters");
   }
   return value;
 }
@@ -47,9 +37,7 @@ export function assertSessionKeyBelongsToConversation(
   sessionKey: string,
   conversationId: string,
 ): string {
-  const expectedConversationId = assertSessionConversationId(conversationId);
-  const actualConversationId = conversationIdOf(sessionKey);
-  if (actualConversationId !== expectedConversationId) {
+  if (assertSessionConversationId(conversationId) !== conversationIdOf(sessionKey)) {
     throw new Error(
       `Session key ${JSON.stringify(sessionKey)} does not belong to conversation ` +
         JSON.stringify(conversationId),

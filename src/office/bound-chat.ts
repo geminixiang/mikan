@@ -1,3 +1,4 @@
+import { threadSuffixOf } from "../sessions/session-key.js";
 import type { pinOfficeChat } from "./chat-file.js";
 
 type ChatLine = Readonly<{ text: string; ts?: string }>;
@@ -7,9 +8,10 @@ type Bounds = Readonly<{
   omitSessionAnswers?: true;
   omitAnswersOf?: string;
 }>;
+type HistoryLine = NonNullable<ReturnType<typeof historyLine>>;
 export interface BoundChat {
   append(entry: ChatLine): Promise<void>;
-  read(range: Bounds): Promise<readonly ReturnType<typeof historyLine>[]>;
+  read(range: Bounds): Promise<readonly HistoryLine[]>;
 }
 
 function field(object: unknown, key: string) {
@@ -20,34 +22,23 @@ function stringField(row: unknown, key: string): string | undefined {
   const value: unknown = field(row, key);
   return typeof value === "string" ? value : undefined;
 }
-function answeringSession(row: unknown): string | undefined {
-  return field(row, "isMessagingBot") === true
-    ? stringField(row, "sessionKey") || undefined
-    : undefined;
-}
-function threadOf(sessionKey: string): string | undefined {
-  const separator = sessionKey.indexOf(":");
-  return separator === -1 ? undefined : sessionKey.slice(separator + 1);
-}
-function keepsLine(row: unknown, omitAll: boolean, own: string | undefined): boolean {
-  const session = answeringSession(row);
-  if (session === undefined) return true;
-  if (omitAll) return false;
-  if (own === undefined) return true;
-  if (session === own) return false;
-  const thread = threadOf(own);
-  return (
-    thread !== undefined &&
-    (stringField(row, "ts") === thread || stringField(row, "threadTs") === thread)
-  );
-}
-function historyLine(row: unknown, text: string, marksSessionAnswers: boolean) {
+function historyLine(row: unknown, omitAll: boolean, own: string | undefined) {
   const bot: unknown = field(row, "isMessagingBot");
+  const session = bot === true ? stringField(row, "sessionKey") : undefined;
+  if (session && (omitAll || session === own)) return undefined;
+  const text = stringField(row, "text");
+  if (text === undefined) return undefined;
+  const ts = stringField(row, "ts");
+  const threadTs = stringField(row, "threadTs");
+  if (session && own !== undefined) {
+    const thread = threadSuffixOf(own);
+    if (thread === null || (thread !== ts && thread !== threadTs)) return undefined;
+  }
   return Object.freeze({
     text,
-    ...(marksSessionAnswers ? { sessionAnswer: answeringSession(row) !== undefined } : {}),
-    ts: stringField(row, "ts"),
-    threadTs: stringField(row, "threadTs"),
+    ...(own !== undefined ? { sessionAnswer: !!session } : {}),
+    ts,
+    threadTs,
     date: stringField(row, "date"),
     user: stringField(row, "user"),
     displayName: stringField(row, "displayName") ?? stringField(row, "userName"),
@@ -96,16 +87,13 @@ export function bindChat(
       const admitted = current().sessionKey;
       if (own !== undefined && admitted !== undefined && admitted !== own)
         throw new Error("Foreign session answers");
-      const lines: ReturnType<typeof historyLine>[] = [];
+      const lines: HistoryLine[] = [];
       let skipped = 0;
       for (const line of file.read().split("\n")) {
         if (lines.length >= limit) break;
         try {
-          const row: unknown = JSON.parse(line);
-          if (!keepsLine(row, omitSessionAnswers, own)) continue;
-          const text = stringField(row, "text");
-          if (text !== undefined && skipped++ >= offset)
-            lines.push(historyLine(row, text, own !== undefined));
+          const entry = historyLine(JSON.parse(line), omitSessionAnswers, own);
+          if (entry && skipped++ >= offset) lines.push(entry);
         } catch {
           continue;
         }

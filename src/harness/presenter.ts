@@ -1,4 +1,4 @@
-import { contentText, type Api, type Model } from "@earendil-works/pi-ai";
+import { contentText, type AssistantMessage, type Usage } from "@earendil-works/pi-ai";
 import type {
   FinalizeRunResponseOptions,
   HarnessEvent,
@@ -9,11 +9,10 @@ import type {
   RunnerSessionState,
   SessionEventHandlerParams,
   ToolTiming,
-  UsageReportContext,
+  TurnResponder,
 } from "./types.js";
 import type { MikanAgentSession } from "./session.js";
-import type { TurnResponder } from "./types.js";
-import type { resolveConversationSettings } from "../settings/index.js";
+import type { MessagingInfo } from "../runtime/types.js";
 import {
   addLifecycleEvent,
   metricAttributes,
@@ -38,7 +37,7 @@ import { formatBudgetStop } from "./budget-stop.js";
 interface LlmOperationSpan {
   span: ObservabilitySpan;
   startedAt: number;
-  firstTokenAt?: number;
+  firstTokenLatencyMs?: number;
 }
 
 interface RunOperationSpans {
@@ -47,15 +46,6 @@ interface RunOperationSpans {
 }
 
 const operationSpans = new WeakMap<RunnerSessionState, RunOperationSpans>();
-
-function spansFor(runState: RunnerSessionState): RunOperationSpans {
-  let spans = operationSpans.get(runState);
-  if (!spans) {
-    spans = { llm: [], tools: new Map() };
-    operationSpans.set(runState, spans);
-  }
-  return spans;
-}
 
 function operationError(name: "AbortError" | "LLMError" | "ToolError"): Error {
   const error = new Error();
@@ -72,29 +62,35 @@ function endOutstandingOperationSpans(runState: RunnerSessionState): void {
   operationSpans.delete(runState);
 }
 
+const initialCounters = {
+  llmCallCount: 0,
+  toolCallCount: 0,
+  toolErrorCount: 0,
+  toolInputCharacters: 0,
+  toolOutputCharacters: 0,
+  assistantMessageCount: 0,
+  outputCharacters: 0,
+  retryCount: 0,
+  compactionCount: 0,
+  budgetExceeded: false,
+};
+
+export type RunCounters = typeof initialCounters;
+
 export function createRunState(): RunnerSessionState {
   return {
     responder: null,
     logCtx: null,
     queue: null,
-    pendingTools: new Map<string, { toolName: string; args: unknown; startTime: number }>(),
+    pendingTools: new Map(),
     completedTools: [],
-    toolProgress: new Map<string, { label: string; status: "running" | "done" | "error" }>(),
+    toolProgress: new Map(),
     answerStreamStarted: false,
     answerText: "",
     notice: "",
     workAcknowledged: false,
     publishRunEvent: undefined,
-    llmCallCount: 0,
-    toolCallCount: 0,
-    toolErrorCount: 0,
-    toolInputCharacters: 0,
-    toolOutputCharacters: 0,
-    assistantMessageCount: 0,
-    outputCharacters: 0,
-    retryCount: 0,
-    compactionCount: 0,
-    budgetExceeded: false,
+    ...initialCounters,
     firstTokenLatencyMs: undefined,
     responseModel: undefined,
     stopReason: "stop",
@@ -110,21 +106,15 @@ export function activateRunPresentation(
   context: RunPresentationContext,
 ): RunPresentation {
   endOutstandingOperationSpans(runState);
-  Object.assign(runState, createRunState(), {
-    responder: context.responder,
-    logCtx: {
-      conversationId: context.sessionConversation,
-      userName: context.userName,
-      conversationName: undefined,
-      sessionId: context.sessionUuid,
-    },
-    triggerAttribution: context.triggerAttribution,
-    publishRunEvent: context.publishRunEvent,
-  });
-
-  const { responder } = context;
+  const { responder, sessionConversation, sessionUuid } = context;
+  const logCtx = {
+    conversationId: sessionConversation,
+    userName: context.userName,
+    conversationName: undefined,
+    sessionId: sessionUuid,
+  };
   let queueChain = Promise.resolve();
-  runState.queue = {
+  const queue = {
     enqueue(fn: () => Promise<void>, errorContext: string): void {
       queueChain = queueChain.then(async () => {
         if (runState.finalResponseHandledByTool) return;
@@ -141,8 +131,34 @@ export function activateRunPresentation(
       });
     },
   };
+  Object.assign(runState, createRunState(), {
+    responder,
+    logCtx,
+    queue,
+    triggerAttribution: context.triggerAttribution,
+    publishRunEvent: context.publishRunEvent,
+  });
+  operationSpans.set(runState, { llm: [], tools: new Map() });
+  const wait = () => queueChain;
   return {
-    wait: () => queueChain,
+    wait,
+    async finish(session, platform, eventSessionLink) {
+      await wait();
+      const status = session.getLastRunStats().status;
+      if (status === "aborted") runState.stopReason = "aborted";
+      await finalizeRunResponse(responder, session, runState, {
+        model: session.model,
+        sessionConversation,
+        sessionUuid,
+        platform: platform.name,
+        triggerSessionLink: eventSessionLink?.(),
+      });
+      await reportUsageSummary(session, platform, { responder, queue, runState, logCtx }, wait);
+      return {
+        stopReason: status === "failed" ? "error" : runState.stopReason,
+        errorMessage: runState.errorMessage,
+      };
+    },
     dispose(): void {
       endOutstandingOperationSpans(runState);
       runState.responder = null;
@@ -158,28 +174,36 @@ export function getFinalAssistantText(session: MikanAgentSession): string {
   return contentText(lastAssistant?.content ?? []);
 }
 
-function formatToolProgress(runState: RunnerSessionState): string {
-  const lines = Array.from(runState.toolProgress.values()).map((item) => {
+function formatResponseWithToolProgress(text: string, runState: RunnerSessionState): string {
+  const lines = Array.from(runState.toolProgress.values(), (item) => {
     const marker = item.status === "running" ? "•" : item.status === "error" ? "✗" : "✓";
     return `${marker} ${item.label}`;
   });
-  return lines.join("\n");
+  return [lines.join("\n"), text].filter(Boolean).join("\n\n");
 }
 
-function formatResponseWithToolProgress(text: string, runState: RunnerSessionState): string {
-  const progress = formatToolProgress(runState);
-  return [progress, text].filter(Boolean).join("\n\n");
-}
-
-async function replaceResponseWithToolProgress(
-  responder: TurnResponder,
-  runState: RunnerSessionState,
-): Promise<void> {
-  const view = formatResponseWithToolProgress(
-    responder.showsPartialAnswer ? runState.answerText || runState.notice : runState.notice,
-    runState,
+function reportFinalResponseFailure(
+  error: unknown,
+  detail: { stopReason: string } | { finalTextLength: number },
+  options?: FinalizeRunResponseOptions,
+): void {
+  const postingError = "stopReason" in detail;
+  log.logWarning(
+    postingError ? "Failed to post error message" : "Failed to replace message with final text",
+    errorMessage(error),
   );
-  if (view) await responder.replaceResponse(view, { final: false });
+  reportUserFacingError(error, {
+    domain: "chat_platform",
+    surface: "final_response",
+    operation: postingError ? "finalize_error_response" : "replace_final_response",
+    severity: "error",
+    platform: options?.platform,
+    context: {
+      sessionConversation: options?.sessionConversation,
+      sessionUuid: options?.sessionUuid,
+      ...detail,
+    },
+  });
 }
 
 async function finalizeErrorResponse(
@@ -209,20 +233,7 @@ async function finalizeErrorResponse(
   try {
     await responder.replaceResponse("_Sorry, something went wrong_", { final: true });
   } catch (err) {
-    const errMsg = errorMessage(err);
-    log.logWarning("Failed to post error message", errMsg);
-    reportUserFacingError(err, {
-      domain: "chat_platform",
-      surface: "final_response",
-      operation: "finalize_error_response",
-      severity: "error",
-      platform: options?.platform,
-      context: {
-        sessionConversation: options?.sessionConversation,
-        sessionUuid: options?.sessionUuid,
-        stopReason: runState.stopReason,
-      },
-    });
+    reportFinalResponseFailure(err, { stopReason: runState.stopReason }, options);
   }
 }
 
@@ -264,62 +275,60 @@ async function publishFinalResponse(
       suggestions: suggestions.length > 0 ? suggestions : undefined,
     });
   } catch (err) {
-    const errMsg = errorMessage(err);
-    log.logWarning("Failed to replace message with final text", errMsg);
-    reportUserFacingError(err, {
-      domain: "chat_platform",
-      surface: "final_response",
-      operation: "replace_final_response",
-      severity: "error",
-      platform: options?.platform,
-      context: {
-        sessionConversation: options?.sessionConversation,
-        sessionUuid: options?.sessionUuid,
-        finalTextLength: finalText.length,
-      },
-    });
+    reportFinalResponseFailure(err, { finalTextLength: finalText.length }, options);
   }
 }
 
-export async function reportUsageSummary(ctx: UsageReportContext): Promise<void> {
-  const {
-    session,
-    runState,
-    responder,
-    platform,
-    model,
-    sessionConversation,
-    sessionUuid,
-    waitForQueue,
-  } = ctx;
+function inputTokenCount(usage: Usage): number {
+  return usage.input + usage.cacheRead + usage.cacheWrite;
+}
+
+function recordUsageDistribution(
+  scope: "agent.run" | "agent.llm",
+  usage: Usage,
+  attributes: ReturnType<typeof metricAttributes>,
+): void {
+  const options = { attributes };
+  recordDistribution(`${scope}.tokens_in`, usage.input, options);
+  recordDistribution(`${scope}.tokens_out`, usage.output, options);
+  if (scope === "agent.run" || usage.cacheRead > 0)
+    recordDistribution(`${scope}.cache_read`, usage.cacheRead, options);
+  if (scope === "agent.run" || usage.cacheWrite > 0)
+    recordDistribution(`${scope}.cache_write`, usage.cacheWrite, options);
+  recordDistribution(
+    scope === "agent.run" ? "agent.run.cost" : "agent.llm.cost_per_turn",
+    usage.cost.total,
+    options,
+  );
+}
+
+interface ActivePresentation {
+  runState: RunnerSessionState;
+  responder: TurnResponder;
+  queue: NonNullable<RunnerSessionState["queue"]>;
+  logCtx: log.LogContext;
+}
+
+async function reportUsageSummary(
+  session: MikanAgentSession,
+  platform: MessagingInfo,
+  { responder, queue, runState, logCtx }: ActivePresentation,
+  wait: () => Promise<void>,
+): Promise<void> {
+  const { model } = session;
   const contextTokens = await session.sessionStore.getContextTokens();
   const contextWindow = model.contextWindow || 200000;
 
-  const runStats = session.getLastRunStats();
-  const totalUsage = runStats.usage;
+  const { usage: totalUsage } = session.getLastRunStats();
   const runMetricAttributes = metricAttributes({
     provider: model.provider,
     model: model.id,
-    channel_id: sessionConversation,
-    session_id: sessionUuid,
+    channel_id: logCtx.conversationId,
+    session_id: logCtx.sessionId,
     stop_reason: runState.stopReason,
     llm_calls: runState.llmCallCount,
   });
-  recordDistribution("agent.run.tokens_in", totalUsage.input, {
-    attributes: runMetricAttributes,
-  });
-  recordDistribution("agent.run.tokens_out", totalUsage.output, {
-    attributes: runMetricAttributes,
-  });
-  recordDistribution("agent.run.cache_read", totalUsage.cacheRead, {
-    attributes: runMetricAttributes,
-  });
-  recordDistribution("agent.run.cache_write", totalUsage.cacheWrite, {
-    attributes: runMetricAttributes,
-  });
-  recordDistribution("agent.run.cost", totalUsage.cost.total, {
-    attributes: runMetricAttributes,
-  });
+  recordUsageDistribution("agent.run", totalUsage, runMetricAttributes);
   const contextUtilization =
     contextTokens === undefined ? undefined : contextTokens / contextWindow;
   if (contextUtilization !== undefined) {
@@ -331,7 +340,7 @@ export async function reportUsageSummary(ctx: UsageReportContext): Promise<void>
   updateActiveSpanAttribution({
     "gen_ai.request.model": model.id,
     "gen_ai.response.model": runState.responseModel ?? model.id,
-    "gen_ai.usage.input_tokens": totalUsage.input + totalUsage.cacheRead + totalUsage.cacheWrite,
+    "gen_ai.usage.input_tokens": inputTokenCount(totalUsage),
     "gen_ai.usage.input_tokens.cached": totalUsage.cacheRead,
     "gen_ai.usage.input_tokens.cache_write": totalUsage.cacheWrite,
     "gen_ai.usage.output_tokens": totalUsage.output,
@@ -347,21 +356,14 @@ export async function reportUsageSummary(ctx: UsageReportContext): Promise<void>
     "mikan.retry.count": runState.retryCount,
     "mikan.compaction.count": runState.compactionCount,
     "mikan.budget.exceeded": runState.budgetExceeded,
-    ...(contextUtilization === undefined
-      ? {}
-      : { "mikan.context.utilization": contextUtilization }),
-    ...(runState.firstTokenLatencyMs === undefined
-      ? {}
-      : { "mikan.response.first_token_ms": runState.firstTokenLatencyMs }),
+    "mikan.context.utilization": contextUtilization,
+    "mikan.response.first_token_ms": runState.firstTokenLatencyMs,
   });
 
-  const summary = log.logUsageSummary(runState.logCtx!, totalUsage, contextTokens, contextWindow);
+  const summary = log.logUsageSummary(logCtx, totalUsage, contextTokens, contextWindow);
   if (platform.diagnostics?.showUsageSummary === true && !runState.finalResponseHandledByTool) {
-    runState.queue!.enqueue(
-      () => responder.respondDiagnostic(summary, { style: "muted" }),
-      "usage summary",
-    );
-    await waitForQueue();
+    queue.enqueue(() => responder.respondDiagnostic(summary, { style: "muted" }), "usage summary");
+    await wait();
   }
 }
 
@@ -382,38 +384,14 @@ function toolCategory(name: string, roles: PlatformToolRoles): string {
   return "function";
 }
 
-interface RunObserverContext {
-  runState: RunnerSessionState;
-  logCtx: NonNullable<RunnerSessionState["logCtx"]>;
+interface RunObserverContext extends SessionEventHandlerParams, ActivePresentation {
+  spans: RunOperationSpans;
   baseAttrs: { channel_id: string; session_id: string | undefined };
-  model: Model<Api>;
-  agentConfig: ReturnType<typeof resolveConversationSettings>;
-  platformToolRoles: PlatformToolRoles;
-}
-
-interface FrontProjectionContext {
-  runState: RunnerSessionState;
-  responder: TurnResponder;
-  logCtx: NonNullable<RunnerSessionState["logCtx"]>;
-  queue: NonNullable<RunnerSessionState["queue"]>;
 }
 
 type ToolStartEvent = Extract<HarnessEvent, { type: "tool_execution_start" }>;
 
 type ToolEndEvent = Extract<HarnessEvent, { type: "tool_execution_end" }>;
-
-type MessageStartEvent = Extract<HarnessEvent, { type: "message_start" }>;
-
-type TextDeltaEvent = Extract<HarnessEvent, { type: "text_delta" }>;
-
-type MessageEndEvent = Extract<HarnessEvent, { type: "message_end" }>;
-
-type AssistantMessage = Extract<MessageEndEvent["message"], { role: "assistant" }>;
-
-type LifecycleEvent = Extract<
-  HarnessEvent,
-  { type: "compaction_start" | "compaction_end" | "auto_retry_start" | "budget_exceeded" }
->;
 
 function runningTools(runState: RunnerSessionState): ToolTiming[] {
   const now = Date.now();
@@ -425,25 +403,32 @@ function runningTools(runState: RunnerSessionState): ToolTiming[] {
   }));
 }
 
+function toolSpanAttributes(name: string, context: RunObserverContext) {
+  return {
+    "gen_ai.tool.name": name,
+    "gen_ai.tool.type": "function",
+    "mikan.tool.category": toolCategory(name, context.platformToolRoles),
+  };
+}
+
 function observeToolStart(event: ToolStartEvent, context: RunObserverContext): void {
   const { runState, logCtx, baseAttrs } = context;
   runState.toolCallCount += 1;
-  runState.toolInputCharacters += serializedLength(event.args);
+  const inputCharacters = serializedLength(event.args);
+  runState.toolInputCharacters += inputCharacters;
   runState.pendingTools.set(event.toolCallId, {
     toolName: event.toolName,
     args: event.args,
     startTime: Date.now(),
   });
-  spansFor(runState).tools.set(
+  context.spans.tools.set(
     event.toolCallId,
     startOperationSpan(
       `execute_tool ${event.toolName}`,
       metricAttributes({
         "gen_ai.operation.name": "execute_tool",
-        "gen_ai.tool.name": event.toolName,
-        "gen_ai.tool.type": "function",
-        "mikan.tool.category": toolCategory(event.toolName, context.platformToolRoles),
-        "mikan.tool.input.characters": serializedLength(event.args),
+        ...toolSpanAttributes(event.toolName, context),
+        "mikan.tool.input.characters": inputCharacters,
         "openinference.span.kind": "TOOL",
         ...baseAttrs,
       }),
@@ -453,75 +438,60 @@ function observeToolStart(event: ToolStartEvent, context: RunObserverContext): v
   log.logToolStart(logCtx, event.toolName);
 }
 
-function recordToolMetrics(
-  event: ToolEndEvent,
-  durationMs: number,
-  context: RunObserverContext,
-): void {
-  recordCounter(
-    "agent.tool.calls",
-    1,
-    metricAttributes({
-      tool: event.toolName,
-      error: String(event.isError),
-      ...context.baseAttrs,
-    }),
-  );
-  recordDistribution("agent.tool.duration", durationMs, {
-    unit: "millisecond",
-    attributes: metricAttributes({ tool: event.toolName, ...context.baseAttrs }),
-  });
-  addLifecycleEvent("agent.tool.completed", {
-    tool: event.toolName,
-    error: event.isError,
-    duration_ms: durationMs,
-    ...context.baseAttrs,
-  });
-}
-
 function observeToolEnd(event: ToolEndEvent, context: RunObserverContext): void {
-  const { runState, logCtx } = context;
+  const { runState, logCtx, baseAttrs } = context;
+  const { toolName: tool, isError } = event;
   const outputCharacters = serializedLength(event.result);
   runState.toolOutputCharacters += outputCharacters;
-  if (event.isError) runState.toolErrorCount += 1;
+  if (isError) runState.toolErrorCount += 1;
   const pending = runState.pendingTools.get(event.toolCallId);
   runState.pendingTools.delete(event.toolCallId);
   const durationMs = event.durationMs ?? (pending ? Date.now() - pending.startTime : 0);
   runState.completedTools.push({
-    label: toolLabel(pending?.args, event.toolName),
-    toolName: event.toolName,
+    label: toolLabel(pending?.args, tool),
+    toolName: tool,
     durationMs,
-    isError: event.isError,
+    isError,
   });
-  const toolSpan = spansFor(runState).tools.get(event.toolCallId);
-  toolSpan?.end({
+  context.spans.tools.get(event.toolCallId)?.end({
     attributes: metricAttributes({
-      "gen_ai.tool.name": event.toolName,
-      "gen_ai.tool.type": "function",
-      "mikan.tool.category": toolCategory(event.toolName, context.platformToolRoles),
+      ...toolSpanAttributes(tool, context),
       "mikan.tool.output.characters": outputCharacters,
       "openinference.span.kind": "TOOL",
       duration_ms: durationMs,
-      ...context.baseAttrs,
+      ...baseAttrs,
     }),
-    error: event.isError ? operationError("ToolError") : undefined,
+    error: isError ? operationError("ToolError") : undefined,
   });
-  spansFor(runState).tools.delete(event.toolCallId);
-  recordToolMetrics(event, durationMs, context);
-  if (event.isError) {
-    log.logToolError(logCtx, event.toolName, durationMs);
+  context.spans.tools.delete(event.toolCallId);
+  recordCounter(
+    "agent.tool.calls",
+    1,
+    metricAttributes({ tool, error: String(isError), ...baseAttrs }),
+  );
+  recordDistribution("agent.tool.duration", durationMs, {
+    unit: "millisecond",
+    attributes: metricAttributes({ tool, ...baseAttrs }),
+  });
+  addLifecycleEvent("agent.tool.completed", {
+    tool,
+    error: isError,
+    duration_ms: durationMs,
+    ...baseAttrs,
+  });
+  if (isError) {
+    log.logToolError(logCtx, tool, durationMs);
     return;
   }
-  log.logToolSuccess(logCtx, event.toolName, durationMs);
-  if (context.platformToolRoles.finalResponseTools.has(event.toolName)) {
+  log.logToolSuccess(logCtx, tool, durationMs);
+  if (context.platformToolRoles.finalResponseTools.has(tool)) {
     runState.finalResponseHandledByTool = true;
   }
 }
 
-function observeMessageStart(event: MessageStartEvent, context: RunObserverContext): void {
-  if (event.message.role !== "assistant") return;
+function observeMessageStart(context: RunObserverContext): void {
   context.runState.llmCallCount += 1;
-  spansFor(context.runState).llm.push({
+  context.spans.llm.push({
     span: startOperationSpan(
       `chat ${context.model.id}`,
       metricAttributes({
@@ -545,92 +515,66 @@ function observeMessageStart(event: MessageStartEvent, context: RunObserverConte
   log.logResponseStart(context.logCtx);
 }
 
-function observeTextDelta(_event: TextDeltaEvent, context: RunObserverContext): void {
-  const llmEntry = spansFor(context.runState).llm[0];
-  if (llmEntry && llmEntry.firstTokenAt === undefined) {
-    llmEntry.firstTokenAt = Date.now();
-    context.runState.firstTokenLatencyMs ??= llmEntry.firstTokenAt - llmEntry.startedAt;
-  }
-}
-
 function recordAssistantUsage(message: AssistantMessage, context: RunObserverContext): void {
   if (!message.usage) return;
   context.runState.responseModel = message.responseModel ?? message.model;
 
-  const attributes = metricAttributes({
-    provider: context.model.provider,
-    model: context.agentConfig.model,
-    ...context.baseAttrs,
+  const model = { provider: context.model.provider, model: context.agentConfig.model };
+  const outcome = {
     stop_reason: message.stopReason,
     error: Boolean(message.errorMessage),
-  });
+  };
+  const attributes = metricAttributes({ ...model, ...context.baseAttrs, ...outcome });
   recordCounter("agent.llm.calls", 1, attributes);
-  recordDistribution("agent.llm.tokens_in", message.usage.input, { attributes });
-  recordDistribution("agent.llm.tokens_out", message.usage.output, { attributes });
-  if (message.usage.cacheRead > 0) {
-    recordDistribution("agent.llm.cache_read", message.usage.cacheRead, { attributes });
-  }
-  if (message.usage.cacheWrite > 0) {
-    recordDistribution("agent.llm.cache_write", message.usage.cacheWrite, { attributes });
-  }
-  recordDistribution("agent.llm.cost_per_turn", message.usage.cost.total, { attributes });
+  recordUsageDistribution("agent.llm", message.usage, attributes);
   addLifecycleEvent("agent.llm.call.completed", {
     call_index: context.runState.llmCallCount,
-    provider: context.model.provider,
-    model: context.agentConfig.model,
-    stop_reason: message.stopReason,
-    error: Boolean(message.errorMessage),
+    ...model,
+    ...outcome,
     input_tokens: message.usage.input,
     output_tokens: message.usage.output,
     cost_total_usd: message.usage.cost.total,
   });
 }
 
-function observeMessageEnd(event: MessageEndEvent, context: RunObserverContext): void {
-  if (event.message.role !== "assistant") return;
-  const message = event.message;
+function observeMessageEnd(message: AssistantMessage, context: RunObserverContext): void {
   context.runState.assistantMessageCount += 1;
-  context.runState.outputCharacters += message.content.reduce(
+  const outputCharacters = message.content.reduce(
     (total, part) => total + (part.type === "text" ? part.text.length : 0),
     0,
   );
+  context.runState.outputCharacters += outputCharacters;
   if (message.stopReason) {
     context.runState.stopReason = message.stopReason;
     context.runState.errorMessage = message.errorMessage;
   }
   recordAssistantUsage(message, context);
-  const llmEntry = spansFor(context.runState).llm.shift();
-  const inputTokens = message.usage
-    ? message.usage.input + message.usage.cacheRead + message.usage.cacheWrite
-    : undefined;
-  llmEntry?.span.end({
+  const llmEntry = context.spans.llm.shift();
+  if (!llmEntry) return;
+  const { usage } = message;
+  const inputTokens = usage ? inputTokenCount(usage) : undefined;
+  llmEntry.span.end({
     attributes: metricAttributes({
       "gen_ai.provider.name": context.model.provider,
       "gen_ai.request.model": context.model.id,
       "gen_ai.response.model": message.responseModel ?? message.model,
       "gen_ai.usage.input_tokens": inputTokens,
-      "gen_ai.usage.output_tokens": message.usage?.output,
-      "gen_ai.usage.input_tokens.cached": message.usage?.cacheRead,
-      "gen_ai.usage.input_tokens.cache_write": message.usage?.cacheWrite,
-      "gen_ai.usage.output_tokens.reasoning": message.usage?.reasoning,
-      "mikan.usage.cost_usd": message.usage?.cost.total,
-      "mikan.response.first_token_ms":
-        llmEntry?.firstTokenAt === undefined
-          ? undefined
-          : llmEntry.firstTokenAt - llmEntry.startedAt,
-      "mikan.output.characters": message.content.reduce(
-        (total, part) => total + (part.type === "text" ? part.text.length : 0),
-        0,
-      ),
+      "gen_ai.usage.output_tokens": usage?.output,
+      "gen_ai.usage.input_tokens.cached": usage?.cacheRead,
+      "gen_ai.usage.input_tokens.cache_write": usage?.cacheWrite,
+      "gen_ai.usage.output_tokens.reasoning": usage?.reasoning,
+      "mikan.usage.cost_usd": usage?.cost.total,
+      "mikan.response.first_token_ms": llmEntry.firstTokenLatencyMs,
+      "mikan.output.characters": outputCharacters,
       "openinference.span.kind": "LLM",
       "llm.provider": context.model.provider,
       "llm.model_name": context.model.id,
       "llm.token_count.prompt": inputTokens,
-      "llm.token_count.completion": message.usage?.output,
+      "llm.token_count.completion": usage?.output,
       "llm.token_count.total":
-        inputTokens !== undefined && message.usage ? inputTokens + message.usage.output : undefined,
-      "llm.token_count.prompt_details.cache_read": message.usage?.cacheRead,
-      "llm.token_count.prompt_details.cache_write": message.usage?.cacheWrite,
+        inputTokens !== undefined && usage ? inputTokens + usage.output : undefined,
+      "llm.token_count.prompt_details.cache_read": usage?.cacheRead,
+      "llm.token_count.prompt_details.cache_write": usage?.cacheWrite,
       stop_reason: message.stopReason,
       ...context.baseAttrs,
     }),
@@ -638,64 +582,55 @@ function observeMessageEnd(event: MessageEndEvent, context: RunObserverContext):
   });
 }
 
-function observeLifecycleEvent(event: LifecycleEvent, context: RunObserverContext): void {
-  if (event.type === "compaction_start") {
-    context.runState.compactionCount += 1;
-    log.logInfo(`Auto-compaction started (reason: ${event.reason})`);
-    return;
-  }
-  if (event.type === "compaction_end") {
-    if (event.aborted) log.logInfo("Auto-compaction aborted");
-    else if (event.errorMessage) log.logWarning("Auto-compaction failed", event.errorMessage);
-    else log.logInfo("Auto-compaction complete");
-    return;
-  }
-  if (event.type === "auto_retry_start") {
-    context.runState.retryCount += 1;
-    log.logWarning(`Retrying (${event.attempt}/${event.maxAttempts})`);
-    return;
-  }
-  context.runState.budgetExceeded = true;
-  log.logWarning(
-    "Run stopped by budget circuit breaker",
-    `${event.reason} (tokens=${event.tokens}, cost=${event.costUsd.toFixed(2)}, calls=${event.llmCalls}, ${event.durationMs}ms)`,
-  );
-}
-
 function observeHarnessEvent(event: HarnessEvent, context: RunObserverContext): void {
+  const { runState, spans } = context;
   switch (event.type) {
     case "tool_execution_start":
-      observeToolStart(event, context);
-      return;
+      return observeToolStart(event, context);
     case "tool_execution_end":
-      observeToolEnd(event, context);
-      return;
+      return observeToolEnd(event, context);
     case "message_start":
-      observeMessageStart(event, context);
+      if (event.message.role === "assistant") observeMessageStart(context);
       return;
-    case "text_delta":
-      observeTextDelta(event, context);
+    case "text_delta": {
+      const entry = spans.llm[0];
+      if (entry && entry.firstTokenLatencyMs === undefined) {
+        entry.firstTokenLatencyMs = Date.now() - entry.startedAt;
+        runState.firstTokenLatencyMs ??= entry.firstTokenLatencyMs;
+      }
       return;
+    }
     case "message_end":
-      observeMessageEnd(event, context);
+      if (event.message.role === "assistant") observeMessageEnd(event.message, context);
       return;
     case "compaction_start":
+      runState.compactionCount += 1;
+      log.logInfo(`Auto-compaction started (reason: ${event.reason})`);
+      return;
     case "compaction_end":
+      if (event.aborted) log.logInfo("Auto-compaction aborted");
+      else if (event.errorMessage) log.logWarning("Auto-compaction failed", event.errorMessage);
+      else log.logInfo("Auto-compaction complete");
+      return;
     case "auto_retry_start":
+      runState.retryCount += 1;
+      log.logWarning(`Retrying (${event.attempt}/${event.maxAttempts})`);
+      return;
     case "budget_exceeded":
-      observeLifecycleEvent(event, context);
+      runState.budgetExceeded = true;
+      log.logWarning(
+        "Run stopped by budget circuit breaker",
+        `${event.reason} (tokens=${event.tokens}, cost=${event.costUsd.toFixed(2)}, calls=${event.llmCalls}, ${event.durationMs}ms)`,
+      );
       return;
     default:
       event satisfies never;
   }
 }
 
-type RunEventOf<T extends RunEvent["type"]> = Extract<RunEvent, { type: T }>;
-
 const WORK_ACKNOWLEDGEMENT_REACTION = "saluting_face";
 
-function acknowledgeWorkOnce(context: FrontProjectionContext): void {
-  const { runState, responder } = context;
+function acknowledgeWorkOnce(runState: RunnerSessionState, responder: TurnResponder): void {
   if (runState.workAcknowledged || !responder.react) return;
   runState.workAcknowledged = true;
   responder.react(WORK_ACKNOWLEDGEMENT_REACTION).catch((error: unknown) => {
@@ -703,101 +638,71 @@ function acknowledgeWorkOnce(context: FrontProjectionContext): void {
   });
 }
 
-function presentToolStarted(event: RunEventOf<"tool_started">, context: FrontProjectionContext) {
-  const { runState, responder, queue } = context;
-  if (event.toolName !== REACT_TOOL) acknowledgeWorkOnce(context);
-  runState.answerStreamStarted = false;
-  runState.toolProgress.set(event.toolCallId, {
-    label: disclosePrivateReply(event.label, false),
-    status: "running",
-  });
-  queue.enqueue(() => replaceResponseWithToolProgress(responder, runState), "tool progress update");
-}
-
-function presentToolEnded(event: RunEventOf<"tool_ended">, context: FrontProjectionContext) {
-  const { runState, responder, queue } = context;
-  const progress = runState.toolProgress.get(event.toolCallId);
-  if (progress) progress.status = event.isError ? "error" : "done";
-  queue.enqueue(() => replaceResponseWithToolProgress(responder, runState), "tool progress update");
-}
-
-function presentAssistantDelta(
-  event: RunEventOf<"assistant_delta">,
-  context: FrontProjectionContext,
-): void {
-  const { runState, responder } = context;
-  if (!responder.showsPartialAnswer) return;
-  runState.answerText = runState.answerStreamStarted
-    ? runState.answerText + event.delta
-    : event.delta;
-  runState.answerStreamStarted = true;
-  runState.notice = "";
-  context.queue.enqueue(
-    () => replaceResponseWithToolProgress(responder, runState),
-    "response delta",
-  );
-}
-
-function presentThinking(thinking: string, context: FrontProjectionContext): void {
-  log.logThinking(context.logCtx, thinking.length);
-  context.queue.enqueue(
-    () =>
-      context.responder.displayThinking
-        ? context.responder.displayThinking(thinking)
-        : context.responder.respondDiagnostic(`_${thinking}_`),
-    "thinking diagnostic",
-  );
-}
-
-function presentAssistantMessage(
-  event: RunEventOf<"assistant_message">,
-  context: FrontProjectionContext,
-): void {
-  for (const thinking of event.thinking) presentThinking(thinking, context);
-  if (!event.text.trim() || event.callsTools || context.runState.finalResponseHandledByTool) return;
-  log.logResponse(context.logCtx, event.text.length);
-}
-
-function presentNotice(notice: string, errorContext: string, context: FrontProjectionContext) {
-  context.runState.notice = notice;
-  context.queue.enqueue(
-    () => replaceResponseWithToolProgress(context.responder, context.runState),
-    errorContext,
-  );
-}
-
-function presentRunEvent(event: RunEvent, context: FrontProjectionContext): void {
+function presentRunEvent(event: RunEvent, context: ActivePresentation): void {
+  const { runState, responder, logCtx, queue } = context;
+  const enqueueProgress = (errorContext: string) =>
+    queue.enqueue(async () => {
+      const { answerText, notice } = runState;
+      const view = formatResponseWithToolProgress(
+        responder.showsPartialAnswer ? answerText || notice : notice,
+        runState,
+      );
+      if (view) await responder.replaceResponse(view, { final: false });
+    }, errorContext);
   switch (event.type) {
     case "tool_started":
-      presentToolStarted(event, context);
+      if (event.toolName !== REACT_TOOL) acknowledgeWorkOnce(runState, responder);
+      runState.answerStreamStarted = false;
+      runState.toolProgress.set(event.toolCallId, {
+        label: disclosePrivateReply(event.label, false),
+        status: "running",
+      });
+      enqueueProgress("tool progress update");
       return;
-    case "tool_ended":
-      presentToolEnded(event, context);
+    case "tool_ended": {
+      const progress = runState.toolProgress.get(event.toolCallId);
+      if (progress) progress.status = event.isError ? "error" : "done";
+      enqueueProgress("tool progress update");
       return;
+    }
     case "assistant_delta":
-      presentAssistantDelta(event, context);
+      if (!responder.showsPartialAnswer) return;
+      runState.answerText = runState.answerStreamStarted
+        ? runState.answerText + event.delta
+        : event.delta;
+      runState.answerStreamStarted = true;
+      runState.notice = "";
+      enqueueProgress("response delta");
       return;
     case "assistant_message":
-      presentAssistantMessage(event, context);
+      for (const thinking of event.thinking) {
+        log.logThinking(logCtx, thinking.length);
+        queue.enqueue(
+          () =>
+            responder.displayThinking
+              ? responder.displayThinking(thinking)
+              : responder.respondDiagnostic(`_${thinking}_`),
+          "thinking diagnostic",
+        );
+      }
+      if (event.text.trim() && !event.callsTools && !runState.finalResponseHandledByTool)
+        log.logResponse(logCtx, event.text.length);
       return;
     case "compaction_started":
-      presentNotice("_Compacting context..._", "compaction start", context);
+      runState.notice = "_Compacting context..._";
+      enqueueProgress("compaction start");
       return;
     case "retry_started":
-      presentNotice(`_Retrying (${event.attempt}/${event.maxAttempts})..._`, "retry", context);
+      runState.notice = `_Retrying (${event.attempt}/${event.maxAttempts})..._`;
+      enqueueProgress("retry");
       return;
     case "budget_exceeded": {
       const text = formatBudgetStop({
-        reason: event.reason,
-        llmCalls: event.llmCalls,
-        durationMs: event.durationMs,
-        completed: context.runState.completedTools,
-        running: runningTools(context.runState),
+        ...event,
+        completed: runState.completedTools,
+        running: runningTools(runState),
       });
-      context.queue.enqueue(
-        () => context.responder.respondDiagnostic(text, { style: "error" }),
-        "budget exceeded",
-      );
+      queue.enqueue(() => responder.respondDiagnostic(text, { style: "error" }), "budget exceeded");
       return;
     }
     case "run_started":
@@ -809,28 +714,23 @@ function presentRunEvent(event: RunEvent, context: FrontProjectionContext): void
 }
 
 export function attachSessionEventHandlers(params: SessionEventHandlerParams): void {
-  const { session, runState, model, agentConfig, platformToolRoles } = params;
+  const { session, runState } = params;
   session.subscribe((event) => {
-    if (!runState.responder || !runState.logCtx || !runState.queue) return;
-    observeHarnessEvent(event, {
-      runState,
-      logCtx: runState.logCtx,
-      baseAttrs: {
-        channel_id: runState.logCtx.conversationId,
-        session_id: runState.logCtx.sessionId,
-      },
-      model,
-      agentConfig,
-      platformToolRoles,
-    });
+    const spans = operationSpans.get(runState);
+    const { responder, logCtx, queue } = runState;
+    if (!spans || !responder || !logCtx || !queue) return;
+    const context = {
+      ...params,
+      spans,
+      responder,
+      logCtx,
+      queue,
+      baseAttrs: { channel_id: logCtx.conversationId, session_id: logCtx.sessionId },
+    };
+    observeHarnessEvent(event, context);
     const runEvent = toRunEvent(event);
     if (!runEvent) return;
     runState.publishRunEvent?.(runEvent);
-    presentRunEvent(runEvent, {
-      runState,
-      responder: runState.responder,
-      logCtx: runState.logCtx,
-      queue: runState.queue,
-    });
+    presentRunEvent(runEvent, context);
   });
 }

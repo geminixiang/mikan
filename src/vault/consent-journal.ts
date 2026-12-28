@@ -1,18 +1,13 @@
 import type { DatabaseSync } from "node:sqlite";
 import { equalHexDigest } from "./private-database.js";
-import type { NoticeDestination } from "./types.js";
-import type { openConnectionIntents } from "./connection-intents.js";
-type Intent = Parameters<ReturnType<typeof openConnectionIntents>["bind"]>[0];
+import type { GrantMarker, Intent, NoticeDestination, Owner } from "./types.js";
 interface Consent {
   intent: Intent;
   destination: NoticeDestination;
   redeemed: boolean;
   unlinked?: boolean;
 }
-export function consentJournal(
-  db: DatabaseSync,
-  marker: (scope: string, family: string, version: string, phase: string, body: string) => string,
-) {
+export function consentJournal(db: DatabaseSync, marker: GrantMarker) {
   db.exec(
     "CREATE TABLE IF NOT EXISTS consents(version TEXT PRIMARY KEY,scope TEXT NOT NULL,family TEXT NOT NULL,body TEXT NOT NULL,signature TEXT NOT NULL)",
   );
@@ -20,7 +15,7 @@ export function consentJournal(
     `CREATE INDEX IF NOT EXISTS consents_owner ON consents(json_extract(scope,'$[0]'), json_extract(scope,'$[1]'), json_extract(scope,'$[2]'))`,
   );
   return {
-    pendingFor(owner: Pick<Intent, "platform" | "installation" | "user">) {
+    pendingFor(owner: Owner) {
       return !!db
         .prepare(
           `SELECT 1 FROM consents WHERE json_extract(scope,'$[0]')=? AND json_extract(scope,'$[1]')=? AND json_extract(scope,'$[2]')=? LIMIT 1`,
@@ -51,14 +46,8 @@ export function consentJournal(
             !equalHexDigest(signature, marker(scope, family, version, "consent", body))
           )
             throw Error("Invalid signed consent journal");
-          const consent: Consent = JSON.parse(body);
-          return {
-            scope,
-            intent: consent.intent,
-            destination: consent.destination,
-            redeemed: consent.redeemed,
-            unlinked: consent.unlinked,
-          };
+          const { intent, destination, redeemed, unlinked }: Consent = JSON.parse(body);
+          return { scope, intent, destination, redeemed, unlinked };
         });
     },
     forget(version: string) {

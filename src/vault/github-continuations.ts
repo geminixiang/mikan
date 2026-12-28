@@ -1,13 +1,13 @@
 import type { DatabaseSync } from "node:sqlite";
 import { equalHexDigest, withImmediateTransaction } from "./private-database.js";
-import type { NoticeDestination } from "./types.js";
+import type { GrantMarker, NoticeDestination } from "./types.js";
 
 interface Options {
   db: DatabaseSync;
   current(): boolean;
   clock(): number;
   row(scope: string, family: string, phase: string): { version: string; body: string } | undefined;
-  marker(scope: string, family: string, version: string, phase: string, body: string): string;
+  marker: GrantMarker;
 }
 export function githubContinuations(options: Options) {
   const { db, current, row, marker } = options;

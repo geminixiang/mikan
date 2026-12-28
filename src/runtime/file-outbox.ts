@@ -31,28 +31,17 @@ interface Retirement {
   admissions(): Iterable<{ work: string; target: FileTarget }>;
   notice(id: string, target: FileTarget): void;
 }
-function destination({
-  platform,
-  installation,
-  office,
-  thread,
-  peer,
-  occurrence,
-  kind,
-}: FileTarget) {
+function destination(target: FileTarget) {
+  const { platform, installation, office, thread, peer, occurrence, kind } = target;
   return JSON.stringify({ platform, installation, office, thread, peer, occurrence, kind });
 }
-function prototypeId(
-  work: string,
-  dest: string,
-  filename: string,
-  title: unknown,
-  content: Uint8Array,
-) {
-  return createHash("sha256")
-    .update(JSON.stringify([work, dest, filename, title]))
-    .update(content)
-    .digest("hex");
+interface FilePayload {
+  filename: string;
+  title: unknown;
+  content: Uint8Array;
+}
+function fileDigest(content: Uint8Array, metadata: readonly unknown[]) {
+  return createHash("sha256").update(JSON.stringify(metadata)).update(content).digest("hex");
 }
 function initializeFileRetirement(db: DatabaseSync) {
   if (
@@ -87,14 +76,8 @@ function openFileRetirement(db: DatabaseSync, retirement?: Retirement) {
     } else if (status !== "acknowledged") return;
     db.prepare("DELETE FROM legacy_file_work WHERE id=? AND work<>?").run(id, work);
   }
-  function recognizeReplay(
-    work: string,
-    dest: string,
-    filename: string,
-    title: unknown,
-    content: Uint8Array,
-  ) {
-    const id = prototypeId(work, dest, filename, title, content);
+  function recognizeReplay(work: string, dest: string, { filename, title, content }: FilePayload) {
+    const id = fileDigest(content, [work, dest, filename, title]);
     const row = db
       .prepare(`SELECT r.status,r.target,r.filename,r.title,w.admitted FROM legacy_file_review r
       LEFT JOIN legacy_file_work w ON w.id=r.id AND w.work=? WHERE r.id=?`)
@@ -130,7 +113,7 @@ function openFileRetirement(db: DatabaseSync, retirement?: Retirement) {
             row.platform === target.platform &&
             row.installation === target.installation;
           if (row.content instanceof Uint8Array && typeof row.target === "string") {
-            if (prototypeId(work, row.target, String(row.filename), row.title, row.content) !== id)
+            if (fileDigest(row.content, [work, row.target, String(row.filename), row.title]) !== id)
               continue;
             fence.run(work, id, exactRoute ? 1 : 0);
             if (exactRoute) retire(id, work, target, row.status);
@@ -149,7 +132,11 @@ function openFileRetirement(db: DatabaseSync, retirement?: Retirement) {
           !(task.content instanceof Uint8Array)
         )
           continue;
-        recognizeReplay(task.work, task.target, String(task.filename), task.title, task.content);
+        recognizeReplay(task.work, task.target, {
+          filename: String(task.filename),
+          title: task.title,
+          content: task.content,
+        });
       }
       db.exec("DELETE FROM file_replies WHERE digest IS NULL");
     });
@@ -161,16 +148,10 @@ function openFileRetirement(db: DatabaseSync, retirement?: Retirement) {
   const fenceOverlap = db.prepare(`INSERT OR IGNORE INTO legacy_file_work(work,id,admitted)
     SELECT ?,id,0 FROM (${erasedShared}) WHERE target=?`);
   const needsReview = !!db.prepare("SELECT 1 FROM legacy_file_review LIMIT 1").get();
-  return (
-    work: string,
-    dest: string,
-    filename: string,
-    title: string | undefined,
-    content: Uint8Array,
-  ) => {
+  return (work: string, dest: string, file: FilePayload) => {
     if (needsReview) {
       fenceOverlap.run(work, dest);
-      recognizeReplay(work, dest, filename, title, content);
+      recognizeReplay(work, dest, file);
     }
     if (db.prepare("SELECT 1 FROM legacy_file_work WHERE work=?").get(work))
       throw new LegacyFileReconciliation();
@@ -182,6 +163,8 @@ function initializeFileOutbox(db: DatabaseSync) {
      CREATE INDEX IF NOT EXISTS pending_file_replies ON file_replies(platform,installation) WHERE status='pending';`,
   );
 }
+const unknownUpload = "Upload outcome unknown; not retrying";
+const noLegacyOverlap = `NOT EXISTS (SELECT 1 FROM legacy_file_work WHERE work=json_extract(file_replies.id,'$[0]'))`;
 export function fileOutbox(db: DatabaseSync, closed: () => boolean, retirement?: Retirement) {
   initializeFileOutbox(db);
   const order = retirement?.order ?? deliveryOrder();
@@ -192,7 +175,7 @@ export function fileOutbox(db: DatabaseSync, closed: () => boolean, retirement?:
     const row = db.prepare("SELECT * FROM file_replies WHERE id=?").get(id);
     if (!row) throw Error("Missing file delivery");
     if (row.status === "acknowledged") return;
-    if (row.status === "unknown") throw Error("Upload outcome unknown; not retrying");
+    if (row.status === "unknown") throw Error(unknownUpload);
     const route = routes.get(routeKey(String(row.platform), String(row.installation)));
     const target: FileTarget = Object.freeze(JSON.parse(String(row.target)));
     const upload = await route?.locateFile?.(target).catch(() => undefined);
@@ -203,7 +186,7 @@ export function fileOutbox(db: DatabaseSync, closed: () => boolean, retirement?:
       !db
         .prepare(
           `UPDATE file_replies SET status='unknown',content=NULL WHERE id=? AND status='pending' AND digest IS NOT NULL
-           AND NOT EXISTS (SELECT 1 FROM legacy_file_work WHERE work=json_extract(file_replies.id,'$[0]'))`,
+           AND ${noLegacyOverlap}`,
         )
         .run(id).changes
     ) {
@@ -211,7 +194,7 @@ export function fileOutbox(db: DatabaseSync, closed: () => boolean, retirement?:
         db.prepare("SELECT status FROM file_replies WHERE id=?").get(id)?.status === "acknowledged"
       )
         return;
-      throw Error("Upload outcome unknown; not retrying");
+      throw Error(unknownUpload);
     }
     try {
       if (!(row.content instanceof Uint8Array)) throw Error();
@@ -223,7 +206,7 @@ export function fileOutbox(db: DatabaseSync, closed: () => boolean, retirement?:
       if (closed()) throw Error();
       db.prepare("UPDATE file_replies SET status='acknowledged' WHERE id=?").run(id);
     } catch {
-      throw Error("Upload outcome unknown; not retrying");
+      throw Error(unknownUpload);
     }
   }
   return {
@@ -234,7 +217,7 @@ export function fileOutbox(db: DatabaseSync, closed: () => boolean, retirement?:
       const rows = db
         .prepare(
           `SELECT id,target FROM file_replies WHERE platform=? AND installation=? AND digest IS NOT NULL AND status='pending'
-           AND NOT EXISTS (SELECT 1 FROM legacy_file_work WHERE work=json_extract(file_replies.id,'$[0]')) ORDER BY rowid`,
+           AND ${noLegacyOverlap} ORDER BY rowid`,
         )
         .all(native.platform, native.installation);
       await Promise.all(
@@ -265,11 +248,8 @@ export function fileOutbox(db: DatabaseSync, closed: () => boolean, retirement?:
       const { platform, installation } = target;
       const dest = destination(target);
       const id = JSON.stringify([work, task]);
-      guardReplay(work, dest, filename, title, content);
-      const digest = createHash("sha256")
-        .update(JSON.stringify([filename, title]))
-        .update(content)
-        .digest("hex");
+      guardReplay(work, dest, { filename, title, content });
+      const digest = fileDigest(content, [filename, title]);
       db.prepare(
         "INSERT INTO file_replies(id,platform,installation,target,filename,title,content,digest,status) VALUES(?,?,?,?,?,?,?,?,'pending') ON CONFLICT(id) DO NOTHING",
       ).run(id, platform, installation, dest, filename, title ?? null, content, digest);

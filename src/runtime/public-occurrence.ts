@@ -1,49 +1,29 @@
+import { githubPresentation } from "./github-presentation.js";
 import { SessionStore } from "../sessions/session-store.js";
 import { isRetiredNewCommand } from "../adapters/commands/manifest.js";
 import { ComputerProvisioningFailure } from "../sandbox/provisioning-failure.js";
 import { sharedReplyPeer } from "./file-outbox.js";
 import { incompleteAttachmentNotice, startFailureNotice } from "./turn-start-error.js";
-import type { PlatformName } from "../office/types.js";
-import type { ReceiptRun, PublicInput, NativeCommandSettings } from "./types.js";
-import { createOfficeAddress } from "../office/index.js";
+import type { PlatformName, SettingsInstruction } from "../office/types.js";
+import type { storedOfficeRecords } from "../office/scope.js";
+import type {
+  ReceiptOffice,
+  PublicFacts,
+  PublicLookup,
+  NativeCommandSettings,
+  TurnJournal,
+} from "./types.js";
+import { conversationInput } from "./conversation-input.js";
 import { resolveChatSessionKey } from "../sessions/session-key.js";
 import type { ConversationRuntimeOptions, FileTarget, RunSessionOptions } from "./types.js";
 
-export type PublicLookup<H> = (
-  actual: H,
-) => Readonly<PublicInput & { platform: PlatformName; installation: string }> | undefined;
-type Scope = Pick<
-  ReceiptRun,
-  "chat" | "officeView" | "sessionStorage" | "workspaceProjection" | "slackBlockKitStore"
-> & { commandSettings?(): NativeCommandSettings | undefined };
-interface Instruction {
-  family: "model" | "autoreply";
-  args: readonly string[];
-  registered(provider: string, model: string): boolean;
-  refresh(): boolean;
-}
-type ConnectPublicOffice = (
-  lookup: (record: object) =>
-    | {
-        office: { platform: PlatformName; conversationId: string };
-        kind: "direct" | "shared";
-        instruction?: Instruction;
-        installation?: string;
-        threadId?: string;
-        sessionKey: string;
-      }
-    | undefined,
-) => <T>(record: object, consume: (scope: Scope) => Promise<T>) => Promise<T>;
-type PublicFailure = (
-  facts: NonNullable<ReturnType<PublicLookup<unknown>>>,
-  notice?: string,
-  retry?: "native-route-only",
-) => Promise<void>;
+type ConnectPublicOffice = ReturnType<typeof storedOfficeRecords>;
+type PublicFailure = TurnJournal["publicFailure"];
 type PublicClaim = (
   id: string,
-  slack?: { key: string; user: string; action: boolean },
-  staging?: NonNullable<ReturnType<PublicLookup<unknown>>>,
-) => boolean | ((phase: "dispatching" | "accepted" | "failed" | "maintenance") => boolean);
+  slack?: Parameters<TurnJournal["claimPublic"]>[1],
+  staging?: PublicFacts,
+) => ReturnType<TurnJournal["claimPublic"]>;
 export type MountPublicRun = (
   connect: <H>(
     lookup: PublicLookup<H>,
@@ -52,26 +32,15 @@ export type MountPublicRun = (
     failure?: PublicFailure,
   ) => (actual: H) => () => Promise<void>,
 ) => void;
-import { githubPresentation } from "./github-presentation.js";
-interface PublicOffice {
-  instruction?(facts: NonNullable<ReturnType<PublicLookup<unknown>>>): Instruction | undefined;
-  bindGithubIssue?: ConversationRuntimeOptions["bindGithubIssue"];
+interface PublicOffice extends Pick<
+  ConversationRuntimeOptions,
+  "bindGithubIssue" | "teamGitHub" | "teamMetabase" | "continueInDm"
+> {
+  instruction?(facts: PublicFacts): SettingsInstruction | undefined;
   jobs?: ConversationRuntimeOptions["publicJobs"];
-  teamGitHub?: ConversationRuntimeOptions["teamGitHub"];
-  teamMetabase?: ConversationRuntimeOptions["teamMetabase"];
-  continueInDm?: ConversationRuntimeOptions["continueInDm"];
   connect: ConnectPublicOffice;
 }
-interface PublicDelivery {
-  actual: unknown;
-  facts: NonNullable<ReturnType<PublicLookup<unknown>>>;
-  sessionKey: string;
-  officeAccess?: PublicOffice;
-}
-function presentation(
-  facts: NonNullable<ReturnType<PublicLookup<unknown>>>,
-  capabilities?: ReadonlySet<string>,
-) {
+function presentation(facts: PublicFacts, capabilities?: ReadonlySet<string>) {
   if (facts.platform === "github" && facts.kind === "shared")
     return githubPresentation(facts.conversation, capabilities);
   const info = facts.bot.getMessagingInfo();
@@ -80,63 +49,57 @@ function presentation(
     : info;
 }
 type Message = RunSessionOptions["context"]["message"];
-interface PublicAdmission {
+interface PublicAdmission extends Pick<
+  Message,
+  "githubIssue" | "blockKit" | "teamGitHub" | "teamMetabase" | "continueInDm"
+> {
   readonly slackDelivery?: string;
   readonly stagedAttachments: boolean;
   readonly fileOnly: boolean;
   admitsLinkCommand(options: RunSessionOptions): boolean;
   projection: NonNullable<Message["projection"]>;
-  githubIssue?: object;
-  blockKit?: Message["blockKit"];
   job?: Message["publicJob"];
-  teamGitHub?: Message["teamGitHub"];
-  teamMetabase?: Message["teamMetabase"];
-  continueInDm?: Message["continueInDm"];
   viewer?: Pick<Message, "address" | "sessionKey" | "userId" | "userName">;
 }
-interface SettingsOccurrence {
-  settings: NativeCommandSettings;
-  event: RunSessionOptions["event"];
-  text: string;
+type CheckSettings = (turn: RunSessionOptions) => NativeCommandSettings | undefined;
+const commands = new WeakMap<Message, CheckSettings>();
+function matchesCommand(
+  { event, context }: RunSessionOptions,
+  origin: RunSessionOptions["event"],
+  facts: Pick<PublicFacts, "text" | "platform" | "conversation" | "actor" | "responder">,
+) {
+  return (
+    event === origin &&
+    event.text === facts.text &&
+    event.address.platform === facts.platform &&
+    event.address.conversationId === facts.conversation &&
+    event.user === facts.actor &&
+    context.responder === facts.responder
+  );
+}
+function linkCommandAdmission(facts: PublicFacts, origin: RunSessionOptions["event"]) {
+  return (input: RunSessionOptions) =>
+    facts.nativeHumanInput === true &&
+    !!facts.actor &&
+    facts.type !== "session_view" &&
+    matchesCommand(input, origin, facts);
+}
+export function consumeSettingsOccurrence(turn: RunSessionOptions) {
+  const { message } = turn.context;
+  const settings = commands.get(message)?.(turn);
+  if (settings) commands.delete(message);
+  return settings;
+}
+interface HistoryReader extends Pick<ReceiptOffice, "sessionStorage"> {
+  chat: Pick<ReceiptOffice["chat"], "read">;
+  address: string;
   platform: PlatformName;
-  conversation: string;
-  actor: string;
-  kind: PublicInput["kind"];
-  responder: PublicInput["responder"];
+  sessionKey: string;
 }
-const commands = new WeakMap<Message, SettingsOccurrence>();
-export function consumeSettingsOccurrence({ context, event }: RunSessionOptions) {
-  const grant = commands.get(context.message);
-  if (
-    !grant ||
-    grant.event !== event ||
-    event.text !== grant.text ||
-    event.address.platform !== grant.platform ||
-    event.address.conversationId !== grant.conversation ||
-    event.user !== grant.actor ||
-    event.conversationKind !== grant.kind ||
-    context.responder !== grant.responder
-  )
-    return undefined;
-  commands.delete(context.message);
-  return grant.settings;
-}
-function historyOperations(scope: Scope) {
-  return { chat: Object.freeze({ read: scope.chat.read }), sessionStorage: scope.sessionStorage };
-}
-const chatReaders = new WeakMap<
-  Message,
-  {
-    address: string;
-    platform: PlatformName;
-    sessionKey: string;
-    chat: Pick<ReceiptRun["chat"], "read">;
-    sessionStorage: ReceiptRun["sessionStorage"];
-  }
->();
+const chatReaders = new WeakMap<Message, HistoryReader>();
 export function admittedSessionHistory(
   message: Message,
-  address: { platform: PlatformName; conversationId: string },
+  address: Message["address"],
   sessionKey: string,
 ) {
   const bound = chatReaders.get(message);
@@ -153,32 +116,17 @@ const admissions = new WeakMap<Message, PublicAdmission>();
 export function publicAdmission(message: Message) {
   return admissions.get(message);
 }
-interface DispatchAdmission extends PublicDelivery {
+interface DispatchAdmission {
+  actual: unknown;
+  facts: PublicFacts;
+  sessionKey: string;
+  officeAccess?: PublicOffice;
   stagedAttachments: boolean;
   turn: RunSessionOptions;
   dispatch: (turn: RunSessionOptions, file?: FileTarget) => Promise<void | boolean>;
   requestId: string;
 }
-function linkCommandAdmission(
-  facts: DispatchAdmission["facts"],
-  origin: RunSessionOptions["event"],
-): PublicAdmission["admitsLinkCommand"] {
-  return ({ event, context }) =>
-    facts.nativeHumanInput === true &&
-    !!facts.actor &&
-    facts.type !== "session_view" &&
-    event === origin &&
-    context.responder === facts.responder &&
-    event.text === facts.text &&
-    event.user === facts.actor &&
-    event.address.platform === facts.platform &&
-    event.address.conversationId === facts.conversation;
-}
-function admittedViewer(
-  facts: DispatchAdmission["facts"],
-  address: Message["address"],
-  sessionKey: string,
-) {
+function admittedViewer(facts: PublicFacts, address: Message["address"], sessionKey: string) {
   if (facts.type === "session_view" || facts.verifiedSlackFileShare) return undefined;
   return Object.freeze({
     address: Object.freeze({ ...address }),
@@ -187,45 +135,42 @@ function admittedViewer(
     userName: facts.actorName,
   });
 }
-function fileTarget(facts: DispatchAdmission["facts"]): FileTarget | undefined {
+const filePlatforms = new Set(["slack", "telegram", "discord"]);
+function fileTarget(facts: PublicFacts): FileTarget | undefined {
   if (
     !["dm", "message", "mention", "slack_action"].includes(facts.type) ||
-    !["slack", "telegram", "discord"].includes(facts.platform)
+    !filePlatforms.has(facts.platform)
   )
     return;
   const { platform, installation, conversation: office, occurrence, kind } = facts;
+  const { thread, parentMessageId } = facts;
+  const slackRoot = platform === "slack" && facts.replyInThread ? occurrence : null;
   return {
     platform,
     installation,
     office,
     occurrence,
     kind,
-    thread:
-      facts.thread ??
-      facts.parentMessageId ??
-      (platform === "slack" && facts.replyInThread ? occurrence : null),
-    peer:
-      kind === "direct"
-        ? facts.actor
-        : sharedReplyPeer(platform, facts.thread, facts.parentMessageId),
+    thread: thread ?? parentMessageId ?? slackRoot,
+    peer: kind === "direct" ? facts.actor : sharedReplyPeer(platform, thread, parentMessageId),
   };
 }
-function slackDelivery(facts: DispatchAdmission["facts"]) {
-  return facts.platform === "slack" && facts.occurrence === facts.nativeId
-    ? JSON.stringify([facts.platform, facts.installation, facts.conversation, facts.nativeId])
-    : undefined;
+function nativeSlack(facts: PublicFacts) {
+  return facts.platform === "slack" && facts.occurrence === facts.nativeId;
+}
+function deliveryKey({ platform, installation, conversation, nativeId }: PublicFacts) {
+  return JSON.stringify([platform, installation, conversation, nativeId]);
 }
 function liveTeamTurn(
   { facts, requestId, sessionKey }: DispatchAdmission,
-  scope: Scope,
+  scope: ReceiptOffice,
   current: () => boolean,
 ) {
   if (
-    facts.platform !== "slack" ||
+    !nativeSlack(facts) ||
     facts.kind !== "shared" ||
     facts.nativeHumanInput !== true ||
     !facts.actor ||
-    facts.nativeId !== facts.occurrence ||
     !(facts.type === "message" || facts.type === "mention")
   )
     return;
@@ -246,11 +191,11 @@ async function dispatchAdmitted(admission: DispatchAdmission) {
     admission;
   const { address } = turn.context;
   const { kind, type, thread } = facts;
-  if (!officeAccess)
-    return type === "session_view" || facts.verifiedSlackFileShare ? undefined : dispatch(turn);
+  const viewer = type === "session_view";
+  if (!officeAccess) return viewer || facts.verifiedSlackFileShare ? undefined : dispatch(turn);
   if (!actual || typeof actual !== "object") return;
   const instruction =
-    facts.nativeHumanInput && facts.actor && type !== "session_view"
+    facts.nativeHumanInput && facts.actor && !viewer
       ? officeAccess.instruction?.(facts)
       : undefined;
   const enter = officeAccess.connect((candidate) =>
@@ -259,7 +204,7 @@ async function dispatchAdmitted(admission: DispatchAdmission) {
           office: address,
           kind,
           sessionKey,
-          installation: type === "session_view" ? undefined : facts.installation,
+          installation: viewer ? undefined : facts.installation,
           threadId: thread,
           instruction,
         }
@@ -268,56 +213,51 @@ async function dispatchAdmitted(admission: DispatchAdmission) {
   let live = true;
   try {
     return await enter(actual, async (scope) => {
-      const message = {
-        ...turn.context.message,
+      const shared = kind === "shared" && !viewer;
+      const surfaces = {
         projection: scope.workspaceProjection(),
         githubIssue:
-          address.platform === "github" && kind === "shared" && type !== "session_view"
+          address.platform === "github" && shared
             ? officeAccess.bindGithubIssue?.(scope.officeView().address.conversationId, () => live)
             : undefined,
-        blockKit:
-          address.platform === "slack" && type !== "session_view"
-            ? scope.slackBlockKitStore()
-            : undefined,
+        blockKit: address.platform === "slack" && !viewer ? scope.slackBlockKitStore() : undefined,
       };
-      const jobs =
-        kind === "shared" && type !== "session_view"
-          ? officeAccess.jobs?.({
-              address,
-              sessionKey,
-              thread,
-              requestId,
-              current: () => live,
-              withOffice: (fn) => enter(actual, fn),
-            })
-          : undefined;
+      const message = { ...turn.context.message, ...surfaces };
+      const jobs = shared
+        ? officeAccess.jobs?.({
+            address,
+            sessionKey,
+            thread,
+            requestId,
+            current: () => live,
+            withOffice: (fn) => enter(actual, fn),
+          })
+        : undefined;
       const team = liveTeamTurn(admission, scope, () => live);
       const settings = instruction ? scope.commandSettings?.() : undefined;
-      if (settings)
-        commands.set(message, {
-          event: turn.event,
-          settings,
-          text: facts.text,
-          platform: facts.platform,
-          conversation: facts.conversation,
-          actor: facts.actor,
-          kind: facts.kind,
-          responder: facts.responder,
-        });
+      const origin = turn.event;
+      if (settings) {
+        const { text, platform, conversation, actor, kind: commandKind, responder } = facts;
+        const snapshot = { text, platform, conversation, actor, responder };
+        commands.set(message, (input) =>
+          matchesCommand(input, origin, snapshot) && input.event.conversationKind === commandKind
+            ? settings
+            : undefined,
+        );
+      }
       chatReaders.set(message, {
         address: facts.conversation,
         platform: facts.platform,
         sessionKey,
-        ...historyOperations(scope),
+        chat: Object.freeze({ read: scope.chat.read }),
+        sessionStorage: scope.sessionStorage,
       });
       admissions.set(message, {
         stagedAttachments,
         fileOnly: facts.verifiedSlackFileShare === true,
-        slackDelivery: slackDelivery(facts),
-        admitsLinkCommand: linkCommandAdmission(facts, turn.event),
-        projection: message.projection,
-        githubIssue: message.githubIssue,
-        blockKit: message.blockKit,
+        slackDelivery: nativeSlack(facts) ? deliveryKey(facts) : undefined,
+        admitsLinkCommand: linkCommandAdmission(facts, origin),
+        ...surfaces,
         job: jobs,
         teamGitHub: team && officeAccess.teamGitHub?.(team),
         teamMetabase: team && officeAccess.teamMetabase?.live(team),
@@ -344,7 +284,7 @@ interface PublicRunDelivery {
   failure?: PublicFailure;
 }
 async function claimAndMaterialize(
-  facts: DispatchAdmission["facts"],
+  facts: PublicFacts,
   deliveryId: string,
   sessionKey: string,
   claim: PublicClaim,
@@ -355,14 +295,14 @@ async function claimAndMaterialize(
     facts.nativeHumanInput || (platform === "slack" && facts.verifiedSlackFileShare);
   const admitted = claim(
     deliveryId,
-    platform === "slack" && facts.nativeId === facts.occurrence
+    nativeSlack(facts)
       ? { key: sessionKey, user: actor, action: type === "slack_action" }
       : undefined,
     kind === "shared" &&
       humanFiles &&
       facts.hasAttachments &&
       ["message", "mention"].includes(type) &&
-      ["telegram", "slack", "discord"].includes(platform)
+      filePlatforms.has(platform)
       ? facts
       : undefined,
   );
@@ -370,22 +310,18 @@ async function claimAndMaterialize(
     await failure?.(facts);
     return;
   }
-  if (kind === "shared" && facts.hasAttachments && typeof admitted !== "function") return;
+  const staging = typeof admitted === "function" ? admitted : undefined;
+  if (kind === "shared" && facts.hasAttachments && !staging) return;
   let files;
   try {
     files = await facts.materialize();
   } catch (error) {
-    if (typeof admitted === "function") admitted("failed");
+    staging?.("failed");
     throw error;
   }
-  const staging = typeof admitted === "function" ? admitted : undefined;
   if (staging && !staging(files ? "dispatching" : "failed")) return;
   if (!files && humanFiles)
-    await failure?.(
-      facts,
-      typeof admitted === "function" ? undefined : incompleteAttachmentNotice,
-      "native-route-only",
-    );
+    await failure?.(facts, staging ? undefined : incompleteAttachmentNotice, "native-route-only");
   return files && { files, staging };
 }
 export function bindPublicRun<H>(
@@ -404,79 +340,46 @@ export function bindPublicRun<H>(
       const { platform, conversation, thread, kind, occurrence, type, actor } = facts;
       const { actorName, text, bot, responder } = facts;
       if (!facts.verifiedSlackFileShare && isRetiredNewCommand(text)) return;
-      const deliveryId = JSON.stringify([
-        platform,
-        facts.installation,
-        conversation,
-        facts.nativeId,
-      ]);
-      const address = createOfficeAddress(platform, conversation);
+      const deliveryId = deliveryKey(facts);
+      const route = { conversationId: conversation, conversationKind: kind };
+      const base = conversationInput({ platform, ...route, text });
       const sessionKey = resolveChatSessionKey({
-        conversationId: conversation,
-        conversationKind: kind,
+        ...route,
         threadTs:
           facts.telegramTopic !== undefined && platform === "telegram"
             ? `topic-${facts.telegramTopic}`
             : (thread ?? facts.parentMessageId),
         scopeDirectThreads: type === "session_view" || platform === "slack",
       });
-      const requestId =
-        platform === "slack" && facts.nativeId === occurrence
-          ? `slack:${conversation}:${occurrence}`
-          : deliveryId;
+      const requestId = nativeSlack(facts) ? `slack:${conversation}:${occurrence}` : deliveryId;
       const batch = await claimAndMaterialize(facts, deliveryId, sessionKey, claim, failure);
       if (!batch) return;
       const { files, staging } = batch;
       let accepted = false;
       try {
-        const attachments = files.map(({ name, workspaceFile }) => ({
-          name,
-          workspaceFile,
-        }));
-        const event = {
-          type,
-          address,
-          sessionKey,
-          requestId,
-          conversationKind: kind,
-          ts: occurrence,
-          thread_ts: thread,
-          user: actor,
-          text,
-          attachments,
-        };
+        const attachments = files.map(({ name, workspaceFile }) => ({ name, workspaceFile }));
+        const input = { ...base, sessionKey, requestId, attachments };
+        const event = { type, ...input, ts: occurrence, thread_ts: thread, user: actor };
         const message = {
           id: occurrence,
-          address,
-          sessionKey,
-          requestId,
-          conversationKind: kind,
+          ...input,
           threadTs: thread,
           userId: actor,
           userName: actorName,
-          text,
-          attachments,
         };
-        accepted =
-          (await dispatchAdmitted({
-            stagedAttachments: !!staging,
-            actual,
-            facts,
-            sessionKey,
-            officeAccess,
-            requestId,
-            dispatch,
-            turn: {
-              event,
-              bot,
-              context: {
-                address,
-                message,
-                responder,
-                platform: presentation(facts, githubCapabilities),
-              },
-            },
-          })) === true;
+        const platformInfo = presentation(facts, githubCapabilities);
+        const context = { address: base.address, message, responder, platform: platformInfo };
+        const result = await dispatchAdmitted({
+          stagedAttachments: !!staging,
+          actual,
+          facts,
+          sessionKey,
+          officeAccess,
+          requestId,
+          dispatch,
+          turn: { event, bot, context },
+        });
+        accepted = result === true;
       } catch (error) {
         if (staging && error instanceof ComputerProvisioningFailure) {
           if (staging("maintenance")) await failure?.(facts, undefined, "native-route-only");

@@ -1,3 +1,9 @@
+import type { Static } from "typebox";
+import type { GithubOps } from "./github-ops.js";
+import type { githubReadSchema } from "./tools/read.js";
+import type { githubPrSchema } from "./tools/pr.js";
+import type { githubIssueSchema } from "./tools/issue.js";
+import type { GithubReceipt, GithubParticipationReceipt } from "../../office/types.js";
 import type { BindNoticeTarget } from "../../runtime/types.js";
 import type { NativeEvent, PublicConnection } from "../types.js";
 import type { GithubMessagingBot } from "./bot.js";
@@ -40,19 +46,8 @@ export interface GithubParticipation {
   admit(): boolean;
 }
 export type GithubReplyPost = (text: string) => Promise<{ id: string; append(text: string): void }>;
-export interface GithubIntakeReceipt {
-  login: string;
-  active(): boolean;
+export interface GithubIntakeReceipt extends GithubReceipt {
   send(text: string): Promise<GithubIssueComment>;
-  installation: string;
-  ref: { owner: string; repo: string; number: number };
-  ts: string;
-  user: string;
-  date: string;
-  text: string;
-  bodyEvent: boolean;
-  firstContact: boolean;
-  skipLog: boolean;
   fetchBody(): Promise<GithubIssue>;
 }
 export interface GithubBotConfig {
@@ -60,11 +55,7 @@ export interface GithubBotConfig {
     lookup: (actual: object) => GithubIntakeReceipt | undefined,
   ) => (actual: object) => Promise<boolean | GithubReplyPost>;
   connectParticipation?: (
-    lookup: (
-      actual: object,
-    ) =>
-      | { conversation: string; installation: string; login: string; control: boolean }
-      | undefined,
+    lookup: (actual: object) => GithubParticipationReceipt | undefined,
   ) => (actual: object) => GithubParticipation | undefined;
   installWebhook?: (receive: (delivery: GithubWebhookDelivery) => Promise<void>) => void;
   installNoticeTarget?: (bind: BindNoticeTarget) => void;
@@ -103,36 +94,31 @@ interface GithubUser {
   type: string;
 }
 
-export interface GithubIssue {
-  repository_url?: string;
+interface GithubPost {
   id: number;
-  number: number;
-  title: string;
-  body: string | null;
   user: GithubUser;
   created_at: string;
   updated_at: string;
+}
+
+export interface GithubIssue extends GithubPost {
+  repository_url?: string;
+  number: number;
+  title: string;
+  body: string | null;
   pull_request?: object;
   state?: string;
   labels?: { name: string }[];
   assignees?: { login: string }[];
 }
 
-export interface GithubIssueComment {
-  id: number;
+export interface GithubIssueComment extends GithubPost {
   body: string;
-  user: GithubUser;
-  created_at: string;
-  updated_at: string;
   issue_url: string;
 }
 
-export interface GithubReviewComment {
-  id: number;
+export interface GithubReviewComment extends GithubPost {
   body: string;
-  user: GithubUser;
-  created_at: string;
-  updated_at: string;
   pull_request_url: string;
   path: string;
   line: number | null;
@@ -221,13 +207,7 @@ export interface GithubClientOptions {
   fetchImpl?: typeof fetch;
 }
 
-export interface GithubPrRequest {
-  branch: string;
-  title: string;
-  body?: string;
-  base?: string;
-  draft?: boolean;
-}
+export type GithubPrRequest = Static<typeof githubPrSchema>;
 
 export interface GithubPrResult {
   number: number;
@@ -250,13 +230,7 @@ export interface GithubChecksFns {
   getJobLog: (jobId: number) => Promise<string>;
 }
 
-export interface GithubReadRequest {
-  action: "pr" | "pr_files" | "pr_reviews" | "issue" | "comments" | "list";
-  number?: number;
-  state?: string;
-  labels?: string;
-  creator?: string;
-}
+export type GithubReadRequest = Static<typeof githubReadSchema> & { number?: number };
 
 export type GithubReadResult =
   | { kind: "pr"; pr: GithubPullRequest }
@@ -266,14 +240,7 @@ export type GithubReadResult =
   | { kind: "comments"; comments: GithubIssueComment[] }
   | { kind: "list"; issues: GithubIssue[] };
 
-export interface GithubIssueRequest {
-  action: "add_labels" | "remove_label" | "add_assignees" | "remove_assignees" | "close" | "reopen";
-  number?: number;
-  labels?: string[];
-  label?: string;
-  assignees?: string[];
-  state_reason?: "completed" | "not_planned";
-}
+export type GithubIssueRequest = Static<typeof githubIssueSchema> & { number?: number };
 
 export type GithubReviewReplyFn = (commentId: number, body: string) => Promise<{ url: string }>;
 
@@ -281,18 +248,7 @@ export type GithubReadFn = (request: GithubReadRequest) => Promise<GithubReadRes
 
 export type GithubIssueFn = (request: GithubIssueRequest) => Promise<string>;
 
-export interface PlatformGithubOps {
-  createPullRequest(conversationId: string, request: GithubPrRequest): Promise<GithubPrResult>;
-  getChecks(conversationId: string, branch?: string): Promise<GithubCheckSummary[]>;
-  getJobLog(conversationId: string, jobId: number): Promise<string>;
-  replyToReviewThread(
-    conversationId: string,
-    commentId: number,
-    body: string,
-  ): Promise<{ url: string }>;
-  readGithub(conversationId: string, request: GithubReadRequest): Promise<GithubReadResult>;
-  manageIssue(conversationId: string, request: GithubIssueRequest): Promise<string>;
-}
+export type PlatformGithubOps = Pick<GithubOps, keyof GithubOps>;
 
 export interface GithubWebhookDelivery {
   guid?: string;

@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { JEV_TOOL } from "./tools/jev.js";
 import type { OfficeAddress } from "../office/types.js";
 import * as log from "../log.js";
@@ -18,28 +19,20 @@ function toolDisplayLabel(toolName: string, args: unknown): string {
   return text;
 }
 
-function toolResultContentText(result: unknown): string | undefined {
-  if (!result || typeof result !== "object" || !("content" in result)) return undefined;
-  const content = (result as { content: unknown }).content;
-  if (!Array.isArray(content)) return undefined;
-  const textParts = (content as Array<{ type?: string; text?: string }>)
-    .filter((part) => part.type === "text" && part.text)
-    .map((part) => part.text);
-  return textParts.length > 0 ? textParts.join("\n") : undefined;
-}
+type ToolResult = Extract<HarnessEvent, { type: "tool_execution_end" }>["result"];
 
-function toolResultText(result: unknown): string {
+function toolResultText(result: ToolResult | string): string {
   if (typeof result === "string") return result;
-  return toolResultContentText(result) ?? JSON.stringify(result);
+  if (Array.isArray(result?.content)) {
+    const parts = result.content.flatMap((part) =>
+      part.type === "text" && part.text ? [part.text] : [],
+    );
+    if (parts.length) return parts.join("\n");
+  }
+  return JSON.stringify(result);
 }
 
-type AssistantMessageEvent = Extract<HarnessEvent, { type: "message_end" }>["message"];
-
-function assistantMessageParts(message: Extract<AssistantMessageEvent, { role: "assistant" }>): {
-  thinking: string[];
-  text: string;
-  callsTools: boolean;
-} {
+function assistantMessageParts(message: AssistantMessage) {
   const thinking: string[] = [];
   const text: string[] = [];
   let callsTools = false;

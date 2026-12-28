@@ -1,10 +1,23 @@
 import type { ToolExecutionResult, ToolRegistration } from "@earendil-works/pi-durable";
-import { Type, type Static, type TObject } from "typebox";
+import { Type, type TObject } from "typebox";
 import { isRecord } from "../../unknown-values.js";
 
 export const LABEL_PARAMETER = Type.String({
   description: "Brief description of this action (shown to user)",
 });
+
+export function optionalString(description: string) {
+  return Type.Optional(Type.String({ description }));
+}
+
+export function choiceParameter<T extends string>(
+  [first, ...rest]: [T, ...T[]],
+  description: string,
+) {
+  return Type.Union([Type.Literal(first), ...rest.map((value) => Type.Literal(value))], {
+    description,
+  });
+}
 
 export function withLabelParameter<T extends { properties?: unknown; required?: unknown }>(
   schema: T,
@@ -22,37 +35,66 @@ export function withLabelParameter<T extends { properties?: unknown; required?: 
   };
 }
 
+export function withoutLabel<T extends Record<string, unknown>>(args: T): Omit<T, "label">;
+export function withoutLabel(args: unknown): Record<string, unknown>;
 export function withoutLabel(args: unknown): Record<string, unknown> {
   if (!isRecord(args)) return {};
   const { label: _label, ...rest } = args;
   return rest;
 }
 
-export function defineHostFnTool<TFn, TParams extends TObject>(definition: {
+export function textToolResult(
+  text: string,
+  details?: ToolExecutionResult["details"],
+): ToolExecutionResult {
+  return { output: [{ type: "text", text }], details };
+}
+
+type HostExecution<TParams extends TObject> = ToolRegistration<TParams>["execute"];
+
+export function bindHostTool<T, TParams extends TObject>(
+  registration: Omit<ToolRegistration<TParams>, "execute">,
+  unavailable: string,
+  execute: (
+    host: T,
+    ...args: Parameters<HostExecution<TParams>>
+  ) => ReturnType<HostExecution<TParams>>,
+): { tool: ToolRegistration<TParams>; setFn: (host: T | null) => void } {
+  let host: T | null = null;
+  return {
+    tool: {
+      ...registration,
+      async execute(...args) {
+        if (!host) throw new Error(unavailable);
+        return execute(host, ...args);
+      },
+    },
+    setFn: (next) => {
+      host = next;
+    },
+  };
+}
+
+type HostArgs<T extends TObject> = Omit<Parameters<HostExecution<T>>[0], "label">;
+
+export interface HostFnTool<TFn, TParams extends TObject, Result = ToolExecutionResult> {
   name: string;
   description: string;
   parameters: TParams;
   unavailable: string;
-  run: (fn: TFn, args: Static<TParams>, signal?: AbortSignal) => Promise<ToolExecutionResult>;
-}): { tool: ToolRegistration<TParams>; setFn: (fn: TFn | null) => void } {
-  let bound: TFn | null = null;
-  const tool: ToolRegistration<TParams> = {
-    name: definition.name,
-    description: definition.description,
-    parameters: withLabelParameter(definition.parameters, "required"),
-    execute: async (args, _api, context) => {
-      if (!bound) {
-        throw new Error(definition.unavailable);
-      }
-      context.abortSignal?.throwIfAborted();
-      return definition.run(bound, withoutLabel(args) as Static<TParams>, context.abortSignal);
-    },
-  };
+  run: (fn: TFn, args: HostArgs<TParams>, signal?: AbortSignal) => Promise<Result>;
+}
 
-  return {
-    tool,
-    setFn: (fn) => {
-      bound = fn;
+export function defineHostFnTool<TFn, TParams extends TObject>(
+  definition: HostFnTool<TFn, TParams>,
+) {
+  const { parameters, unavailable, run, ...metadata } = definition;
+  return bindHostTool<TFn, TParams>(
+    { ...metadata, parameters: withLabelParameter(parameters, "required") },
+    unavailable,
+    (host, args, _api, { abortSignal }) => {
+      abortSignal?.throwIfAborted();
+      return run(host, withoutLabel(args), abortSignal);
     },
-  };
+  );
 }

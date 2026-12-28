@@ -1,5 +1,6 @@
+import { confirmedStreamMessage } from "./confirm-delivery.js";
 import { WebAPIPlatformError } from "@slack/web-api";
-import type { PrivateStream } from "../types.js";
+import type { PrivateStream } from "../../runtime/types.js";
 import type { SlackWebApi } from "./types.js";
 
 interface StreamRoute {
@@ -48,16 +49,8 @@ export function privateSlackStream(route: StreamRoute): PrivateStream {
         recipient_user_id: peer,
         markdown_text: text,
       });
-      if (
-        !result.ok ||
-        !("channel" in result) ||
-        result.channel !== channel ||
-        !("ts" in result) ||
-        typeof result.ts !== "string" ||
-        !result.ts.trim()
-      )
-        throw Error("Unconfirmed Slack stream");
-      const id = result.ts;
+      const id = confirmedStreamMessage(result, channel);
+      if (!id?.trim()) throw Error("Unconfirmed Slack stream");
       return {
         message: id,
         append: async (delta: string) => {

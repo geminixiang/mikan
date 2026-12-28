@@ -1,23 +1,12 @@
 import { confirmedReply } from "./confirmed-reply.js";
-import type { Workspace, OfficeAddress } from "./types.js";
-interface ReplyTarget {
-  workspace: Workspace;
+import type { ChatTarget, SlackSend, Workspace } from "./types.js";
+interface ReplyTarget extends ChatTarget {
   confirmed?(reply: string): void;
-  address: OfficeAddress;
-  identity: string;
   installation: string;
   occurrence?: string;
   thread?: string;
   sessionKey?: string;
   check(): void;
-}
-interface SlackSend {
-  target: object;
-  installation: string;
-  channel: string;
-  ts: string;
-  thread?: string;
-  suggestions?: readonly string[];
 }
 const targets = new WeakMap<object, ReplyTarget>();
 export function registerSlackReplyTarget<T extends object>(target: T, binding: ReplyTarget) {

@@ -91,19 +91,18 @@ export function captureReceiptFiles(office: Office, files: readonly NativeFile[]
   const receipt = randomUUID();
   const stored = (leaf: string) => [RECEIPT_STORE_DIRNAME, receipt, leaf].join("/");
   const members = new WeakMap<ScopedAttachment, string>();
+  const refs: ScopedAttachment[] = [];
   const manifest = files.map((file) => {
     const id = randomUUID();
     state.writeAtomic(stored(id), file.bytes);
     const ref = Object.freeze({ name: file.name }) as ScopedAttachment;
     members.set(ref, id);
-    return { id, nativeId: file.nativeId, name: file.name, ref };
+    refs.push(ref);
+    return { id, nativeId: file.nativeId, name: file.name };
   });
-  state.writeAtomic(
-    stored(MANIFEST),
-    Buffer.from(JSON.stringify(manifest.map(({ id, nativeId, name }) => ({ id, nativeId, name })))),
-  );
+  state.writeAtomic(stored(MANIFEST), Buffer.from(JSON.stringify(manifest)));
   return Object.freeze({
-    refs: Object.freeze(manifest.map((item) => item.ref)),
+    refs: Object.freeze(refs),
     bytes(ref: ScopedAttachment) {
       const id = members.get(ref);
       if (!id) throw new Error("Attachment does not belong to this receipt");
@@ -112,4 +111,23 @@ export function captureReceiptFiles(office: Office, files: readonly NativeFile[]
       return Buffer.from(bytes);
     },
   });
+}
+
+function noSelectors(argumentCount: number) {
+  if (argumentCount) throw new Error("Receipt takes no selectors");
+}
+export function stageReceiptFiles(
+  office: Office,
+  items: readonly IncomingAttachment[],
+  current: () => void,
+  validate = noSelectors,
+) {
+  let staged: Promise<SavedAttachments> | undefined;
+  return async function stageFiles() {
+    validate(arguments.length);
+    current();
+    const result = await (staged ??= saveIncomingAttachments(office, items, current));
+    current();
+    return result;
+  };
 }

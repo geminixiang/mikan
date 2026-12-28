@@ -1,93 +1,84 @@
 import type { ConversationResponder, ReplaceResponseOptions } from "../runtime/types.js";
 import * as log from "../log.js";
-import { createChatResponseErrorReporter, splitText } from "./shared.js";
-import type {
-  ChatResponseErrorOperation,
-  ProgressiveMessageWriter,
-  ProgressiveRendererPlatform,
-} from "./types.js";
+import { reportChatResponseError, splitText } from "./shared.js";
+import type { ProgressiveMessageWriter, ProgressiveRendererPlatform } from "./types.js";
 import { errorMessage } from "../unknown-values.js";
 
-interface RendererState {
-  responseId: string | null;
-  source: string;
-  working: boolean;
-  streamActive: boolean;
-  streamUnavailable: boolean;
-  streamedSource: string;
-  typingInterval: ReturnType<typeof setInterval> | null;
-  typingFailureWarned: boolean;
-  extraIds: Array<string | number>;
-  continuationIds: Array<string | number>;
-  shown: string | null;
+class ResponseState {
+  source = "";
+  working = true;
+  streamedSource: string | null = null;
+  streamUnavailable = false;
+  typingInterval: ReturnType<typeof setInterval> | null = null;
+  extraIds: Array<string | number> = [];
+  continuationIds: Array<string | number> = [];
+  shown: string | null = null;
   suggestions: readonly string[] | undefined;
-  lastWriteAt: number;
-  flushTimer: ReturnType<typeof setTimeout> | null;
+  lastWriteAt = 0;
+  flushTimer: ReturnType<typeof setTimeout> | null = null;
+
+  constructor(public responseId: string | null = null) {}
+
+  stopTyping() {
+    if (this.typingInterval !== null) clearInterval(this.typingInterval);
+    this.typingInterval = null;
+  }
+
+  cancelFlush() {
+    if (this.flushTimer !== null) clearTimeout(this.flushTimer);
+    this.flushTimer = null;
+  }
+
+  setWorking(working: boolean) {
+    this.working = working;
+    if (!working) {
+      this.stopTyping();
+      this.cancelFlush();
+    }
+  }
 }
 
 const DEFAULT_FLUSH_INTERVAL_MS = 1000;
 
+const errorOperation = {
+  respond: "respond",
+  replaceResponse: "replace_response",
+  finalResponse: "replace_response",
+  flushResponse: "replace_response",
+  respondDiagnostic: "respond_diagnostic",
+  setTyping: "set_working",
+  setWorking: "set_working",
+  uploadFile: "respond_diagnostic",
+  deleteResponse: "respond",
+} as const;
+
 class ProgressiveRenderer {
   readonly responder: ConversationResponder;
-  private readonly state: RendererState;
+  private state: ResponseState;
+  private typingFailureWarned = false;
   private readonly sanitize: (text: string) => string;
-  private readonly reportResponseError;
   private readonly now = Date.now;
   private readonly flushIntervalMs: number;
   private queueTail = Promise.resolve();
 
   constructor(private readonly platform: ProgressiveRendererPlatform) {
-    this.state = {
-      responseId: platform.initialResponseId ?? null,
-      source: "",
-      working: true,
-      streamActive: false,
-      streamUnavailable: false,
-      streamedSource: "",
-      typingInterval: null,
-      typingFailureWarned: false,
-      extraIds: [],
-      continuationIds: [],
-      shown: null,
-      suggestions: undefined,
-      lastWriteAt: 0,
-      flushTimer: null,
-    };
+    this.state = new ResponseState(platform.initialResponseId ?? null);
     this.sanitize = platform.sanitize ?? ((text: string) => text);
-    this.reportResponseError = platform.responseErrorContext
-      ? createChatResponseErrorReporter(() => platform.responseErrorContext!(this.state.responseId))
-      : undefined;
     this.flushIntervalMs = platform.flushIntervalMs ?? DEFAULT_FLUSH_INTERVAL_MS;
-    this.responder = this.createResponder();
-  }
-
-  private createResponder(): ConversationResponder {
-    return {
+    this.responder = {
       postNotice: async (text) => {
         await this.platform.post(text);
       },
       respond: (text) => this.respond(text),
-      showsPartialAnswer: Boolean(this.platform.showsPartialAnswer || this.platform.stream),
+      showsPartialAnswer: Boolean(platform.showsPartialAnswer || platform.stream),
       replaceResponse: (text, options) => this.replaceResponse(text, options),
       respondDiagnostic: (text, options) => this.respondDiagnostic(text, options),
       setTyping: (isTyping) => this.setTyping(isTyping),
       setWorking: (working) => this.setWorking(working),
       uploadFile: (filePath, title) => this.uploadFile(filePath, title),
-      react: this.platform.react,
+      react: platform.react,
       deleteResponse: () => this.deleteResponse(),
     };
-  }
-
-  private stopTyping(): void {
-    if (this.state.typingInterval !== null) {
-      clearInterval(this.state.typingInterval);
-      this.state.typingInterval = null;
-    }
-  }
-
-  private provisional(text: string, working: boolean): string {
-    if (this.platform.formatProvisional) return this.platform.formatProvisional(text, working);
-    return working && this.platform.workingIndicator ? text + this.platform.workingIndicator : text;
   }
 
   private split(text: string): string[] {
@@ -95,11 +86,8 @@ class ProgressiveRenderer {
   }
 
   private async postOrUpdate(text: string, writer: ProgressiveMessageWriter): Promise<void> {
-    if (this.state.responseId !== null) {
-      await writer.update(this.state.responseId, text);
-      return;
-    }
-    if (this.platform.typing?.stopOnSend) this.stopTyping();
+    if (this.state.responseId !== null) return await writer.update(this.state.responseId, text);
+    if (this.platform.typing?.stopOnSend) this.state.stopTyping();
     this.state.responseId = await writer.post(text);
   }
 
@@ -115,22 +103,37 @@ class ProgressiveRenderer {
         await writer.update(String(existing), part);
         continue;
       }
-      if (this.platform.typing?.stopOnSend) this.stopTyping();
+      if (this.platform.typing?.stopOnSend) this.state.stopTyping();
       const id = await writer.postExtra(part, this.state.responseId);
       if (id !== undefined && id !== null) this.state.continuationIds[index] = id;
     }
-  }
-
-  private async postExtra(text: string): Promise<void> {
-    if (this.platform.typing?.stopOnSend) this.stopTyping();
-    await this.platform.postExtra(text, this.state.responseId);
+    const { continuationIds, responseId, extraIds, working } = this.state;
+    if (working || !this.platform.deleteExtra || continuationIds.length <= tail.length) return;
+    const surplus = new Set(continuationIds.splice(tail.length));
+    const retained = new Set([responseId, ...extraIds, ...continuationIds]);
+    for (const id of surplus) {
+      if (id === undefined || retained.has(id)) continue;
+      try {
+        await this.platform.deleteExtra(id);
+      } catch {
+        log.logWarning(`${this.platform.label} could not remove a surplus continuation`);
+      }
+    }
   }
 
   private async stopNativeStream(): Promise<void> {
-    if (!this.state.streamActive || this.state.responseId === null || !this.platform.stream) return;
-    await this.platform.stream.stop(this.state.responseId);
-    this.state.streamActive = false;
-    this.state.streamedSource = "";
+    const { streamedSource, responseId } = this.state;
+    if (streamedSource === null || responseId === null || !this.platform.stream) return;
+    await this.platform.stream.stop(responseId);
+    this.state.streamedSource = null;
+  }
+
+  private streamFailed(error: unknown) {
+    this.state.streamUnavailable = true;
+    log.logWarning(
+      "Native response streaming unavailable; falling back to message updates",
+      errorMessage(error),
+    );
   }
 
   private async renderRaw(
@@ -157,44 +160,54 @@ class ProgressiveRenderer {
     }
   }
 
+  private streamDelta(text: string) {
+    const { streamedSource, streamUnavailable } = this.state;
+    if (streamUnavailable || streamedSource === null || !text.startsWith(streamedSource))
+      return undefined;
+    return text.slice(streamedSource.length);
+  }
+
   private async renderFinal(text: string, options?: ReplaceResponseOptions): Promise<string> {
-    const stream = this.platform.stream;
-    if (stream && this.state.streamActive && this.state.responseId !== null) {
-      const extendsStream =
-        !this.state.streamUnavailable && text.startsWith(this.state.streamedSource);
+    const { stream } = this.platform;
+    const { streamedSource, responseId, shown } = this.state;
+    if (stream && streamedSource !== null && responseId !== null) {
+      const delta = this.streamDelta(text);
       try {
-        const delta = extendsStream ? text.slice(this.state.streamedSource.length) : "";
-        if (delta) await stream.append(this.state.responseId, delta);
+        if (delta) await stream.append(responseId, delta);
         await this.stopNativeStream();
       } catch (err) {
-        this.state.streamUnavailable = true;
-        log.logWarning(
-          "Native response streaming unavailable; falling back to message updates",
-          errorMessage(err),
-        );
+        this.streamFailed(err);
         await this.stopNativeStream().catch(() => undefined);
         return this.renderRaw(text, "replace", options);
       }
-      const alreadyComplete =
-        extendsStream && !this.showsSuggestions() && !this.platform.needsCanonicalRender?.(text);
-      if (alreadyComplete) return text;
-      return this.renderRaw(text, "replace", options);
+      if (
+        delta !== undefined &&
+        !this.showsSuggestions() &&
+        !this.platform.needsCanonicalRender?.(text)
+      )
+        return text;
+    } else if ((text === shown && !this.showsSuggestions()) || (responseId === null && !text)) {
+      return text;
     }
-    if (text === this.state.shown && !this.showsSuggestions()) return text;
-    if (this.state.responseId !== null || text) return this.renderRaw(text, "replace", options);
-    return text;
+    return this.renderRaw(text, "replace", options);
   }
 
   private async run(
-    label: string,
-    operation: ChatResponseErrorOperation,
-    work: () => Promise<void>,
-    extra: () => Record<string, unknown>,
+    label: keyof typeof errorOperation,
+    work: (state: ResponseState) => Promise<void>,
+    extra: (state: ResponseState) => Record<string, unknown> = () => ({}),
   ): Promise<void> {
-    const operationPromise = this.queueTail.then(work);
-    const handled = operationPromise.catch((err) => {
+    const operation = this.queueTail.then(() => work(this.state));
+    const handled = operation.catch((err) => {
       log.logWarning(`${this.platform.label} ${label} error`);
-      this.reportResponseError?.(err, operation, extra());
+      if (this.platform.responseErrorContext) {
+        const details = extra(this.state);
+        reportChatResponseError({
+          ...this.platform.responseErrorContext(this.state.responseId),
+          operation: errorOperation[label],
+          extra: details,
+        });
+      }
       if (label === "finalResponse") throw err;
     });
     this.queueTail = handled.catch(() => undefined);
@@ -204,21 +217,20 @@ class ProgressiveRenderer {
   private async respond(text: string): Promise<void> {
     await this.run(
       "respond",
-      "respond",
-      async () => {
+      async (state) => {
         const sanitized = this.sanitize(text);
-        this.state.source = this.state.source ? `${this.state.source}\n${sanitized}` : sanitized;
-        this.state.suggestions = undefined;
-        this.cancelFlush();
+        state.source = state.source ? `${state.source}\n${sanitized}` : sanitized;
+        state.suggestions = undefined;
+        state.cancelFlush();
         await this.renderView();
-        if (this.state.responseId !== null && this.platform.logIntermediateResponses) {
-          this.platform.logBotResponse?.(text, this.state.responseId);
+        if (state.responseId !== null && this.platform.logIntermediateResponses) {
+          this.platform.logBotResponse?.(text, state.responseId);
         }
       },
-      () => ({
-        phase: this.state.responseId ? "update" : "initial_post",
+      (state) => ({
+        phase: state.responseId ? "update" : "initial_post",
         textLength: text.length,
-        accumulatedLength: this.state.source.length,
+        accumulatedLength: state.source.length,
       }),
     );
   }
@@ -226,17 +238,16 @@ class ProgressiveRenderer {
   private async replaceResponse(text: string, options?: ReplaceResponseOptions): Promise<void> {
     await this.run(
       options?.final ? "finalResponse" : "replaceResponse",
-      "replace_response",
-      async () => {
-        this.state.source = this.sanitize(text);
-        this.state.suggestions =
+      async (state) => {
+        state.source = this.sanitize(text);
+        state.suggestions =
           options?.final && options.suggestions?.length ? options.suggestions : undefined;
         if (options?.final) await this.finish(options);
         else await this.show(options);
       },
-      () => ({
+      (state) => ({
         textLength: text.length,
-        hadExistingResponse: Boolean(this.state.responseId),
+        hadExistingResponse: Boolean(state.responseId),
         final: options?.final === true,
       }),
     );
@@ -245,11 +256,18 @@ class ProgressiveRenderer {
   private async show(options?: ReplaceResponseOptions): Promise<void> {
     if (this.state.working && !this.state.source.trim()) return;
     const wait = this.state.lastWriteAt + this.flushIntervalMs - this.now();
-    if (this.state.working && wait > 0) {
-      this.scheduleFlush(wait);
-      return;
-    }
-    await this.renderView(options);
+    const throttled = this.state.working && wait > 0;
+    if (!throttled) return await this.renderView(options);
+    if (this.state.flushTimer !== null) return;
+    this.state.flushTimer = setTimeout(() => {
+      this.state.flushTimer = null;
+      void this.run(
+        "flushResponse",
+        () => this.renderView(),
+        () => ({ deferred: true }),
+      );
+    }, wait);
+    this.state.flushTimer.unref?.();
   }
 
   private showsSuggestions(): boolean {
@@ -257,44 +275,24 @@ class ProgressiveRenderer {
   }
 
   private async finish(options: ReplaceResponseOptions): Promise<void> {
-    this.stopTyping();
-    this.cancelFlush();
-    this.state.working = false;
+    this.state.setWorking(false);
     const { display } = this.view();
     const written = await this.renderFinal(display, options);
     if (written !== display) this.state.source = written;
     this.state.shown = written;
     this.state.lastWriteAt = this.now();
-    if (this.state.responseId !== null) {
-      this.platform.logBotResponse?.(this.state.source, this.state.responseId);
-    }
-    await this.platform.onFinish?.(this.state.source, this.state.responseId);
-  }
-
-  private scheduleFlush(delayMs: number): void {
-    if (this.state.flushTimer !== null) return;
-    this.state.flushTimer = setTimeout(() => {
-      this.state.flushTimer = null;
-      void this.run(
-        "flushResponse",
-        "replace_response",
-        () => this.renderView(),
-        () => ({ deferred: true }),
-      );
-    }, delayMs);
-    this.state.flushTimer.unref?.();
-  }
-
-  private cancelFlush(): void {
-    if (this.state.flushTimer === null) return;
-    clearTimeout(this.state.flushTimer);
-    this.state.flushTimer = null;
+    const { source, responseId } = this.state;
+    if (responseId !== null) this.platform.logBotResponse?.(source, responseId);
+    await this.platform.onFinish?.(source, responseId);
   }
 
   private view(): { prepared: string; display: string } {
-    const prepared =
-      this.platform.prepareSource?.(this.state.source, this.state.working) ?? this.state.source;
-    return { prepared, display: this.provisional(prepared, this.state.working) };
+    const { source, working } = this.state;
+    const prepared = this.platform.prepareSource?.(source, working) ?? source;
+    const display = this.platform.formatProvisional
+      ? this.platform.formatProvisional(prepared, working)
+      : prepared + (working ? (this.platform.workingIndicator ?? "") : "");
+    return { prepared, display };
   }
 
   private async renderView(options?: ReplaceResponseOptions): Promise<void> {
@@ -314,36 +312,22 @@ class ProgressiveRenderer {
     display: string,
     options: ReplaceResponseOptions | undefined,
   ): Promise<void> {
-    const stream = this.platform.stream;
-    const canStream =
-      stream !== undefined &&
-      this.state.working &&
-      !this.state.streamUnavailable &&
-      (this.state.responseId === null ||
-        (this.state.streamActive && prepared.startsWith(this.state.streamedSource)));
-    try {
-      if (canStream && this.state.responseId === null) {
-        this.state.responseId = await stream.start(prepared);
-        this.state.streamActive = true;
+    const { stream } = this.platform;
+    const { responseId, streamedSource, working, streamUnavailable } = this.state;
+    const delta = this.streamDelta(prepared);
+    const canStart = responseId === null && !streamUnavailable;
+    if (stream && working && (canStart || delta !== undefined)) {
+      try {
+        if (responseId === null) this.state.responseId = await stream.start(prepared);
+        else if (delta) await stream.append(responseId, delta);
         this.state.streamedSource = prepared;
-      } else if (canStream && this.state.responseId !== null) {
-        const delta = prepared.slice(this.state.streamedSource.length);
-        if (delta) await stream.append(this.state.responseId, delta);
-        this.state.streamedSource = prepared;
-      } else {
-        if (this.state.streamActive) await this.stopNativeStream();
-        await this.renderRaw(display, "render", options, prepared);
+        return;
+      } catch (err) {
+        this.streamFailed(err);
+        if (streamedSource !== null) await this.stopNativeStream().catch(() => undefined);
       }
-    } catch (err) {
-      if (!canStream) throw err;
-      this.state.streamUnavailable = true;
-      log.logWarning(
-        "Native response streaming unavailable; falling back to message updates",
-        errorMessage(err),
-      );
-      if (this.state.streamActive) await this.stopNativeStream().catch(() => undefined);
-      await this.renderRaw(display, "render", options, prepared);
-    }
+    } else if (streamedSource !== null) await this.stopNativeStream();
+    await this.renderRaw(display, "render", options, prepared);
   }
 
   private async respondDiagnostic(
@@ -352,12 +336,11 @@ class ProgressiveRenderer {
   ): Promise<void> {
     await this.run(
       "respondDiagnostic",
-      "respond_diagnostic",
-      async () => {
+      async (state) => {
         const ids = this.platform.postDiagnostic
-          ? await this.platform.postDiagnostic(text, options, this.state.responseId)
+          ? await this.platform.postDiagnostic(text, options, state.responseId)
           : await this.postDefaultDiagnostic(text, options);
-        this.state.extraIds.push(...ids);
+        state.extraIds.push(...ids);
       },
       () => ({ textLength: text.length, style: options.style }),
     );
@@ -366,30 +349,24 @@ class ProgressiveRenderer {
   private async setTyping(isTyping: boolean): Promise<void> {
     await this.run(
       "setTyping",
-      "set_working",
-      async () => {
-        if (this.platform.setTyping) {
-          await this.platform.setTyping(isTyping, this.state.responseId);
-          return;
-        }
+      async (state) => {
+        if (this.platform.setTyping)
+          return await this.platform.setTyping(isTyping, state.responseId);
         const typing = this.platform.typing;
         if (!typing) return;
+        if (!isTyping) return state.stopTyping();
+        if (state.typingInterval !== null) return;
         const onTypingError = (err: unknown): void => {
-          if (this.state.typingFailureWarned) return;
-          this.state.typingFailureWarned = true;
+          if (this.typingFailureWarned) return;
+          this.typingFailureWarned = true;
           log.logWarning(
             `${this.platform.label} sendTyping failed (further occurrences suppressed for this session)`,
             errorMessage(err),
           );
         };
-        if (isTyping && this.state.typingInterval === null) {
-          typing.send().catch(onTypingError);
-          this.state.typingInterval = setInterval(() => {
-            typing.send().catch(onTypingError);
-          }, typing.intervalMs);
-        } else if (!isTyping) {
-          this.stopTyping();
-        }
+        const send = () => typing.send().catch(onTypingError);
+        send();
+        state.typingInterval = setInterval(send, typing.intervalMs);
       },
       () => ({ working: isTyping }),
     );
@@ -398,19 +375,12 @@ class ProgressiveRenderer {
   private async setWorking(working: boolean): Promise<void> {
     await this.run(
       "setWorking",
-      "set_working",
-      async () => {
-        this.state.working = working;
-        if (!working) {
-          this.stopTyping();
-          this.cancelFlush();
-        }
-        await this.platform.onWorkingChanged?.(working, this.state.responseId);
-        if (this.state.responseId === null) return;
-        if (!working && this.state.streamActive) await this.stopNativeStream();
-        const finalWithSuggestionsShown =
-          this.showsSuggestions() && this.state.shown === this.state.source;
-        if (finalWithSuggestionsShown) return;
+      async (state) => {
+        state.setWorking(working);
+        await this.platform.onWorkingChanged?.(working, state.responseId);
+        if (state.responseId === null) return;
+        if (!working && state.streamedSource !== null) await this.stopNativeStream();
+        if (this.showsSuggestions() && state.shown === state.source) return;
         await this.renderView();
       },
       () => ({ working }),
@@ -418,52 +388,36 @@ class ProgressiveRenderer {
   }
 
   private async uploadFile(filePath: string, title?: string): Promise<void> {
-    if (this.platform.uploadFile) {
-      await this.platform.uploadFile(filePath, title);
-      return;
-    }
+    if (this.platform.uploadFile) return await this.platform.uploadFile(filePath, title);
     const note = this.platform.uploadFallbackNote?.(title ?? filePath);
     if (note === undefined) return;
     await this.run(
       "uploadFile",
-      "respond_diagnostic",
-      () => this.postExtra(note),
+      async (state) => {
+        if (this.platform.typing?.stopOnSend) state.stopTyping();
+        await this.platform.postExtra(note, state.responseId);
+      },
       () => ({ filePath }),
     );
   }
 
   private async deleteResponse(): Promise<void> {
-    await this.run(
-      "deleteResponse",
-      "respond",
-      async () => {
-        this.stopTyping();
-        this.cancelFlush();
-        this.state.shown = null;
-        this.state.suggestions = undefined;
-        if (this.state.streamActive) await this.stopNativeStream().catch(() => undefined);
-        for (const id of [...this.state.extraIds, ...this.state.continuationIds]) {
-          try {
-            await this.platform.deleteExtra?.(id);
-          } catch {}
-        }
-        this.state.extraIds = [];
-        this.state.continuationIds = [];
-        if (this.state.responseId !== null) {
-          try {
-            await this.platform.delete?.(this.state.responseId);
-          } catch {}
-        }
-        this.state.responseId = null;
-        this.state.source = "";
-        this.state.streamUnavailable = false;
-        this.state.streamedSource = "";
-        this.state.streamActive = false;
-        this.state.lastWriteAt = 0;
-        this.state.working = true;
-      },
-      () => ({}),
-    );
+    await this.run("deleteResponse", async (state) => {
+      state.stopTyping();
+      state.cancelFlush();
+      if (state.streamedSource !== null) await this.stopNativeStream().catch(() => undefined);
+      for (const id of [...state.extraIds, ...state.continuationIds]) {
+        try {
+          await this.platform.deleteExtra?.(id);
+        } catch {}
+      }
+      if (state.responseId !== null) {
+        try {
+          await this.platform.delete?.(state.responseId);
+        } catch {}
+      }
+      this.state = new ResponseState();
+    });
   }
 
   private async postDefaultDiagnostic(
@@ -480,8 +434,6 @@ class ProgressiveRenderer {
   }
 }
 
-export function createProgressiveRenderer(platform: ProgressiveRendererPlatform): {
-  responder: ConversationResponder;
-} {
+export function createProgressiveRenderer(platform: ProgressiveRendererPlatform) {
   return { responder: new ProgressiveRenderer(platform).responder };
 }

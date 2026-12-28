@@ -12,7 +12,12 @@ import {
   threadSuffixOf,
 } from "../../sessions/session-key.js";
 import type { SessionEntry, SessionListing } from "../../sessions/types.js";
-import { LABEL_PARAMETER } from "./host-fn-tool.js";
+import {
+  optionalString,
+  choiceParameter,
+  LABEL_PARAMETER,
+  textToolResult,
+} from "./host-fn-tool.js";
 
 const HISTORY_TOOL = "history";
 const DEFAULT_LIMIT = 20;
@@ -23,23 +28,15 @@ const SESSION_REF_MIN_CHARS = 8;
 
 const historySchema = Type.Object({
   label: LABEL_PARAMETER,
-  action: Type.Union(
-    [Type.Literal("sessions"), Type.Literal("search"), Type.Literal("read"), Type.Literal("chat")],
-    {
-      description:
-        "sessions: list this conversation's sessions. search: find text in session entries, including tool calls and output. read: read one session in order. chat: search the chat log, including messages you never answered.",
-    },
+  action: choiceParameter(
+    ["sessions", "search", "read", "chat"],
+    "sessions: list this conversation's sessions. search: find text in session entries, including tool calls and output. read: read one session in order. chat: search the chat log, including messages you never answered.",
   ),
-  query: Type.Optional(
-    Type.String({
-      description:
-        "Case-insensitive words that must all appear in an entry; a Chinese or Japanese word also matches when most of its character pairs appear (search and chat; optional for chat)",
-    }),
+  query: optionalString(
+    "Case-insensitive words that must all appear in an entry; a Chinese or Japanese word also matches when most of its character pairs appear (search and chat; optional for chat)",
   ),
-  session: Type.Optional(
-    Type.String({
-      description: `Session id from the sessions action (first ${SESSION_REF_MIN_CHARS}+ characters are enough), or "current". read defaults to current; search defaults to every session.`,
-    }),
+  session: optionalString(
+    `Session id from the sessions action (first ${SESSION_REF_MIN_CHARS}+ characters are enough), or "current". read defaults to current; search defaults to every session.`,
   ),
   limit: Type.Optional(
     Type.Integer({
@@ -128,24 +125,15 @@ function historyEntries(entries: readonly SessionEntry[]): HistoryEntry[] {
     for (const part of entry.message.content) if (part.type === "toolCall") calls.add(part.id);
   }
   return entries.flatMap((entry) => {
-    switch (entry.type) {
-      case "message": {
-        const { message } = entry;
-        if (message.role === "toolResult" && calls.has(message.toolCallId)) return [];
-        const text = messageText(message, results);
-        return text ? [{ record: recordOf(entry.id), timestamp: entry.timestamp, text }] : [];
-      }
-      case "compaction":
-        return [
-          {
-            record: recordOf(entry.id),
-            timestamp: entry.timestamp,
-            text: `[summary] ${entry.summary}`,
-          },
-        ];
-      case "custom":
-        return [];
+    if (entry.type === "custom") return [];
+    let text: string | undefined;
+    if (entry.type === "compaction") text = `[summary] ${entry.summary}`;
+    else {
+      const { message } = entry;
+      if (message.role === "toolResult" && calls.has(message.toolCallId)) return [];
+      text = messageText(message, results);
     }
+    return text ? [{ record: recordOf(entry.id), timestamp: entry.timestamp, text }] : [];
   });
 }
 
@@ -359,10 +347,7 @@ export function createHistoryTool(scope: HistoryScope): ToolRegistration<typeof 
     parameters: historySchema,
     execute: async ({ label: _label, ...args }, _api, { abortSignal: signal }) => {
       signal?.throwIfAborted();
-      return {
-        output: [{ type: "text", text: await runHistory(scope, args) }],
-        details: undefined,
-      };
+      return textToolResult(await runHistory(scope, args));
     },
   };
 }

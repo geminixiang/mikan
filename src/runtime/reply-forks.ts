@@ -1,17 +1,13 @@
 import type { DatabaseSync } from "node:sqlite";
+import type { PrivateRoute } from "./types.js";
 export interface AnswerPin {
   instance: string;
   conversation: number;
   entryId: string;
 }
-interface ForkBinding {
+interface ForkBinding extends PrivateRoute {
   workId: string;
   sessionInstanceId: string;
-  platform: string;
-  installation: string;
-  privateOfficeId: string;
-  privatePeerId: string;
-  replyThreadId: string | null;
 }
 export const forkSchema = `CREATE TABLE IF NOT EXISTS reply_forks(outbox TEXT PRIMARY KEY,parent TEXT NOT NULL,instance TEXT NOT NULL,entry TEXT NOT NULL,message TEXT);CREATE INDEX IF NOT EXISTS fork_message ON reply_forks(message);`;
 export function replyFork(

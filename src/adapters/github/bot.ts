@@ -1,5 +1,9 @@
 import { connectPublicListener } from "../public-occurrence.js";
-import type { ConversationKind } from "../../office/types.js";
+import type {
+  ConversationKind,
+  GithubConversationRef,
+  GithubParticipationReceipt,
+} from "../../office/types.js";
 import type { MessagingBot, MessagingEventHandler, MessagingInfo } from "../../runtime/types.js";
 import * as log from "../../log.js";
 import { resolveChatSessionKey } from "../../sessions/session-key.js";
@@ -15,7 +19,6 @@ import {
   createOfficeAddress,
   parseGithubConversationId,
 } from "../../office/index.js";
-import type { GithubConversationRef } from "../../office/types.js";
 import { GITHUB_ISSUE_BODY_TS, githubReviewCommentTs, parseReviewCommentTs } from "./ids.js";
 import type {
   GithubActivity,
@@ -54,35 +57,26 @@ const GITHUB_REACTIONS: Record<string, GithubReactionContent> = {
   saluting_face: "eyes",
 };
 
-interface IncomingItem {
-  nativeHumanInput?: true;
-  guid: string | undefined;
-  participating: boolean;
+interface ReceivedActivity {
+  activity: GithubActivity;
+  guid: string;
   ref: GithubConversationRef;
-  ts: string;
-  user: string;
-  text: string;
-  createdAt: string;
-  addressed: boolean;
-  review?: GithubReviewAnchor;
+  conversationId: string;
 }
 
 const MAX_DIFF_HUNK_CHARS = 1500;
 const MAX_THREAD_TURNS = 10;
 const MAX_THREAD_TURN_CHARS = 500;
 
-function bodyTriggerNote(activity: GithubActivity): string | null {
-  switch (activity.kind) {
-    case "assigned":
-      return `[Assigned to you by @${activity.sender.login}]`;
-    case "review_requested":
-      return `[Review requested by @${activity.sender.login}]`;
-    case "opened":
-    case "comment":
-    case "review_comment":
-      return null;
-    default:
-      return activity.kind satisfies never;
+function triggerText(trigger: GithubTrigger, { text, sender }: GithubActivity): string {
+  switch (trigger) {
+    case "assign":
+      return `[Assigned to you by @${sender.login}]\n\n${text}`;
+    case "review":
+      return `[Review requested by @${sender.login}]\n\n${text}`;
+    case "mention":
+    case "followup":
+      return text;
   }
 }
 
@@ -98,10 +92,7 @@ export class GithubMessagingBot implements MessagingBot {
   private stopped = true;
 
   #intakeReceipts = new WeakMap<object, GithubIntakeReceipt>();
-  #receipts = new WeakMap<
-    object,
-    { conversation: string; installation: string; login: string; control: boolean }
-  >();
+  #receipts = new WeakMap<object, GithubParticipationReceipt>();
   readonly #participation:
     | ReturnType<NonNullable<GithubBotConfig["connectParticipation"]>>
     | undefined;
@@ -167,12 +158,12 @@ export class GithubMessagingBot implements MessagingBot {
   }
 
   async updateMessage(channel: string, ts: string, text: string): Promise<void> {
-    const ref = parseGithubConversationId(channel);
-    await githubRetry(() => this.client.updateIssueComment(ref.owner, ref.repo, Number(ts), text));
+    const { owner, repo } = parseGithubConversationId(channel);
+    await githubRetry(() => this.client.updateIssueComment(owner, repo, Number(ts), text));
   }
 
   async addReaction(channel: string, messageTs: string, emoji: string): Promise<void> {
-    const ref = parseGithubConversationId(channel);
+    const { owner, repo, number } = parseGithubConversationId(channel);
     const content = GITHUB_REACTIONS[emoji.replace(/^:|:$/g, "")];
     if (!content) {
       throw new Error(
@@ -182,17 +173,12 @@ export class GithubMessagingBot implements MessagingBot {
     const reviewCommentId = parseReviewCommentTs(messageTs);
     await githubRetry(() => {
       if (messageTs === GITHUB_ISSUE_BODY_TS) {
-        return this.client.createIssueReaction(ref.owner, ref.repo, ref.number, content);
+        return this.client.createIssueReaction(owner, repo, number, content);
       }
       if (reviewCommentId !== null) {
-        return this.client.createReviewCommentReaction(
-          ref.owner,
-          ref.repo,
-          reviewCommentId,
-          content,
-        );
+        return this.client.createReviewCommentReaction(owner, repo, reviewCommentId, content);
       }
-      return this.client.createCommentReaction(ref.owner, ref.repo, Number(messageTs), content);
+      return this.client.createCommentReaction(owner, repo, Number(messageTs), content);
     });
   }
 
@@ -229,16 +215,21 @@ export class GithubMessagingBot implements MessagingBot {
     const activity = readGithubActivity(delivery);
     if (!activity) return;
     try {
+      const { owner, repo } = activity.repo;
+      const ref = { owner, repo, number: activity.number };
+      const conversationId = buildGithubConversationId(ref);
       const receipt = Object.freeze({});
       this.#receipts.set(receipt, {
         installation: this.#identity.installation,
         login: this.#identity.login,
         control: matchMagicWord(this.stripMention(activity.text)) === "stop",
-        conversation: buildGithubConversationId({ ...activity.repo, number: activity.number }),
+        conversation: conversationId,
       });
       try {
         const binding = this.#participation?.(receipt);
-        if (binding) await this.#handleActivity(activity, delivery.guid, binding);
+        if (!binding) return;
+        const received = { activity, guid: delivery.guid, ref, conversationId };
+        await this.#handleActivity(received, binding);
       } finally {
         this.#receipts.delete(receipt);
       }
@@ -261,11 +252,10 @@ export class GithubMessagingBot implements MessagingBot {
       case "review_requested":
         return activity.target !== null && this.isAgent(activity.target) ? "review" : null;
       case "opened":
-        return this.isMentioned(activity.text) ? "mention" : null;
       case "comment":
       case "review_comment":
-        if (this.isMentioned(activity.text)) return "mention";
-        return participating ? "followup" : null;
+        if (this.mentionPattern()?.test(activity.text)) return "mention";
+        return activity.kind !== "opened" && participating ? "followup" : null;
       default:
         return activity.kind satisfies never;
     }
@@ -281,58 +271,35 @@ export class GithubMessagingBot implements MessagingBot {
     return true;
   }
 
-  async #handleActivity(
-    activity: GithubActivity,
-    guid: string | undefined,
-    binding: GithubParticipation,
-  ): Promise<void> {
+  async #handleActivity(received: ReceivedActivity, binding: GithubParticipation): Promise<void> {
+    const { activity, ref, conversationId } = received;
+    const { login } = activity.sender;
     const { participating } = binding;
     const identity = this.#identity;
     const policy = this.#policy;
-    if (activity.sender.isBot || this.isAgent(activity.sender.login)) return;
+    if (activity.sender.isBot || this.isAgent(login)) return;
     if (!repoIsAllowed(policy, activity.repo)) return;
-    const ref = { owner: activity.repo.owner, repo: activity.repo.repo, number: activity.number };
-    const conversationId = buildGithubConversationId(ref);
     const trigger = this.triggerOf(activity, participating);
     if (trigger === null || !policy.triggers.has(trigger)) return;
-    if (!userIsAllowed(policy, activity.sender.login)) {
-      log.logInfo(
-        `GitHub: ignoring ${conversationId} from ${activity.sender.login} (not in github.users)`,
-      );
+    if (!userIsAllowed(policy, login)) {
+      log.logInfo(`GitHub: ignoring ${conversationId} from ${login} (not in github.users)`);
       return;
     }
-    if (!(await this.hasTriggerPermission(ref, activity.sender.login))) {
+    if (!(await this.hasTriggerPermission(ref, login))) {
       log.logInfo(
-        `GitHub: ignoring ${conversationId} from ${activity.sender.login} (below ${policy.minPermission} permission)`,
+        `GitHub: ignoring ${conversationId} from ${login} (below ${policy.minPermission} permission)`,
       );
       return;
     }
     if (this.stopped || this.#identity !== identity) return;
     if (activity.ts === GITHUB_ISSUE_BODY_TS && !this.claimBodyTrigger(conversationId)) return;
     if (!binding.admit()) return;
-    const note = bodyTriggerNote(activity);
-    await this.#handleIncoming({
-      guid,
-      participating,
-      ref,
-      ts: activity.ts,
-      user: activity.sender.login,
-      text: note ? `${note}\n\n${activity.text}` : activity.text,
-      createdAt: activity.createdAt,
-      addressed: trigger !== "followup",
-      review: activity.review,
-      nativeHumanInput: activity.sender.nativeHumanInput,
-    });
+    await this.#handleIncoming(received, participating, trigger);
   }
 
   private mentionPattern(): RegExp | null {
     const login = this.#identity?.login;
     return login ? new RegExp(`@${login}(?![\\w-])`, "gi") : null;
-  }
-
-  private isMentioned(text: string): boolean {
-    const pattern = this.mentionPattern();
-    return pattern ? pattern.test(text) : false;
   }
 
   private stripMention(text: string): string {
@@ -364,10 +331,17 @@ export class GithubMessagingBot implements MessagingBot {
     return allowed;
   }
 
-  async #handleIncoming(item: IncomingItem): Promise<void> {
-    const conversationId = buildGithubConversationId(item.ref);
-    const { participating } = item;
-    const cleanedText = this.stripMention(item.text);
+  async #handleIncoming(
+    received: ReceivedActivity,
+    participating: boolean,
+    trigger: GithubTrigger,
+  ): Promise<void> {
+    const { activity, ref, conversationId, guid } = received;
+    const { ts, review, sender } = activity;
+    const user = sender.login;
+    const cleanedText = this.stripMention(triggerText(trigger, activity));
+    const stop = matchMagicWord(cleanedText) === "stop";
+    const bodyEvent = ts === GITHUB_ISSUE_BODY_TS;
     const sessionKey = resolveChatSessionKey({
       conversationId,
       conversationKind: "shared",
@@ -375,27 +349,25 @@ export class GithubMessagingBot implements MessagingBot {
 
     const identity = this.#identity;
     if (!identity || !this.#appendVerified) return;
+    const active = () => !this.stopped && this.#identity === identity;
     const actual = Object.freeze({});
     this.#intakeReceipts.set(
       actual,
       Object.freeze({
         installation: identity.installation,
         login: identity.login,
-        ref: Object.freeze({ ...item.ref }),
-        ts: item.ts,
-        user: item.user,
-        date: item.createdAt,
+        ref: Object.freeze({ ...ref }),
+        ts,
+        user,
+        date: activity.createdAt,
         text: cleanedText,
         firstContact: !participating,
-        skipLog: !participating && matchMagicWord(cleanedText) === "stop",
-        bodyEvent: item.ts === GITHUB_ISSUE_BODY_TS,
-        active: () => !this.stopped && this.#identity === identity,
+        skipLog: !participating && stop,
+        bodyEvent,
+        active,
         send: (text: string) =>
-          githubRetry(() =>
-            this.client.createIssueComment(item.ref.owner, item.ref.repo, item.ref.number, text),
-          ),
-        fetchBody: () =>
-          githubRetry(() => this.client.getIssue(item.ref.owner, item.ref.repo, item.ref.number)),
+          githubRetry(() => this.client.createIssueComment(ref.owner, ref.repo, ref.number, text)),
+        fetchBody: () => githubRetry(() => this.client.getIssue(ref.owner, ref.repo, ref.number)),
       }),
     );
     let admitted;
@@ -405,49 +377,48 @@ export class GithubMessagingBot implements MessagingBot {
     } finally {
       this.#intakeReceipts.delete(actual);
     }
-    if (this.stopped || this.#identity !== identity) return;
+    if (!active()) return;
 
-    const messageText = item.review
-      ? await this.formatReviewMessage(item.ref, item.review, cleanedText)
+    const messageText = review
+      ? await this.formatReviewMessage(ref, review, cleanedText)
       : cleanedText;
 
-    if (this.stopped || this.#identity !== identity) return;
+    if (!active()) return;
     const eventBase: GithubEvent = {
-      type: item.ts === GITHUB_ISSUE_BODY_TS ? "issue" : "message",
+      type: bodyEvent ? "issue" : "message",
       address: createOfficeAddress("github", conversationId),
       conversationKind: "shared",
-      ts: item.ts,
+      ts,
       sessionKey,
-      user: item.user,
-      userName: item.user,
+      user,
+      userName: user,
       text: messageText,
     };
 
     await processMessageIntake({
       eventBase,
-      commitPublic:
-        matchMagicWord(cleanedText) === "stop"
-          ? undefined
-          : this.#publicReceipt?.({
-              conversation: conversationId,
-              kind: "shared",
-              type: eventBase.type,
-              occurrence: item.ts,
-              nativeId: item.guid,
-              nativeHumanInput: item.nativeHumanInput,
-              actor: item.user,
-              actorName: item.user,
-              text: messageText,
-              materialize: async () => [],
-              bot: this,
-              responder: createGithubResponder(
-                eventBase,
-                this,
-                typeof admitted === "function" ? admitted : undefined,
-              ),
-            }),
+      commitPublic: stop
+        ? undefined
+        : this.#publicReceipt?.({
+            conversation: conversationId,
+            kind: "shared",
+            type: eventBase.type,
+            occurrence: ts,
+            nativeId: guid,
+            nativeHumanInput: sender.nativeHumanInput,
+            actor: user,
+            actorName: user,
+            text: messageText,
+            materialize: async () => [],
+            bot: this,
+            responder: createGithubResponder(
+              eventBase,
+              this,
+              typeof admitted === "function" ? admitted : undefined,
+            ),
+          }),
       addressed: true,
-      magicWord: { text: cleanedText, addressed: item.addressed, scopeFallback: "never" },
+      magicWord: { text: cleanedText, addressed: trigger !== "followup", scopeFallback: "never" },
       busyPolicy: "queue",
       processAttachments: async () => [],
       queueKey: conversationId,
@@ -458,7 +429,7 @@ export class GithubMessagingBot implements MessagingBot {
   }
 
   private async formatReviewMessage(
-    ref: IncomingItem["ref"],
+    ref: GithubConversationRef,
     review: GithubReviewAnchor,
     cleanedText: string,
   ): Promise<string> {

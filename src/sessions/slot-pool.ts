@@ -7,13 +7,14 @@ export class SlotPool {
   async acquire(signal?: AbortSignal): Promise<() => void> {
     signal?.throwIfAborted();
     if (this.taken >= this.size) await this.wait(signal);
-    this.taken += 1;
+    else this.taken += 1;
     let released = false;
     return () => {
       if (released) return;
       released = true;
-      this.taken -= 1;
-      this.waiting.shift()?.();
+      const next = this.waiting.shift();
+      if (next) next();
+      else this.taken -= 1;
     };
   }
 

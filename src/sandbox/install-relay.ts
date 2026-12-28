@@ -1,6 +1,7 @@
 import { once } from "node:events";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { createServer } from "node:https";
+import { bindSocketLifetime } from "./socket-lease.js";
 import type { Socket } from "node:net";
 import { TLSSocket } from "node:tls";
 import { requestGate } from "./github-tunnel.js";
@@ -93,15 +94,7 @@ export function installRelay(options: InstallRelayOptions) {
   tls.on("clientError", drop);
   tls.on("tlsClientError", drop);
   return (socket: Socket) => {
-    const close = () => socket.destroy();
-    if (options.signal.aborted) {
-      close();
-      return;
-    }
-    options.signal.addEventListener("abort", close, { once: true });
-    socket.once("close", () => options.signal.removeEventListener("abort", close));
-    socket.on("error", close);
-    socket.setTimeout(150_000, close);
+    if (!bindSocketLifetime(socket, options.signal)) return;
     tls.emit("connection", socket);
   };
 }

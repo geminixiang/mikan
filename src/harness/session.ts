@@ -10,17 +10,19 @@ import type {
   Message,
   Model,
   Models,
-  ProviderRequestOptions,
   TextContent,
   Usage,
 } from "@earendil-works/pi-ai";
 import { contentText, createAssistantMessageEventStream } from "@earendil-works/pi-ai";
+import { addUsage, createEmptyUsage, sumUsageState } from "./usage.js";
+import { readTranscript } from "../sessions/transcript.js";
 import { estimateMessageTokens } from "@earendil-works/pi-ai/utils/estimate";
 import {
   DEFAULT_COMPACTION_POLICY,
   CompactionTask,
   GenerationTask,
   LiveDoc,
+  UsageDoc,
   defineExtension,
   hook,
   section,
@@ -44,7 +46,6 @@ import type { CompactOutcome } from "./types.js";
 import type { AttachedSessionHarness, SessionRunStatus } from "../sessions/types.js";
 import type {
   BudgetSettings,
-  CompactionSettings,
   HarnessEvent,
   HarnessEventListener,
   HarnessSettings,
@@ -55,13 +56,12 @@ import type {
 
 import * as log from "../log.js";
 import { IMAGE_PROCESSOR, withRequiredLabel } from "./tools/pi-tools.js";
-import { isRecord } from "../unknown-values.js";
+import { errorMessage, isRecord } from "../unknown-values.js";
 import { withoutLabel } from "./tools/host-fn-tool.js";
 import { mcpServerNamespace } from "./mcp.js";
 import { CodemodeSandbox } from "@earendil-works/pi-codemode";
 import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
 import { createFitImagesExtension } from "@earendil-works/pi-durable/images/fit";
-import { errorMessage } from "../unknown-values.js";
 
 const context: Context = BACKGROUND_CONTEXT;
 const COMPACTION_REQUEST = Symbol("compaction-request");
@@ -77,6 +77,10 @@ interface RunTally {
   endedAt?: number;
 }
 
+function createTally(startedAt: number): RunTally {
+  return { usage: createEmptyUsage(), llmCalls: 0, toolCalls: 0, toolCallCounts: {}, startedAt };
+}
+
 interface RunOptions {
   transcriptPin?: object;
   taskFence?: TaskFence;
@@ -87,42 +91,45 @@ interface RunOptions {
   requestId?: string;
 }
 
-const ENTRY_PAGE_SIZE = 200;
-
 interface FollowedView {
   lastEntryId: number;
   streaming: boolean;
-  calls: Map<string, { name: string; args: unknown }>;
+  callArgs: Map<string, unknown>;
   startedTools: Set<string>;
   endedTools: Set<string>;
   retryAt: number | undefined;
-  compactions: Map<number, CompactionStatus>;
+  compactions: Map<CompactionStatus["taskId"], CompactionStatus>;
   usage: unknown;
+  observedUsage: Usage;
+}
+
+function collectCallArgs(calls: FollowedView["callArgs"], message: AssistantMessage): void {
+  for (const part of message.content) {
+    if (part.type === "toolCall") calls.set(part.id, part.arguments);
+  }
 }
 
 function followFrom(view: ConversationView): FollowedView {
-  const calls = new Map<string, { name: string; args: unknown }>();
+  const callArgs = new Map<string, unknown>();
   for (const entry of view.entries) {
     const message = entry.model?.[0];
-    if (message?.role !== "assistant") continue;
-    for (const part of message.content) {
-      if (part.type === "toolCall") calls.set(part.id, { name: part.name, args: part.arguments });
-    }
+    if (message?.role === "assistant") collectCallArgs(callArgs, message);
   }
   return {
     lastEntryId: view.entries.at(-1)?.id ?? 0,
     streaming: false,
-    calls,
+    callArgs,
     startedTools: new Set(),
     endedTools: new Set(),
     retryAt: undefined,
     compactions: new Map(),
-    usage: view.docs["pi.usage"],
+    usage: view.docs[UsageDoc.definition.kind],
+    observedUsage: sumUsageState(usageState(view)),
   };
 }
 
 function liveState(view: ConversationView): LiveState {
-  return (view.docs["pi.live"] ?? {}) as LiveState;
+  return (view.docs[LiveDoc.definition.kind] ?? LiveDoc.definition.initial()) as LiveState;
 }
 
 function ownerCallIdentity(name: string, args: unknown) {
@@ -183,17 +190,10 @@ export class MikanAgentSession {
   private streamingContent: AssistantMessage["content"] = [];
   private followed: FollowedView | undefined;
   private viewQueue: Promise<void> = Promise.resolve();
-  private observedUsage: Usage = createEmptyUsage();
   private requestRunId: string | undefined;
   private activeRequest: { token: symbol; runId: string } | undefined;
   private lastSessionRunStatus: SessionRunStatus | undefined;
-  private tally: RunTally = {
-    usage: createEmptyUsage(),
-    llmCalls: 0,
-    toolCalls: 0,
-    toolCallCounts: {},
-    startedAt: 0,
-  };
+  private tally = createTally(0);
 
   constructor(private readonly options: MikanAgentSessionOptions) {
     this.sessionStore = options.sessionStore;
@@ -234,7 +234,7 @@ export class MikanAgentSession {
     status?: SessionRunStatus;
   }> {
     return {
-      usage: copyUsage(this.tally.usage),
+      usage: { ...this.tally.usage, cost: { ...this.tally.usage.cost } },
       tokens: this.tally.usage.totalTokens,
       costUsd: this.tally.usage.cost.total,
       llmCalls: this.tally.llmCalls,
@@ -293,13 +293,7 @@ export class MikanAgentSession {
     this.requestRunId = undefined;
     this.runBudget = { ...this.settings.budget, ...options?.budget };
     this.lastSessionRunStatus = undefined;
-    this.tally = {
-      usage: createEmptyUsage(),
-      llmCalls: 0,
-      toolCalls: 0,
-      toolCallCounts: {},
-      startedAt: Date.now(),
-    };
+    this.tally = createTally(Date.now());
   }
 
   private async run(text: string, options?: RunOptions): Promise<void> {
@@ -379,7 +373,6 @@ export class MikanAgentSession {
       if (!(await this.checkCallBudget())) return;
       watch = await attached.conversation.watch(context);
       this.followed = followFrom(watch.value);
-      this.observedUsage = sumUsageState(usageState(watch.value));
       await this.followView(watch.value);
       watch.start(async (call) => {
         if (call.kind === "value") await this.followView(call.value);
@@ -527,63 +520,38 @@ export class MikanAgentSession {
     const { retry, compaction } = this.settings;
     this.attached = await this.sessionStore.bindHarness({
       models: this.options.models.models,
-      requestModels: this.trackedModels(this.options.models.models),
+      streamSimple: this.trackProviderStream(this.options.models.models),
       env: () => this.options.toolContext?.env(),
       settings: { retry, compaction },
-      onReport: (error) => log.logWarning("Durable harness report", errorMessage(error)),
     });
     return this.attached;
   }
 
-  private trackedModels(models: Models): Models {
-    const track = <TOptions extends ProviderRequestOptions>(
-      options: TOptions | undefined,
-      token: symbol,
-    ): TOptions => {
+  private trackProviderStream(models: Models): Models["streamSimple"] {
+    return (model, request, options) => {
+      if (options?.sessionId !== this.attached?.providerSessionId)
+        return models.streamSimple(model, request, options);
+      const over = this.runActive ? this.callOverBudgetReason() : undefined;
+      if (over || this.runAborted) return abortedStream(model, over ?? "Operation aborted");
+      if (this.runActive) this.tally.llmCalls += 1;
+      const token = Symbol("provider-request");
       const onPayload = options?.onPayload;
-      const tracked: TOptions = {
+      const stream = models.streamSimple(model, request, {
         ...options,
-        onPayload: async (
-          ...args: Parameters<NonNullable<ProviderRequestOptions["onPayload"]>>
-        ) => {
+        onPayload: async (...args) => {
           const transformed = await onPayload?.(...args);
           if (this.runActive) {
             this.activeRequest = { token, runId: this.requestRunId ?? "background" };
           }
           return transformed;
         },
-      } as TOptions;
-      return tracked;
+      });
+      const finish = () => {
+        if (this.activeRequest?.token === token) this.activeRequest = undefined;
+      };
+      void stream.result().then(finish, finish);
+      return stream;
     };
-    const finish = (token: symbol) => {
-      if (this.activeRequest?.token === token) this.activeRequest = undefined;
-    };
-    const stream = (start: (token: symbol) => AssistantMessageEventStream) => {
-      const token = Symbol("provider-request");
-      const result = start(token);
-      void result.result().then(
-        () => finish(token),
-        () => finish(token),
-      );
-      return result;
-    };
-    return new Proxy(models, {
-      get: (target, property) => {
-        if (property === "streamSimple") {
-          return (...[model, request, options]: Parameters<Models["streamSimple"]>) => {
-            if (options?.sessionId !== this.attached?.providerSessionId) {
-              return target.streamSimple(model, request, options);
-            }
-            const over = this.runActive ? this.callOverBudgetReason() : undefined;
-            if (over || this.runAborted) return abortedStream(model, over ?? "Operation aborted");
-            if (this.runActive) this.tally.llmCalls += 1;
-            return stream((token) => target.streamSimple(model, request, track(options, token)));
-          };
-        }
-        const value = Reflect.get(target, property, target) as unknown;
-        return typeof value === "function" ? value.bind(target) : value;
-      },
-    });
   }
 
   private async installRunTools(
@@ -614,24 +582,23 @@ export class MikanAgentSession {
     }
     const addedTools = added.flatMap((extension) => extension.tools ?? []);
     for (const extension of [...serverExtensions, ...added]) registry.install(extension);
-    registry.install(
-      defineExtension({
-        name: extensionName,
-        tools: ownTools,
-        sections: [
-          section("mikan", (input) => (own(input.conversationId) ? this.systemPrompt : undefined), {
-            tag: false,
-          }),
-        ],
-        hooks: this.extensionHooks(own),
-        wraps: addedTools.map((tool) => wrapTool(tool, withRequiredLabel)),
-      }),
-    );
+    const extension = defineExtension({
+      name: extensionName,
+      tools: ownTools,
+      sections: [
+        section("mikan", (input) => (own(input.conversationId) ? this.systemPrompt : undefined), {
+          tag: false,
+        }),
+      ],
+      hooks: this.extensionHooks(own),
+      wraps: addedTools.map((tool) => wrapTool(tool, withRequiredLabel)),
+    });
+    registry.install(extension);
     await conversation.configure(
       {
         model: { provider: this.model.provider, modelId: this.model.id },
         thinkingLevel: this.options.thinkingLevel,
-        extensions: [registry.snapshot().extension(extensionName)!, ...serverExtensions, ...added],
+        extensions: [extension, ...serverExtensions, ...added],
         tools: [...registered, ...addedTools],
       },
       context,
@@ -712,10 +679,10 @@ export class MikanAgentSession {
     await this.applyGeneration(followed, live);
     await this.applyTools(followed, live);
     await this.applyCompactions(followed, live);
-    const usage = view.docs["pi.usage"];
+    const usage = view.docs[UsageDoc.definition.kind];
     if (usage !== undefined && usage !== followed.usage) {
       followed.usage = usage;
-      await this.recordUsage(usageState(view));
+      await this.recordUsage(followed, usageState(view));
     }
   }
 
@@ -728,19 +695,7 @@ export class MikanAgentSession {
     }
     const conversation = this.attached?.conversation;
     if (!conversation) return view.entries;
-    const missed: EntryRecord[] = [];
-    let page = await conversation.entries(
-      { minEntryId: (followed.lastEntryId + 1) as EntryRecord["id"], order: "ascending" },
-      ENTRY_PAGE_SIZE,
-      undefined,
-      context,
-    );
-    missed.push(...page.items);
-    while (page.next) {
-      page = await conversation.entries({}, ENTRY_PAGE_SIZE, page.next, context);
-      missed.push(...page.items);
-    }
-    return missed;
+    return readTranscript(conversation, followed.lastEntryId);
   }
 
   private async applyEntry(followed: FollowedView, entry: EntryRecord): Promise<void> {
@@ -761,12 +716,16 @@ export class MikanAgentSession {
     }
     if (message.role === "assistant") {
       followed.streaming = false;
-      for (const part of message.content) {
-        if (part.type === "toolCall")
-          followed.calls.set(part.id, { name: part.name, args: part.arguments });
-      }
+      collectCallArgs(followed.callArgs, message);
+      await this.streamContent(message.content);
     }
-    await this.endMessage(message);
+    this.runMessages.push(message);
+    await this.emit({ type: "message_end", message });
+    if (message.role !== "assistant") return;
+    const needsCall =
+      message.stopReason === "error" || message.content.some((part) => part.type === "toolCall");
+    const reason = (needsCall && this.callOverBudgetReason()) || this.resourceOverBudgetReason();
+    if (reason) await this.exceedBudget(reason);
   }
 
   private async applyGeneration(followed: FollowedView, live: LiveState): Promise<void> {
@@ -781,7 +740,7 @@ export class MikanAgentSession {
     }
     const retry = live.generation?.retry;
     if (!retry) followed.retryAt = undefined;
-    if (retry && retry.at !== followed.retryAt) {
+    else if (retry.at !== followed.retryAt) {
       followed.retryAt = retry.at;
       await this.emit({
         type: "auto_retry_start",
@@ -797,31 +756,30 @@ export class MikanAgentSession {
     for (const slot of [...(live.tools ?? []), ...(live.nestedTools ?? [])]) {
       if (slot.status === "pending") continue;
       const nested = "arguments" in slot ? slot : undefined;
-      if (nested) followed.calls.set(slot.callId, { name: slot.name, args: nested.arguments });
+      if (nested) followed.callArgs.set(slot.callId, nested.arguments);
       await this.startTool(followed, slot.callId, slot.name);
-      if (slot.status !== "done") continue;
-      if (nested) {
+      if (slot.status === "done" && (nested || !("entry" in slot))) {
         await this.endTool(followed, slot.callId, slot.name, {
           content: [],
           details: slot.details,
-          isError: nested.summary?.isError ?? true,
-          durationMs: nested.summary?.durationMs,
-        });
-      } else if (!("entry" in slot)) {
-        await this.endTool(followed, slot.callId, slot.name, {
-          content: [],
-          details: slot.details,
-          isError: true,
-          durationMs: undefined,
+          isError: nested?.summary?.isError ?? true,
+          durationMs: nested?.summary?.durationMs,
         });
       }
     }
   }
 
-  private async startTool(followed: FollowedView, callId: string, name: string): Promise<void> {
-    if (followed.startedTools.has(callId)) return;
-    followed.startedTools.add(callId);
-    await this.emitToolStart(callId, name, followed.calls.get(callId)?.args ?? {});
+  private async startTool(
+    followed: FollowedView,
+    toolCallId: string,
+    toolName: string,
+  ): Promise<void> {
+    if (followed.startedTools.has(toolCallId)) return;
+    followed.startedTools.add(toolCallId);
+    const args = followed.callArgs.get(toolCallId) ?? {};
+    this.tally.toolCalls += 1;
+    this.tally.toolCallCounts[toolName] = (this.tally.toolCallCounts[toolName] ?? 0) + 1;
+    await this.emit({ type: "tool_execution_start", toolCallId, toolName, args });
   }
 
   private async endTool(
@@ -855,10 +813,11 @@ export class MikanAgentSession {
       await this.emit({ type: "compaction_start", reason: status.trigger });
     }
     for (const [taskId, status] of followed.compactions) {
-      if (running.has(taskId as CompactionStatus["taskId"])) continue;
+      if (running.has(taskId)) continue;
       followed.compactions.delete(taskId);
       if (this.activeRequest?.token === COMPACTION_REQUEST) this.activeRequest = undefined;
-      const outcome = await this.compactionOutcome(status.taskId);
+      const task = await this.attached?.harness.getTask(status.taskId, context);
+      const outcome = task?.state.outcome;
       await this.emit({
         type: "compaction_end",
         reason: status.trigger,
@@ -877,37 +836,12 @@ export class MikanAgentSession {
     }
   }
 
-  private async compactionOutcome(
-    taskId: Parameters<AttachedSessionHarness["harness"]["getTask"]>[0],
-  ) {
-    const task = await this.attached?.harness.getTask(taskId, context);
-    return task?.state.outcome;
-  }
-
-  private async recordUsage(state: UsageState): Promise<void> {
+  private async recordUsage(followed: FollowedView, state: UsageState): Promise<void> {
     const total = sumUsageState(state);
-    addUsage(this.tally.usage, subtractUsage(total, this.observedUsage));
-    this.observedUsage = total;
+    addUsage(this.tally.usage, total, followed.observedUsage);
+    followed.observedUsage = total;
     const reason = this.resourceOverBudgetReason();
     if (reason) await this.exceedBudget(reason);
-  }
-
-  private async endMessage(message: Message | undefined): Promise<void> {
-    if (!message || message.role === "system") return;
-    if (message.role === "assistant") await this.streamContent(message.content);
-    this.runMessages.push(message);
-    await this.emit({ type: "message_end", message });
-    if (message.role !== "assistant") return;
-    const needsCall =
-      message.stopReason === "error" || message.content.some((part) => part.type === "toolCall");
-    const reason = (needsCall && this.callOverBudgetReason()) || this.resourceOverBudgetReason();
-    if (reason) await this.exceedBudget(reason);
-  }
-
-  private async emitToolStart(toolCallId: string, toolName: string, args: unknown): Promise<void> {
-    this.tally.toolCalls += 1;
-    this.tally.toolCallCounts[toolName] = (this.tally.toolCallCounts[toolName] ?? 0) + 1;
-    await this.emit({ type: "tool_execution_start", toolCallId, toolName, args });
   }
 
   private async exceedBudget(reason: string): Promise<void> {
@@ -972,8 +906,9 @@ export class MikanAgentSession {
   }
 }
 
-function abortedAssistant(model: Model<Api>, reason: string): AssistantMessage {
-  return {
+function abortedStream(model: Model<Api>, reason: string): AssistantMessageEventStream {
+  const stream = createAssistantMessageEventStream();
+  const error: AssistantMessage = {
     role: "assistant",
     content: [],
     api: model.api,
@@ -984,11 +919,6 @@ function abortedAssistant(model: Model<Api>, reason: string): AssistantMessage {
     errorMessage: reason,
     timestamp: Date.now(),
   };
-}
-
-function abortedStream(model: Model<Api>, reason: string): AssistantMessageEventStream {
-  const stream = createAssistantMessageEventStream();
-  const error = abortedAssistant(model, reason);
   stream.push({ type: "error", reason: "aborted", error });
   stream.end(error);
   return stream;
@@ -1000,23 +930,17 @@ const DEFAULT_RETRY_SETTINGS: RetrySettings = {
   baseDelayMs: 2000,
 };
 
-const DEFAULT_BUDGET_SETTINGS: BudgetSettings = {};
-
 export const DEFAULT_EVENT_BUDGET: BudgetSettings = {
   maxDurationMs: 10 * 60 * 1000,
   maxLlmCalls: 50,
   maxCostUsd: 10,
 };
 
-function resolveHarnessSettings(overrides?: {
-  compaction?: Partial<CompactionSettings>;
-  retry?: Partial<RetrySettings>;
-  budget?: Partial<BudgetSettings>;
-}): HarnessSettings {
+function resolveHarnessSettings(overrides?: MikanAgentSessionOptions["settings"]): HarnessSettings {
   return {
     compaction: { ...DEFAULT_COMPACTION_POLICY, ...overrides?.compaction },
     retry: { ...DEFAULT_RETRY_SETTINGS, ...overrides?.retry },
-    budget: { ...DEFAULT_BUDGET_SETTINGS, ...overrides?.budget },
+    budget: { ...overrides?.budget },
   };
 }
 
@@ -1025,67 +949,6 @@ async function contextTokens(conversation: Conversation): Promise<number> {
   return messages.reduce((total, message) => total + estimateMessageTokens(message), 0);
 }
 
-export function createEmptyUsage(): Usage {
-  return {
-    input: 0,
-    output: 0,
-    cacheRead: 0,
-    cacheWrite: 0,
-    totalTokens: 0,
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-  };
-}
-
-export function addUsage(total: Usage, usage: Usage): void {
-  total.input += usage.input;
-  total.output += usage.output;
-  total.cacheRead += usage.cacheRead;
-  total.cacheWrite += usage.cacheWrite;
-  total.totalTokens += usage.input + usage.output + usage.cacheRead + usage.cacheWrite;
-  total.cost.input += usage.cost.input;
-  total.cost.output += usage.cost.output;
-  total.cost.cacheRead += usage.cost.cacheRead;
-  total.cost.cacheWrite += usage.cost.cacheWrite;
-  total.cost.total += usage.cost.total;
-
-  if (usage.cacheWrite1h !== undefined) {
-    total.cacheWrite1h = (total.cacheWrite1h ?? 0) + usage.cacheWrite1h;
-  }
-  if (usage.reasoning !== undefined) {
-    total.reasoning = (total.reasoning ?? 0) + usage.reasoning;
-  }
-}
-
 function usageState(view: ConversationView): UsageState {
-  return (view.docs["pi.usage"] ?? { models: {}, tools: {} }) as UsageState;
-}
-
-export function sumUsageState(state: UsageState): Usage {
-  const total = createEmptyUsage();
-  for (const usage of [...Object.values(state.models), ...Object.values(state.tools)]) {
-    addUsage(total, usage);
-  }
-  return total;
-}
-
-function subtractUsage(total: Usage, base: Usage): Usage {
-  return {
-    input: total.input - base.input,
-    output: total.output - base.output,
-    cacheRead: total.cacheRead - base.cacheRead,
-    cacheWrite: total.cacheWrite - base.cacheWrite,
-    totalTokens: total.totalTokens - base.totalTokens,
-    cost: {
-      input: total.cost.input - base.cost.input,
-      output: total.cost.output - base.cost.output,
-      cacheRead: total.cost.cacheRead - base.cost.cacheRead,
-      cacheWrite: total.cost.cacheWrite - base.cost.cacheWrite,
-      total: total.cost.total - base.cost.total,
-    },
-    reasoning: total.reasoning === undefined ? undefined : total.reasoning - (base.reasoning ?? 0),
-  };
-}
-
-function copyUsage(usage: Usage): Usage {
-  return { ...usage, cost: { ...usage.cost } };
+  return (view.docs[UsageDoc.definition.kind] ?? UsageDoc.definition.initial()) as UsageState;
 }

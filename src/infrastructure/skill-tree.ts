@@ -1,77 +1,46 @@
-import {
-  closeSync,
-  constants,
-  fstatSync,
-  lstatSync,
-  mkdirSync,
-  openSync,
-  readdirSync,
-  rmdirSync,
-  unlinkSync,
-} from "node:fs";
+import { lstatSync, mkdirSync, readdirSync, rmdirSync, unlinkSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { atomicWritePrivateFile } from "../file-guards.js";
 import { errorCode } from "../unknown-values.js";
-import { descriptorDirectory } from "./directory-descriptor.js";
+import * as disk from "./directory-descriptor.js";
 
-type Change = { action: "save"; content: string } | { action: "delete" };
-const READ_DIR = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
-function openDirectory<T>(path: string, system: boolean, consume: (pinned: string) => T): T {
-  const fd = openSync(path, READ_DIR);
-  try {
-    const stat = fstatSync(fd, { bigint: true });
+export type SkillChange = { action: "save"; content: string } | { action: "delete" };
+function withSkillDirectory<T>(path: string, system: boolean, consume: (pinned: string) => T): T {
+  return disk.withDirectory(path, (fd, stat) => {
     const owner = Number(stat.uid);
     if ((owner !== process.getuid?.() && !(system && owner === 0)) || (stat.mode & 0o022n) !== 0n)
       throw new Error("Unsafe skill directory ownership or permissions");
-    return consume(descriptorDirectory(fd));
-  } finally {
-    closeSync(fd);
-  }
+    return consume(disk.descriptorDirectory(fd));
+  });
 }
 function createDirectory(path: string) {
-  try {
-    mkdirSync(path, { mode: 0o700 });
-  } catch (error) {
-    if (errorCode(error) !== "EEXIST") throw error;
-  }
+  disk.createIfMissing(() => mkdirSync(path, { mode: 0o700 }));
 }
 function removeContents(pinned: string) {
   for (const entry of readdirSync(pinned, { withFileTypes: true })) {
     const path = join(pinned, entry.name);
     if (entry.isDirectory()) {
-      openDirectory(path, false, removeContents);
+      withSkillDirectory(path, false, removeContents);
       rmdirSync(path);
     } else unlinkSync(path);
   }
 }
-function mutate(root: string, directory: string, change: Change) {
+function mutate(root: string, directory: string, change: SkillChange) {
   const target = join(root, directory);
   if (change.action === "save") createDirectory(target);
-  return openDirectory(target, false, (pinned) => {
+  return withSkillDirectory(target, false, (pinned) => {
     const file = join(pinned, "SKILL.md");
-    let exists = true;
-    try {
-      const stat = lstatSync(file);
-      if (
-        !stat.isFile() ||
-        stat.nlink !== 1 ||
-        stat.uid !== process.getuid?.() ||
-        (stat.mode & 0o022) !== 0
-      )
-        throw new Error("Unsafe skill file");
-    } catch (error) {
-      if (errorCode(error) !== "ENOENT") throw error;
-      exists = false;
-    }
+    const stat = lstatSync(file, { throwIfNoEntry: false });
+    if (stat && !disk.safeStateFile(stat)) throw new Error("Unsafe skill file");
     if (change.action === "delete") {
-      if (!exists) return false;
+      if (!stat) return false;
       removeContents(pinned);
       rmdirSync(target);
     } else atomicWritePrivateFile(file, change.content);
     return true;
   });
 }
-export function mutateOfficeSkill(skillsRoot: string, directory: string, change: Change) {
+export function mutateOfficeSkill(skillsRoot: string, directory: string, change: SkillChange) {
   if (
     !/^[a-z0-9-]+$/.test(directory) ||
     resolve(skillsRoot) !== skillsRoot ||
@@ -84,10 +53,12 @@ export function mutateOfficeSkill(skillsRoot: string, directory: string, change:
     if (index === components.length) return mutate(pinned, directory, change);
     const path = join(pinned, components[index]!);
     if (index === components.length - 1 && change.action === "save") createDirectory(path);
-    return openDirectory(path, index < components.length - 3, (child) => descend(child, index + 1));
+    return withSkillDirectory(path, index < components.length - 3, (child) =>
+      descend(child, index + 1),
+    );
   }
   try {
-    return openDirectory("/", true, (root) => descend(root, 0));
+    return withSkillDirectory("/", true, (root) => descend(root, 0));
   } catch (error) {
     if (change.action === "delete" && errorCode(error) === "ENOENT") return false;
     throw error;

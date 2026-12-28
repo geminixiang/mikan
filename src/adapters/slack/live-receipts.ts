@@ -1,7 +1,13 @@
+import type { SlackIntakeMessage } from "../../office/types.js";
+import { bindSlackIntake } from "./intake-receipts.js";
+import { actionsBlock, interactiveCard, plainButton } from "./cards.js";
+import { confirmedPost, confirmedThreadPost } from "./confirm-delivery.js";
+import { isSlackSharedChannelType } from "./input.js";
+import { isSlackMessageTs } from "./session.js";
 import { slackDiagnosticParts } from "./response-lifecycle.js";
 import { privateResponseParts } from "../response-parts.js";
-import type { WorkSignal, PrivateStream, NativeDisplay } from "../types.js";
-import type { NativeDelivery, NativeRecovery } from "../types.js";
+import type { WorkSignal, PrivateStream } from "../../runtime/types.js";
+import type { NativeDisplay, NativeDelivery, NativeRecovery } from "../types.js";
 import { OWNER_BUTTON_PREFIX, nativeOwnerButton } from "../owner-button.js";
 import type { EdgeFacts, VerifiedInteraction } from "../../identity/types.js";
 import { WebAPIPlatformError, type ChatPostMessageResponse, type WebClient } from "@slack/web-api";
@@ -10,6 +16,7 @@ import type {
   SlackSocketEventArgs,
   SlackWebApi,
   SlackMessagingBotOptions,
+  InstallHost,
 } from "./types.js";
 import { createHash } from "node:crypto";
 import {
@@ -29,7 +36,6 @@ import type { renderSlackBlocks } from "./blocks.js";
 
 import { installAction, installConfirmation } from "./install-confirmation.js";
 import { handoffActions, type DmHandoffs } from "./dm-handoff.js";
-import type { InstallHost } from "./types.js";
 interface SlackReceiptTransport {
   handoffs?: DmHandoffs;
   installHost?: InstallHost;
@@ -130,9 +136,7 @@ function slackReply(
     )
       return refused();
     if (
-      !sent.ok ||
-      sent.channel !== channel ||
-      !sent.ts ||
+      !confirmedPost(sent, channel) ||
       (sent.message?.thread_ts !== undefined && sent.message.thread_ts !== thread) ||
       ("thread_ts" in sent && sent.thread_ts !== undefined && sent.thread_ts !== thread)
     )
@@ -146,37 +150,32 @@ function privateSlackEdit(
   active: () => boolean,
   renderReply: SlackReceiptTransport["renderReply"],
 ) {
-  return web.chat.update
-    ? async (message: string, text: string, buttons?: readonly string[]) => {
-        if (!active()) throw Error("Slack installation retired");
-        const send = (shown?: readonly string[]) => {
-          if (!active()) throw Error("Slack installation retired");
-          return web.chat.update!({
-            channel,
-            ts: message,
-            ...(buttons && renderReply ? renderReply(text, shown) : { text }),
-          });
-        };
-        const updated = await send(buttons).catch((err) => {
-          if (
-            !buttons?.length ||
-            !isRecord(err) ||
-            !isRecord(err.data) ||
-            err.data.ok !== false ||
-            err.data.error !== "invalid_blocks"
-          )
-            throw err;
-          return send();
-        });
-        if (!updated.ok || updated.channel !== channel || updated.ts !== message)
-          throw Error("Unconfirmed Slack progress edit");
-      }
-    : undefined;
+  if (!web.chat.update) return;
+  return async (message: string, text: string, buttons?: readonly string[]) => {
+    if (!active()) throw Error("Slack installation retired");
+    const send = (shown?: readonly string[]) => {
+      if (!active()) throw Error("Slack installation retired");
+      return web.chat.update!({
+        channel,
+        ts: message,
+        ...(buttons && renderReply ? renderReply(text, shown) : { text }),
+      });
+    };
+    const updated = await send(buttons).catch((err) => {
+      if (
+        !buttons?.length ||
+        !isRecord(err) ||
+        !isRecord(err.data) ||
+        err.data.ok !== false ||
+        err.data.error !== "invalid_blocks"
+      )
+        throw err;
+      return send();
+    });
+    if (!updated.ok || updated.channel !== channel || updated.ts !== message)
+      throw Error("Unconfirmed Slack progress edit");
+  };
 }
-type SlackRecoveryOptions = Pick<
-  SlackReceiptTransport,
-  "web" | "current" | "workSignal" | "renderReply" | "stream"
->;
 function slackDiagnostic(
   web: SlackReceiptTransport["web"],
   channel: string,
@@ -193,21 +192,17 @@ function slackDiagnostic(
 }
 function slackRecovery(
   installation: string,
-  { web, current, workSignal, renderReply, stream }: SlackRecoveryOptions,
+  { web, current, workSignal, renderReply, stream, messagingInfo }: SlackReceiptTransport,
 ) {
+  const currentRoute = () => current?.(installation) !== false;
   return {
     platform: "slack",
-    retired: () => current?.(installation) === false,
+    retired: () => !currentRoute(),
     planFinalParts: (text: string) => privateResponseParts("slack", text),
     installation,
-    async locateFile({
-      office: channel,
-      thread,
-      kind,
-      peer,
-    }: Parameters<NonNullable<NativeRecovery["locateFile"]>>[0]) {
+    async locateFile({ office: channel, thread, kind, peer }) {
       const files = web.files;
-      if (!files || current?.(installation) === false) return;
+      if (!files || !currentRoute()) return;
       if (kind === "direct") {
         if ((await verifiedPeer({ web, installation, channel })) !== peer) return;
       } else {
@@ -222,7 +217,7 @@ function slackRecovery(
         )
           return;
       }
-      if (current?.(installation) === false) return;
+      if (!currentRoute()) return;
       return async (bytes: Uint8Array, filename: string, title?: string) => {
         const destination =
           thread === null ? { channel_id: channel } : { channel_id: channel, thread_ts: thread };
@@ -243,114 +238,75 @@ function slackRecovery(
           throw Error("Unconfirmed Slack file");
       };
     },
-    async deliverSharedFailure(
-      channel: string,
-      thread: string | null,
-      occurrence: string,
-      text: string,
-    ) {
+    async deliverSharedFailure(channel, thread, occurrence, text) {
       const sent = await web.chat.postMessage({ channel, thread_ts: thread ?? occurrence, text });
-      if (!sent.ok || sent.channel !== channel || !sent.ts)
-        throw new Error("Slack did not confirm the setup notice");
+      if (!confirmedPost(sent, channel)) throw new Error("Slack did not confirm the setup notice");
     },
-    async locate(channel: string, thread: string | null, occurrence: string) {
+    async locate(channel, thread, occurrence) {
       const peer = await verifiedPeer({ web, installation, channel });
       if (!peer) return undefined;
       const prefix = `slack:${channel}:`;
       const incoming = occurrence.startsWith(prefix) ? occurrence.slice(prefix.length) : "";
-      const diagnosticThread = thread ?? (/^\d+\.\d+$/.test(incoming) ? incoming : null);
+      const diagnosticThread = thread ?? (isSlackMessageTs(incoming) ? incoming : null);
       return {
         peer,
         confirmGitHub: githubConfirmationSender({ web, current, installation }, channel, thread),
         stream: thread ? stream?.(channel, thread, peer, installation) : undefined,
         signal: workSignal
           ? (kind: WorkSignal, active: () => boolean) =>
-              workSignal(
-                channel,
-                thread,
-                occurrence,
-                kind,
-                () => active() && current?.(installation) !== false,
-              )
+              workSignal(channel, thread, occurrence, kind, () => active() && currentRoute())
           : undefined,
-        postDiagnostic: slackDiagnostic(
-          web,
-          channel,
-          diagnosticThread,
-          () => current?.(installation) !== false,
-          renderReply,
-        ),
-        editPreview: privateSlackEdit(
-          web,
-          channel,
-          () => current?.(installation) !== false,
-          renderReply,
-        ),
-        reply: slackReply(web, channel, thread, () => current?.(installation), renderReply),
+        postDiagnostic: slackDiagnostic(web, channel, diagnosticThread, currentRoute, renderReply),
+        editPreview: privateSlackEdit(web, channel, currentRoute, renderReply),
+        reply: slackReply(web, channel, thread, currentRoute, renderReply),
       };
     },
-  };
+    messagingInfo,
+  } satisfies NativeRecovery;
 }
 
-type Delivery = NativeDelivery;
+interface DirectReceipt extends Pick<EdgeFacts, "peer" | "occurrence" | "origin" | "click"> {
+  channel: string;
+  peer: string;
+}
+
+type DirectDelivery = Omit<NativeDelivery, "reply" | "materialize" | "ephemeral"> &
+  Partial<Pick<NativeDelivery, "materialize">>;
+type CaptureDirect = (receipt: DirectReceipt, delivery: DirectDelivery) => Promise<void>;
+
+interface Installation extends Pick<SlackReceiptTransport, "web" | "current"> {
+  installation: string;
+}
+
 const githubLoginAction = "mikan.github.signin";
 const confirmAction = "mikan.github.confirm";
 const cancelAction = "mikan.github.cancel";
 function githubConfirmationSender(
-  { web, current, installation }: Pick<MessageListenerOptions, "web" | "installation" | "current">,
+  { web, current, installation }: Installation,
   channel: string,
   thread: string | null,
 ) {
   return async (account: string, version: string, fallback: string) => {
     if (!current?.(installation)) throw Error("Slack installation retired");
-    const sent = await (web.postOnce ?? web.chat.postMessage.bind(web.chat))({
-      channel,
-      thread_ts: thread ?? undefined,
-      text: fallback,
-      unfurl_links: false,
-      unfurl_media: false,
-      blocks: [
-        {
-          type: "section",
-          text: {
-            type: "plain_text",
-            text: `Is ${account} your GitHub account? Confirm only if you signed in. Mikan will continue the original request if safe.`,
-          },
-        },
-        {
-          type: "actions",
-          elements: [
-            {
-              type: "button",
-              style: "primary",
-              text: { type: "plain_text", text: "Confirm and continue" },
-              action_id: confirmAction,
-              value: version,
-            },
-            {
-              type: "button",
-              text: { type: "plain_text", text: "Cancel" },
-              action_id: cancelAction,
-              value: version,
-            },
-          ],
-        },
-      ],
-    });
-    if (
-      !current(installation) ||
-      !sent.ok ||
-      sent.channel !== channel ||
-      !sent.ts ||
-      (sent.message?.thread_ts ?? null) !== thread
-    )
+    const send = web.postOnce ?? web.chat.postMessage.bind(web.chat);
+    const prompt = `Is ${account} your GitHub account? Confirm only if you signed in. Mikan will continue the original request if safe.`;
+    const sent = await send(
+      interactiveCard(
+        { channel, thread },
+        fallback,
+        prompt,
+        plainButton("Confirm and continue", confirmAction, { style: "primary", value: version }),
+        plainButton("Cancel", cancelAction, { value: version }),
+      ),
+    );
+    if (!current(installation) || !confirmedThreadPost(sent, channel, thread))
       throw Error("Unconfirmed GitHub account prompt");
     return sent.ts;
   };
 }
 
 function githubLoginSender(
-  { web, installation, current }: Pick<MessageListenerOptions, "web" | "installation" | "current">,
+  { web, installation, current }: Installation,
   channel: string,
   thread: string | null,
   peer: string,
@@ -364,34 +320,15 @@ function githubLoginSender(
       throw Error("GitHub login destination changed");
     const text =
       "Connect GitHub to work on this request. Use only your account, then confirm it in this DM. This link expires in 10 minutes. Ignore it to decline.";
-    const sent = await web.chat.postMessage({
-      channel,
-      thread_ts: thread ?? undefined,
-      text,
-      unfurl_links: false,
-      unfurl_media: false,
-      blocks: [
-        { type: "section", text: { type: "plain_text", text } },
-        {
-          type: "actions",
-          elements: [
-            {
-              type: "button",
-              text: { type: "plain_text", text: "Connect GitHub" },
-              action_id: githubLoginAction,
-              url,
-            },
-          ],
-        },
-      ],
-    });
-    if (
-      !current(installation) ||
-      !sent.ok ||
-      sent.channel !== channel ||
-      !sent.ts ||
-      (sent.message?.thread_ts ?? null) !== thread
-    )
+    const sent = await web.chat.postMessage(
+      interactiveCard(
+        { channel, thread },
+        text,
+        text,
+        plainButton("Connect GitHub", githubLoginAction, { url }),
+      ),
+    );
+    if (!current(installation) || !confirmedThreadPost(sent, channel, thread))
       throw Error("Slack did not confirm GitHub login prompt");
   };
 }
@@ -400,39 +337,25 @@ function slackButtonSender(
   web: SlackReceiptTransport["web"],
   channel: string,
   thread: string | null,
-): NonNullable<Delivery["replyWithButton"]> {
+): NonNullable<NativeDelivery["replyWithButton"]> {
   return async (text, button) => {
     const sent = await web.chat.postMessage({
       channel,
       thread_ts: thread ?? undefined,
       text,
       blocks: [
-        {
-          type: "actions",
-          elements: [
-            {
-              type: "button",
-              text: { type: "plain_text", text: button.actionId },
-              action_id: OWNER_BUTTON_PREFIX + button.actionId,
-              value: button.value,
-            },
-          ],
-        },
+        actionsBlock(
+          plainButton(button.actionId, OWNER_BUTTON_PREFIX + button.actionId, {
+            value: button.value,
+          }),
+        ),
       ],
     });
-    if (!sent.ok || sent.channel !== channel || !sent.ts)
-      throw new Error("Slack did not confirm the owner button");
+    if (!confirmedPost(sent, channel)) throw new Error("Slack did not confirm the owner button");
     return { channel: sent.channel, message: sent.ts };
   };
 }
-interface ActionListenerOptions extends Pick<SlackReceiptTransport, "handoffs" | "current"> {
-  approvals?: ReturnType<typeof installConfirmation>;
-  web: SlackReceiptTransport["web"];
-  installation: string;
-  ordinary: NonNullable<SlackReceiptTransport["ordinaryAction"]>;
-  capture: (facts: EdgeFacts, delivery: Delivery) => Promise<void>;
-}
-function personalAction(a: unknown) {
+function personalAction(a: unknown): a is Record<string, unknown> & { action_id: string } {
   return (
     isRecord(a) &&
     typeof a.action_id === "string" &&
@@ -441,134 +364,6 @@ function personalAction(a: unknown) {
       a.action_id === cancelAction)
   );
 }
-type Route = Parameters<DmHandoffs["click"]>[0] & Record<"action" | "value", string>;
-type Tap = Route & { thread: string | null };
-function hostedTap(options: ActionListenerOptions, tap: Tap, card: Record<string, unknown>) {
-  const { web, capture } = options;
-  const { installation, channel, owner, action, value } = tap;
-  const message = String(card.ts);
-  if (action === installAction) return void options.approvals?.confirm(tap, card, value);
-  return options.handoffs?.click(tap, message, action, value, (text, occurrence) =>
-    capture(
-      {
-        office: { platform: "slack", conversationId: channel },
-        installation,
-        user: owner,
-        peer: owner,
-        kind: "direct",
-        occurrence,
-        origin: "own_message",
-      },
-      {
-        text,
-        thread: null,
-        materialize: async () => [],
-        offerGitHubLogin: githubLoginSender(options, channel, null, owner),
-        replyWithButton: slackButtonSender(web, channel, null),
-        reply: slackReply(web, channel, null, () => options.current?.(installation)),
-      },
-    ),
-  );
-}
-function ownerActionListener(options: ActionListenerOptions) {
-  const { web, installation, ordinary, capture } = options;
-  return async (args: SlackSocketEventArgs) => {
-    const body = args.body;
-    if (!isRecord(body) || !Array.isArray(body.actions)) return ordinary(args);
-    if (
-      body.actions.length === 1 &&
-      isRecord(body.actions[0]) &&
-      body.actions[0].action_id === githubLoginAction
-    )
-      return args.ack();
-    const marked = body.actions.filter(personalAction);
-    if (!marked.length) return ordinary(args);
-    await args.ack();
-    const [a] = marked;
-    if (
-      body.type !== "block_actions" ||
-      body.actions.length !== 1 ||
-      !isRecord(a) ||
-      a.type !== "button" ||
-      typeof a.action_id !== "string" ||
-      typeof a.value !== "string" ||
-      !isRecord(body.team) ||
-      body.team.id !== installation ||
-      !isRecord(body.user) ||
-      !isRecord(body.container) ||
-      !isRecord(body.channel) ||
-      !isRecord(body.message)
-    )
-      return;
-    const channel = body.channel.id,
-      message = body.message.ts,
-      thread = body.container.thread_ts ?? null;
-    const occurrence =
-      typeof a.action_ts === "string" && /^\d+\.\d+$/.test(a.action_ts)
-        ? a.action_ts
-        : typeof body.trigger_id === "string"
-          ? body.trigger_id.trim()
-          : "";
-    const github = a.action_id === confirmAction || a.action_id === cancelAction;
-    if ((body.message.thread_ts ?? null) !== thread) return;
-    if (
-      github &&
-      (!/^[0-9a-f-]{36}$/.test(a.value) ||
-        !channel ||
-        typeof channel !== "string" ||
-        !channel.startsWith("D"))
-    )
-      return;
-    const hosted = a.action_id === installAction || handoffActions.includes(a.action_id);
-    const button =
-      github || hosted
-        ? { actionId: a.action_id, value: a.value }
-        : nativeOwnerButton(`${a.action_id}:${a.value}`);
-    if (
-      !occurrence ||
-      !button ||
-      typeof channel !== "string" ||
-      !channel ||
-      typeof message !== "string" ||
-      !message ||
-      channel !== body.container.channel_id ||
-      message !== body.container.message_ts ||
-      (thread !== null && typeof thread !== "string")
-    )
-      return;
-    const peer = await verifiedPeer({ web, installation, channel });
-    if (!peer || peer !== body.user.id) return;
-    const tap = { installation, channel, owner: peer, thread, action: a.action_id, value: a.value };
-    if (hosted) return hostedTap(options, tap, body.message);
-    await capture(
-      {
-        office: { platform: "slack", conversationId: channel },
-        installation,
-        user: peer,
-        peer,
-        kind: "direct",
-        origin: "owner_action",
-        occurrence: `button:${channel}:${occurrence}`,
-        click: Object.freeze({ ...button, channel, message }),
-      },
-      {
-        text: "",
-        thread,
-        materialize: async () => [],
-        ephemeral: async (text) => {
-          await web.chat.postEphemeral?.({
-            channel,
-            user: peer,
-            thread_ts: thread ?? undefined,
-            text,
-          });
-        },
-        reply: slackReply(web, channel, thread),
-      },
-    );
-  };
-}
-
 export function humanFileShare(body: unknown, event: unknown, text: string, installation: string) {
   return (
     isRecord(body) &&
@@ -589,100 +384,222 @@ export function humanFileShare(body: unknown, event: unknown, text: string, inst
   );
 }
 
-function nativeFiles(value: unknown) {
+function nativeFiles(value: unknown, download: SlackReceiptTransport["download"]) {
   const files = [];
   for (const file of Array.isArray(value) ? value : []) {
-    if (!isRecord(file) || typeof file.id !== "string" || typeof file.name !== "string")
-      return undefined;
+    if (!isRecord(file) || typeof file.id !== "string" || typeof file.name !== "string") return;
     const url = file.url_private_download ?? file.url_private;
-    if (typeof url !== "string" || !url) return undefined;
-    files.push(Object.freeze({ id: file.id, name: file.name, url }));
+    if (typeof url !== "string" || !url) return;
+    files.push({
+      nativeId: file.id,
+      name: file.name,
+      download: (dest: string) => {
+        if (!download) throw new Error("No file transport");
+        return download(url, dest);
+      },
+    });
   }
   return files;
 }
 
-interface MessageListenerOptions extends Pick<
-  SlackReceiptTransport,
-  "web" | "download" | "ordinaryChannel" | "current"
-> {
-  installation: string;
-  botUser: string;
-  enter: ReturnType<NonNullable<SlackMessagingBotOptions["installIntake"]>> | undefined;
-  receipts: WeakMap<
-    object,
-    NonNullable<ReturnType<Parameters<NonNullable<SlackMessagingBotOptions["installIntake"]>>[0]>>
-  >;
-  approvals?: ActionListenerOptions["approvals"];
-  capture: ActionListenerOptions["capture"];
-}
-interface VerifiedDmFiles {
-  channel: string;
-  user: string;
-  ts: string;
-  thread?: string;
-  text: string;
-  privatePeer: string;
+interface ReceivedFiles {
+  input: NonNullable<ReturnType<typeof readDirectEvent>>;
+  origin: DirectReceipt["origin"];
   files: ReturnType<typeof nativeFiles>;
-  origin: string;
 }
-function verifiedDmFiles(
-  { enter, receipts, download, current, installation }: MessageListenerOptions,
-  { channel, user, ts, thread, text, privatePeer, files, origin }: VerifiedDmFiles,
-): NativeDelivery["materialize"] {
-  const actual = Object.freeze({});
-  const items = (files ?? []).map(({ id, name, url }) => ({
-    nativeId: id,
-    name,
-    download: (dest: string) => {
-      if (!download) throw new Error("No file transport");
-      return download(url, dest);
-    },
-  }));
-  receipts.set(
-    actual,
-    Object.freeze({
-      channel,
-      installation,
-      user,
-      ts,
-      thread: thread ?? undefined,
-      text,
-      control: origin === "own_message" ? true : undefined,
-      verifiedSlackFileShare: origin === "human_file" ? true : undefined,
-      directPeer: privatePeer,
-      files: (files ?? []).map((f) => f.name),
-      items,
-      bot: false,
-    }),
-  );
+
+function receivedFiles(
+  { intake, installation, transport: { current } }: ReceiptListeners,
+  { input: { channel, user, ts, thread_ts: thread, text }, origin, files }: ReceivedFiles,
+) {
+  const items = files ?? [];
+  const entry: SlackIntakeMessage = {
+    channel,
+    installation,
+    user,
+    ts,
+    thread,
+    text,
+    directPeer: user,
+    control: origin === "own_message" ? true : undefined,
+    verifiedSlackFileShare: origin === "human_file" ? true : undefined,
+    files: items.map((file) => file.name),
+    items,
+    bot: false,
+  };
+  const proof = intake?.(entry);
   let staged: ReturnType<NativeDelivery["materialize"]> | undefined;
-  return async () => {
-    if (files && !items.length) return [];
-    if (!enter || !current?.(installation) || (origin !== "own_message" && origin !== "human_file"))
+  const materialize: NativeDelivery["materialize"] = async () => {
+    if (files?.length === 0) return [];
+    if (!proof || !current?.(installation) || (!entry.control && !entry.verifiedSlackFileShare))
       throw new Error("Inactive Slack file receipt");
     if (!files) return undefined;
-    return (staged ??= enter(actual, async (receipt) => {
+    return (staged ??= proof.enter(async (receipt) => {
       const { saved, failed } = await receipt.stageFiles();
-      if (failed.length) return undefined;
-      return saved;
+      return failed.length ? undefined : saved;
     }));
   };
+  return { hasAttachments: files?.length !== 0, materialize };
 }
-function installOffer(options: MessageListenerOptions, dm: VerifiedDmFiles) {
-  const { channel, user, ts, thread, files, origin } = dm;
-  return origin === "own_message" && files?.length === 0
-    ? options.approvals?.offer({
-        installation: options.installation,
+function readDirectEvent(
+  body: Record<string, unknown>,
+  event: Record<string, unknown>,
+  installation: string,
+  botUser: string,
+) {
+  const { channel, user, ts, thread_ts } = event;
+  const text = event.text === undefined && event.subtype === "file_share" ? "" : event.text;
+  if (
+    typeof channel !== "string" ||
+    !channel ||
+    typeof user !== "string" ||
+    !user ||
+    user === botUser ||
+    typeof ts !== "string" ||
+    !ts ||
+    typeof text !== "string" ||
+    isRetiredNewCommand(text) ||
+    (thread_ts !== undefined && typeof thread_ts !== "string")
+  ) {
+    return;
+  }
+  if (
+    event.subtype === "file_share" &&
+    (!channel.startsWith("D") || !humanFileShare(body, event, text, installation))
+  ) {
+    return;
+  }
+  return { channel, user, ts, thread_ts, text };
+}
+interface ReceiptListeners {
+  transport: SlackReceiptTransport;
+  installation: string;
+  botUser: string;
+  approvals: ReturnType<typeof installConfirmation> | undefined;
+  intake: ReturnType<typeof bindSlackIntake>;
+  capture: CaptureDirect;
+}
+
+function ownerPrompts(
+  options: ReceiptListeners,
+  channel: string,
+  thread: string | null,
+  peer: string,
+) {
+  const {
+    transport: { web, current },
+    installation,
+  } = options;
+  return {
+    offerGitHubLogin: githubLoginSender({ web, installation, current }, channel, thread, peer),
+    replyWithButton: slackButtonSender(web, channel, thread),
+  };
+}
+
+function ownerActionListener(
+  options: ReceiptListeners,
+  ordinary: NonNullable<SlackReceiptTransport["ordinaryAction"]>,
+) {
+  const {
+    transport: { web, handoffs },
+    installation,
+    approvals,
+    capture,
+  } = options;
+  return async (args: SlackSocketEventArgs) => {
+    const body = args.body;
+    if (!isRecord(body) || !Array.isArray(body.actions)) return ordinary(args);
+    if (
+      body.actions.length === 1 &&
+      isRecord(body.actions[0]) &&
+      body.actions[0].action_id === githubLoginAction
+    )
+      return args.ack();
+    const a = body.actions.find(personalAction);
+    if (!a) return ordinary(args);
+    await args.ack();
+    if (
+      body.type !== "block_actions" ||
+      body.actions.length !== 1 ||
+      a.type !== "button" ||
+      typeof a.action_id !== "string" ||
+      typeof a.value !== "string" ||
+      !isRecord(body.team) ||
+      body.team.id !== installation ||
+      !isRecord(body.user) ||
+      !isRecord(body.container) ||
+      !isRecord(body.channel) ||
+      !isRecord(body.message)
+    )
+      return;
+    const channel = body.channel.id,
+      message = body.message.ts,
+      thread = body.container.thread_ts ?? null;
+    const occurrence = isSlackMessageTs(a.action_ts)
+      ? a.action_ts
+      : typeof body.trigger_id === "string"
+        ? body.trigger_id.trim()
+        : "";
+    if (
+      !occurrence ||
+      typeof channel !== "string" ||
+      !channel ||
+      typeof message !== "string" ||
+      !message ||
+      channel !== body.container.channel_id ||
+      message !== body.container.message_ts ||
+      (thread !== null && typeof thread !== "string") ||
+      (body.message.thread_ts ?? null) !== thread
+    )
+      return;
+    const github = a.action_id === confirmAction || a.action_id === cancelAction;
+    if (github && (!/^[0-9a-f-]{36}$/.test(a.value) || !channel.startsWith("D"))) return;
+    const hosted = a.action_id === installAction || handoffActions.includes(a.action_id);
+    const button =
+      github || hosted
+        ? { actionId: a.action_id, value: a.value }
+        : nativeOwnerButton(`${a.action_id}:${a.value}`);
+    if (!button) return;
+    const peer = await verifiedPeer({ web, installation, channel });
+    if (!peer || peer !== body.user.id) return;
+    if (hosted) {
+      const route = { installation, channel, owner: peer, thread };
+      if (a.action_id === installAction)
+        return void approvals?.confirm(route, body.message, a.value);
+      return handoffs?.click(route, message, a.action_id, a.value, (text, handoffOccurrence) =>
+        capture(
+          { channel, peer, occurrence: handoffOccurrence, origin: "own_message" },
+          {
+            text,
+            thread: null,
+            ...ownerPrompts(options, channel, null, peer),
+          },
+        ),
+      );
+    }
+    await capture(
+      {
         channel,
-        thread: thread ?? null,
-        owner: user,
-        occurrence: ts,
-      })
-    : undefined;
+        peer,
+        origin: "owner_action",
+        occurrence: `button:${channel}:${occurrence}`,
+        click: Object.freeze({ ...button, channel, message }),
+      },
+      { text: "", thread },
+    );
+  };
 }
-function messageListener(options: MessageListenerOptions) {
-  const { web, ordinaryChannel, installation, botUser, capture } = options;
-  return async ({ body, event, ack }: SlackSocketEventArgs) => {
+
+function installReceiptListeners(options: ReceiptListeners) {
+  const { transport, installation, botUser, approvals, capture } = options;
+  const { socket, web, slash, ordinaryAction, ordinaryChannel, download } = transport;
+  if (slash) socket.on("slash_commands", personalSlashListener(options, slash));
+  if (ordinaryAction) {
+    const handleAction = ownerActionListener(options, ordinaryAction);
+    socket.on("block_actions", handleAction);
+    socket.on("interactive", handleAction);
+  }
+  socket.on("message", async ({ body, event, ack }) => {
     if (
       !isRecord(body) ||
       body.team_id !== installation ||
@@ -693,43 +610,25 @@ function messageListener(options: MessageListenerOptions) {
       return;
     }
     if (event.channel_type !== "im") {
-      if (ordinaryChannel && ["channel", "group", "mpim"].includes(String(event.channel_type)))
+      if (ordinaryChannel && isSlackSharedChannelType(event.channel_type))
         await ordinaryChannel({ body, event, ack });
       else await ack();
       return;
     }
-    const { channel, user, ts, thread_ts } = event;
-    const text = event.text === undefined && event.subtype === "file_share" ? "" : event.text;
-    if (
-      typeof channel !== "string" ||
-      !channel ||
-      typeof user !== "string" ||
-      !user ||
-      user === botUser ||
-      typeof ts !== "string" ||
-      !ts ||
-      typeof text !== "string" ||
-      isRetiredNewCommand(text) ||
-      (thread_ts !== undefined && typeof thread_ts !== "string")
-    ) {
+    const input = readDirectEvent(body, event, installation, botUser);
+    if (!input) {
       await ack();
       return;
     }
+    const { channel, user, ts, thread_ts, text } = input;
     const thread = thread_ts ?? null;
-    if (
-      event.subtype === "file_share" &&
-      (!channel.startsWith("D") || !humanFileShare(body, event, text, installation))
-    ) {
-      await ack();
-      return;
-    }
     const origin =
       event.subtype === "file_share"
         ? "human_file"
         : event.app_id || event.bot_id || event.bot_profile || event.subtype
           ? "app"
           : "own_message";
-    const files = nativeFiles(event.files);
+    const files = nativeFiles(event.files, download);
     const privatePeer = await verifiedPeer({ web, installation, channel });
     if (!privatePeer || privatePeer !== user) {
       await ack();
@@ -739,72 +638,49 @@ function messageListener(options: MessageListenerOptions) {
       await ordinaryChannel({ body, event, ack }, privatePeer);
       return;
     }
-    const dm = {
-      channel,
-      user,
-      ts,
-      thread: thread_ts,
-      text,
-      privatePeer,
-      files,
-      origin,
-    };
+    const fromOwner = origin === "own_message";
     await capture(
-      {
-        office: { platform: "slack", conversationId: channel },
-        installation,
-        user,
-        peer: privatePeer,
-        kind: "direct",
-        occurrence: `slack:${channel}:${ts}`,
-        origin,
-      },
+      { channel, peer: privatePeer, occurrence: `slack:${channel}:${ts}`, origin },
       {
         thread,
         text,
-        offerInstall: installOffer(options, dm),
-        offerGitHubLogin:
-          origin === "own_message"
-            ? githubLoginSender(options, channel, thread, privatePeer)
+        offerInstall:
+          fromOwner && files?.length === 0
+            ? approvals?.offer({
+                installation,
+                channel,
+                thread,
+                owner: user,
+                occurrence: ts,
+              })
             : undefined,
-        replyWithButton:
-          origin === "own_message" ? slackButtonSender(web, channel, thread) : undefined,
-        hasAttachments: files === undefined || files.length > 0,
-        materialize: verifiedDmFiles(options, dm),
-        reply: slackReply(web, channel, thread, () => options.current?.(installation)),
+        ...(fromOwner
+          ? ownerPrompts(options, channel, thread, privatePeer)
+          : { offerGitHubLogin: undefined, replyWithButton: undefined }),
+        ...receivedFiles(options, { input, origin, files }),
       },
     );
     await ack();
-  };
+  });
 }
-interface SlashListenerOptions extends Pick<
-  ActionListenerOptions,
-  "web" | "capture" | "installation"
-> {
-  slash: PersonalSlashRouting;
-  botUser: string;
-  current: SlackReceiptTransport["current"];
-}
-function slashListener({
-  slash,
-  web,
-  installation,
-  botUser,
-  current,
-  capture,
-}: SlashListenerOptions) {
+
+function personalSlashListener(
+  { transport: { web, current }, installation, botUser, capture }: ReceiptListeners,
+  slash: PersonalSlashRouting,
+) {
+  const active = () => current?.(installation);
   return async (args: SlackSocketEventArgs) => {
     const { body, envelope_id } = args;
-    const entry = isRecord(body) ? personalSlashCommand(body.command) : undefined;
+    if (!isRecord(body)) return slash.ordinary(args);
+    const entry = personalSlashCommand(body.command);
     if (!entry) return slash.ordinary(args);
-    if (!isRecord(body)) return args.ack();
     const { team_id, channel_id: channel, user_id: user, trigger_id, text } = body;
     if (entry.name === "login" && typeof channel === "string" && /^[CG]/.test(channel))
       return slash.ordinary(args);
     await args.ack();
     if (
       team_id !== installation ||
-      !current?.(installation) ||
+      !active() ||
       typeof channel !== "string" ||
       !channel.startsWith("D") ||
       typeof user !== "string" ||
@@ -818,7 +694,7 @@ function slashListener({
     )
       return;
     const peer = await verifiedPeer({ web, installation, channel });
-    if (peer !== user || !current(installation)) return;
+    if (peer !== user || !active()) return;
     const occurrence =
       "slack:slash:" +
       createHash("sha256")
@@ -828,40 +704,17 @@ function slashListener({
     const command =
       "/" + entry.name + (entry.slackRoute?.includeText && text?.trim() ? " " + text.trim() : "");
     await capture(
-      {
-        office: { platform: "slack", conversationId: channel },
-        installation,
-        user,
-        peer,
-        kind: "direct",
-        occurrence,
-        origin: "own_message",
-      },
+      { channel, peer, occurrence, origin: "own_message" },
       {
         text: command,
         thread: null,
-        materialize: async () => [],
-        reply: slackReply(web, channel, null, () => current?.(installation)),
       },
     );
   };
 }
-export async function listenSlackReceipts({
-  socket,
-  web,
-  installIntake,
-  installHost,
-  handoffs,
-  slash,
-  download,
-  current,
-  ordinaryChannel,
-  ordinaryAction,
-  workSignal,
-  stream,
-  renderReply,
-  messagingInfo,
-}: SlackReceiptTransport) {
+
+export async function listenSlackReceipts(transport: SlackReceiptTransport) {
+  const { web, installIntake, installHost, current, ordinaryAction } = transport;
   const auth = await web.auth.test();
   const installation = auth.team_id;
   const botUser = auth.user_id;
@@ -871,63 +724,62 @@ export async function listenSlackReceipts({
     installHost && ordinaryAction && current
       ? installConfirmation(installHost, web.chat, () => current(installation))
       : undefined;
-  const facts = new WeakMap<VerifiedInteraction, EdgeFacts>();
-  const receipts: MessageListenerOptions["receipts"] = new WeakMap();
-  const enter = installIntake?.((actual) => {
-    const r = receipts.get(actual);
-    return r && current?.(r.installation) ? r : undefined;
-  });
-  const deliveries = new WeakMap<VerifiedInteraction, Delivery>();
+  const interactions = new WeakMap<
+    VerifiedInteraction,
+    { facts: EdgeFacts; delivery: NativeDelivery }
+  >();
+  const intake = bindSlackIntake(installIntake, current);
   let installed = false;
   return Object.freeze({
-    recovery: {
-      ...slackRecovery(installation, { web, current, workSignal, renderReply, stream }),
-      messagingInfo,
-    },
-    evidence: (handle: VerifiedInteraction) => facts.get(handle),
-    delivery: (handle: VerifiedInteraction) => deliveries.get(handle),
+    recovery: slackRecovery(installation, transport),
+    evidence: (handle: VerifiedInteraction) => interactions.get(handle)?.facts,
+    delivery: (handle: VerifiedInteraction) => interactions.get(handle)?.delivery,
     install(receive: (handle: VerifiedInteraction) => Promise<void>) {
       if (installed) throw new Error("Listener already installed");
       installed = true;
-      const capture: ActionListenerOptions["capture"] = async (f, delivery) => {
+      const capture: CaptureDirect = async (
+        { channel, peer, occurrence, origin, click },
+        delivery,
+      ) => {
         const h = Object.freeze({}) as VerifiedInteraction;
-        facts.set(h, Object.freeze({ ...f, office: Object.freeze(f.office) }));
-        deliveries.set(h, Object.freeze(delivery));
+        const facts: EdgeFacts = Object.freeze({
+          office: Object.freeze({ platform: "slack", conversationId: channel }),
+          installation,
+          user: peer,
+          peer,
+          kind: "direct",
+          occurrence,
+          origin,
+          ...(click === undefined ? {} : { click }),
+        });
+        const { thread } = delivery;
+        const action = origin === "owner_action";
+        const reply = slackReply(
+          web,
+          channel,
+          thread,
+          action ? undefined : () => current?.(installation),
+        );
+        const ephemeral = async (text: string) => {
+          await web.chat.postEphemeral?.({
+            channel,
+            user: peer,
+            thread_ts: thread ?? undefined,
+            text,
+          });
+        };
+        interactions.set(h, {
+          facts,
+          delivery: Object.freeze({
+            ...delivery,
+            materialize: delivery.materialize ?? (async () => []),
+            ...(action ? { ephemeral } : {}),
+            reply,
+          }),
+        });
         await receive(h);
       };
-      if (slash)
-        socket.on(
-          "slash_commands",
-          slashListener({ slash, web, installation, botUser, current, capture }),
-        );
-      if (ordinaryAction) {
-        const listener = ownerActionListener({
-          web,
-          installation,
-          approvals,
-          handoffs,
-          current,
-          ordinary: ordinaryAction,
-          capture,
-        });
-        socket.on("block_actions", listener);
-        socket.on("interactive", listener);
-      }
-      socket.on(
-        "message",
-        messageListener({
-          web,
-          enter,
-          receipts,
-          approvals,
-          download,
-          current,
-          ordinaryChannel,
-          installation,
-          botUser,
-          capture,
-        }),
-      );
+      installReceiptListeners({ transport, installation, botUser, approvals, intake, capture });
     },
   });
 }

@@ -58,6 +58,7 @@ const SENSITIVE_KEYS = new Set([
 const ABSOLUTE_PATH_PATTERN = /(?:(?<![A-Za-z0-9:/])\/(?!\/)[^\s"'`<>]+|[A-Za-z]:\\[^\s"'`<>]+)/g;
 
 import type {
+  DiagnosticBreadcrumb,
   ReportUserFacingErrorOptions,
   SentryAttributionAttributes,
   SentryRunScopeContext,
@@ -148,41 +149,10 @@ export function closeSentry(timeoutMs: number): Promise<boolean> {
   return Sentry.close(timeoutMs);
 }
 
-export function recordSentryCounter(
-  name: string,
-  value: number,
-  attributes: SentryAttributionAttributes,
-): void {
-  Sentry.metrics.count(name, value, { attributes });
-}
-
-interface SentryMetricOptions {
-  unit?: string;
-  attributes: SentryAttributionAttributes;
-}
-
-export function recordSentryDistribution(
-  name: string,
-  value: number,
-  options: SentryMetricOptions,
-): void {
-  Sentry.metrics.distribution(name, value, options);
-}
-
-export function recordSentryGauge(name: string, value: number, options: SentryMetricOptions): void {
-  Sentry.metrics.gauge(name, value, options);
-}
-
-interface AddSentryBreadcrumbOptions {
-  category?: string;
-  level?: "info" | "warning";
-  log?: boolean;
-}
-
 export function addSentryBreadcrumb(
   message: string,
   data?: Record<string, unknown>,
-  options: AddSentryBreadcrumbOptions = {},
+  options: Partial<DiagnosticBreadcrumb> = {},
 ): void {
   if (options.log) Sentry.logger.info(message, data);
   Sentry.addBreadcrumb({
@@ -207,7 +177,7 @@ function setOptionalTag(scope: Scope, key: string, value: string | undefined): v
 export function createRunScopeAttributes(
   context: SentryRunScopeContext,
 ): SentryAttributionAttributes {
-  return definedAttributes({
+  const attributes = {
     conversation_id: context.conversationId,
     channel_id: context.conversationId,
     session_key: context.sessionKey,
@@ -218,7 +188,12 @@ export function createRunScopeAttributes(
     thread_id: context.threadTs,
     provider: context.provider,
     model: context.model,
-  });
+  };
+  return Object.fromEntries(
+    Object.entries(attributes).flatMap(([key, value]) =>
+      value === undefined ? [] : [[key, value] as const],
+    ),
+  );
 }
 
 export function applyRunScope(scope: Scope, context: SentryRunScopeContext): void {
@@ -243,22 +218,12 @@ export function applyRunScope(scope: Scope, context: SentryRunScopeContext): voi
   });
 }
 
-function definedAttributes(
-  attributes: Record<string, string | number | boolean | undefined>,
-): SentryAttributionAttributes {
-  return Object.fromEntries(
-    Object.entries(attributes).filter(
-      (entry): entry is [string, string | number | boolean] => entry[1] !== undefined,
-    ),
-  );
-}
-
 export function sanitizeEvent<T extends Event>(event: T, _hint?: EventHint): T | null {
   const sanitized: T = {
     ...event,
     breadcrumbs: event.breadcrumbs
-      ?.map((breadcrumb) => sanitizeBreadcrumb(breadcrumb))
-      .filter((breadcrumb): breadcrumb is Breadcrumb => breadcrumb !== null),
+      ?.map(sanitizeBreadcrumb)
+      .filter((breadcrumb) => breadcrumb !== null),
     extra: sanitizeValue(event.extra) as T["extra"],
     contexts: sanitizeValue(event.contexts) as T["contexts"],
     request: sanitizeRequest(event.request),
@@ -329,10 +294,13 @@ export function sanitizeValue(value: unknown, key?: string, depth = 0): unknown 
   }
 
   if (typeof value === "object") {
-    const entries = Object.entries(value as Record<string, unknown>).map(
-      ([entryKey, entryValue]) => [entryKey, sanitizeValue(entryValue, entryKey, depth + 1)],
+    const entries: [string, unknown][] = Object.entries(value);
+    return Object.fromEntries(
+      entries.map(([entryKey, entryValue]) => [
+        entryKey,
+        sanitizeValue(entryValue, entryKey, depth + 1),
+      ]),
     );
-    return Object.fromEntries(entries);
   }
 
   return value;
@@ -363,7 +331,7 @@ function summarizeValue(value: unknown, key?: string): string {
     return `[Redacted ${label}; items=${value.length}]`;
   }
   if (value && typeof value === "object") {
-    return `[Redacted ${label}; keys=${Object.keys(value as Record<string, unknown>).length}]`;
+    return `[Redacted ${label}; keys=${Object.keys(value).length}]`;
   }
   return `[Redacted ${label}]`;
 }

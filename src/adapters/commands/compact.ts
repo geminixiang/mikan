@@ -1,22 +1,22 @@
-import { slashForms, matchCommand } from "./manifest.js";
+import { commandMatcher } from "./manifest.js";
 import type { CommandContext, CommandHandler } from "./types.js";
 import { replySummary } from "./utils.js";
 import { ComputerProvisioningFailure } from "../../sandbox/provisioning-failure.js";
 
-const COMPACT_COMMANDS = slashForms("compact");
+const matchCompact = commandMatcher("compact");
 const TITLE = "Compact";
 
 export class CompactCommandHandler implements CommandHandler {
   async tryHandle(context: CommandContext): Promise<boolean> {
-    const matched = matchCommand(context.commandText, COMPACT_COMMANDS);
-    if (!matched) return false;
+    const args = matchCompact(context.commandText);
+    if (!args) return false;
 
     if (!context.services.runtime) {
       await replySummary(context, TITLE, ["Compact is not configured correctly on the server."]);
       return true;
     }
 
-    const instructions = matched.args.join(" ").trim() || undefined;
+    const instructions = args.join(" ") || undefined;
     let compactReturned = false;
     try {
       const outcome = await context.services.runtime.handleCompactCommand({
@@ -37,17 +37,12 @@ export class CompactCommandHandler implements CommandHandler {
           : ["Nothing to compact yet; the conversation is still short."],
       );
     } catch (error) {
-      if (compactReturned) {
-        await replySummary(context, TITLE, ["Could not send the compact result."]);
-      } else if (error instanceof ComputerProvisioningFailure) {
-        await replySummary(context, TITLE, [
-          `Could not compact: ${ComputerProvisioningFailure.notice}`,
-        ]);
-      } else {
-        await replySummary(context, TITLE, [
-          "Could not compact the conversation. If a run is in progress, wait for it to finish before trying again.",
-        ]);
-      }
+      const message = compactReturned
+        ? "Could not send the compact result."
+        : error instanceof ComputerProvisioningFailure
+          ? `Could not compact: ${ComputerProvisioningFailure.notice}`
+          : "Could not compact the conversation. If a run is in progress, wait for it to finish before trying again.";
+      await replySummary(context, TITLE, [message]);
     }
     return true;
   }

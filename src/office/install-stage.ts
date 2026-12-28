@@ -1,13 +1,11 @@
+import * as disk from "../infrastructure/directory-descriptor.js";
 import { createHash } from "node:crypto";
 import {
   closeSync,
-  constants,
   fstatSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
-  openSync,
-  readSync,
   readdirSync,
   renameSync,
   rmSync,
@@ -22,7 +20,6 @@ import {
   pinDirectoryNoFollow,
   readTextFileNoFollowIfExists,
 } from "../file-guards.js";
-import { descriptorDirectory } from "../infrastructure/directory-descriptor.js";
 import type { PinnedDirectory } from "../infrastructure/types.js";
 import * as log from "../log.js";
 import { errorCode, isRecord } from "../unknown-values.js";
@@ -69,25 +66,16 @@ function descend(officeDir: string, parts: readonly string[]) {
   return dir;
 }
 function readRegular(path: string, maxBytes: number) {
-  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-  try {
+  return disk.withReader(path, (fd) => {
     const before = fstatSync(fd);
     if (!before.isFile() || before.nlink !== 1 || before.size > maxBytes)
       throw Error("Unsafe install input");
-    const bytes = Buffer.alloc(before.size);
-    let offset = 0;
-    while (offset < bytes.length) {
-      const count = readSync(fd, bytes, offset, bytes.length - offset, offset);
-      if (!count) throw Error("Truncated install input");
-      offset += count;
-    }
+    const bytes = disk.readExact(fd, before.size, "Truncated install input");
     const after = fstatSync(fd);
     if (after.size !== before.size || after.mtimeMs !== before.mtimeMs)
       throw Error("Unstable install input");
     return bytes;
-  } finally {
-    closeSync(fd);
-  }
+  });
 }
 const sha256 = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
 function readProject(project: PinnedDirectory, manager: InstallManager): InstallInputs {
@@ -96,15 +84,18 @@ function readProject(project: PinnedDirectory, manager: InstallManager): Install
   const lock = readRegular(project.pathOf(layout.lock), lockBytes);
   return { manifest, lock, manifestDigest: sha256(manifest), digest: sha256(lock) };
 }
-export function readInstallInputs(officeDir: string, directory: string, manager: InstallManager) {
+function openProject(officeDir: string, directory: string) {
   const parts = segments(directory);
-  if (!parts) return "inputs-unavailable";
-  let project: PinnedDirectory;
+  if (!parts) return undefined;
   try {
-    project = descend(officeDir, parts);
+    return descend(officeDir, parts);
   } catch {
-    return "inputs-unavailable";
+    return undefined;
   }
+}
+export function readInstallInputs(officeDir: string, directory: string, manager: InstallManager) {
+  const project = openProject(officeDir, directory);
+  if (!project) return "inputs-unavailable";
   try {
     if (lstatSync(project.pathOf(installLayout[manager].output), { throwIfNoEntry: false }))
       return "target-exists";
@@ -164,14 +155,8 @@ interface StageOptions {
 function publish(dir: string, officeDir: string, options: StageOptions): PublishOutcome {
   const { manager, inputs, directory, office } = options;
   const { output } = installLayout[manager];
-  const parts = segments(directory);
-  if (!parts) return "project-moved";
-  let project: PinnedDirectory;
-  try {
-    project = descend(officeDir, parts);
-  } catch {
-    return "project-moved";
-  }
+  const project = openProject(officeDir, directory);
+  if (!project) return "project-moved";
   try {
     let live: InstallInputs;
     try {
@@ -208,10 +193,10 @@ export function openInstallStage(options: StageOptions) {
   mkdirSync(base, { recursive: true, mode: 0o700 });
   if (!lstatSync(base).isDirectory()) throw Error("Unsafe install staging root");
   const dir = mkdtempSync(join(base, stagePrefix));
-  const [approved, candidate, scratch] = ["inputs", "candidate", "scratch"].map((name) => {
-    mkdirSync(join(dir, name), { mode: 0o755 });
-    return join(dir, name);
-  }) as [string, string, string];
+  const approved = join(dir, "inputs");
+  const candidate = join(dir, "candidate");
+  const scratch = join(dir, "scratch");
+  for (const path of [approved, candidate, scratch]) mkdirSync(path, { mode: 0o755 });
   writeFileSync(join(approved, layout.manifest), inputs.manifest, { mode: 0o444, flag: "wx" });
   writeFileSync(join(approved, layout.lock), inputs.lock, { mode: 0o444, flag: "wx" });
   mkdirSync(join(approved, layout.output));
@@ -285,13 +270,13 @@ const skipped = new Set(["ENOENT", "ENOTDIR", "ELOOP"]);
 async function overLimit(dir: string, limit: InstallLimit, seen: InstallLimit): Promise<boolean> {
   let fd: number;
   try {
-    fd = openSync(dir, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+    fd = disk.openDirectory(dir);
   } catch (error) {
     if (skipped.has(errorCode(error) ?? "")) return false;
     throw error;
   }
   try {
-    const pinned = descriptorDirectory(fd);
+    const pinned = disk.descriptorDirectory(fd);
     for await (const entry of await opendir(pinned)) {
       const child = join(pinned, entry.name);
       if (++seen.entries > limit.entries) return true;

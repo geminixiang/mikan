@@ -1,18 +1,21 @@
-import type { OfficeAddress, ScheduleScan } from "../office/types.js";
+import { createHash, randomUUID } from "node:crypto";
+import type { bindSchedulePublication } from "../office/registered-file.js";
+import type { BoundEventFiles, OfficeAddress } from "../office/types.js";
 
 import type {
   EventPayload,
   EventRecord,
   EventStore,
   EventScheduleSink,
-  EventFilePayload,
+  EventScan,
+  RegisteredEventFile,
   EventPayloadInput,
 } from "./types.js";
 
 import { Cron } from "croner";
 import { errorMessage } from "../unknown-values.js";
-import { type Static, Type } from "typebox";
-import { parseJsonSchemaValue } from "../file-guards.js";
+import { Type } from "typebox";
+import { optionalFields, parseJsonSchemaValue } from "../file-guards.js";
 
 export const EventTypeSchema = Type.Union([
   Type.Literal("immediate"),
@@ -20,32 +23,22 @@ export const EventTypeSchema = Type.Union([
   Type.Literal("periodic"),
 ]);
 
-const EventFileSchema = Type.Object({
-  personalSchedule: Type.Optional(Type.Boolean()),
-  registrationId: Type.Optional(Type.String({ minLength: 1 })),
-  type: Type.Optional(EventTypeSchema),
-  platform: Type.Optional(Type.String()),
-  conversationId: Type.Optional(Type.String()),
-  conversationKind: Type.Optional(Type.Union([Type.Literal("direct"), Type.Literal("shared")])),
-  userId: Type.Optional(Type.String()),
-  text: Type.Optional(Type.String()),
-  at: Type.Optional(Type.String()),
-  schedule: Type.Optional(Type.String()),
-  timezone: Type.Optional(Type.String()),
+const EventFileSchema = optionalFields({
+  personalSchedule: Type.Boolean(),
+  registrationId: Type.String({ minLength: 1 }),
+  type: EventTypeSchema,
+  platform: Type.String(),
+  conversationId: Type.String(),
+  conversationKind: Type.Union([Type.Literal("direct"), Type.Literal("shared")]),
+  userId: Type.String(),
+  text: Type.String(),
+  at: Type.String(),
+  schedule: Type.String(),
+  timezone: Type.String(),
 });
 
-type EventFileData = Static<typeof EventFileSchema>;
-
 const ISO_TIMESTAMP_WITH_OFFSET =
-  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(Z|[+-](\d{2}):(\d{2}))$/;
-
-function daysInMonth(year: number, month: number): number {
-  if (month === 2) {
-    const leapYear = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
-    return leapYear ? 29 : 28;
-  }
-  return month === 4 || month === 6 || month === 9 || month === 11 ? 30 : 31;
-}
+  /^(\d{4}-\d{2}-\d{2})T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/;
 
 export function validateEventFilename(filename: string): string {
   const trimmed = filename.trim();
@@ -62,35 +55,10 @@ export function validateEventFilename(filename: string): string {
 }
 
 function isValidIsoTimestampWithOffset(value: string): boolean {
-  const match = ISO_TIMESTAMP_WITH_OFFSET.exec(value);
-  if (!match) return false;
-
-  const year = Number(match[1]);
-  const month = Number(match[2]);
-  const day = Number(match[3]);
-  const hour = Number(match[4]);
-  const minute = Number(match[5]);
-  const second = match[6] === undefined ? 0 : Number(match[6]);
-  const offsetHour = match[8] === undefined ? 0 : Number(match[8]);
-  const offsetMinute = match[9] === undefined ? 0 : Number(match[9]);
-
-  return (
-    month >= 1 &&
-    month <= 12 &&
-    day >= 1 &&
-    day <= daysInMonth(year, month) &&
-    hour >= 0 &&
-    hour <= 23 &&
-    minute >= 0 &&
-    minute <= 59 &&
-    second >= 0 &&
-    second <= 59 &&
-    offsetHour >= 0 &&
-    offsetHour <= 23 &&
-    offsetMinute >= 0 &&
-    offsetMinute <= 59 &&
-    Number.isFinite(Date.parse(value))
-  );
+  const date = ISO_TIMESTAMP_WITH_OFFSET.exec(value)?.[1];
+  if (!date || !Number.isFinite(Date.parse(value))) return false;
+  const midnight = new Date(`${date}T00:00:00Z`);
+  return Number.isFinite(midnight.getTime()) && midnight.toISOString().startsWith(date);
 }
 
 const EVENT_RUN_ID_PREFIX = "event:";
@@ -108,94 +76,63 @@ export function eventRunName(id: string): string | undefined {
   return id.slice(EVENT_RUN_ID_PREFIX.length).split(":")[0] || undefined;
 }
 
-export function parseEventPayload(content: string, filename: string): EventFilePayload {
+export function parseEventPayload(content: string, filename: string): EventPayload {
   return parseStoredEvent(content, filename).payload;
 }
 export function parseStoredEvent(content: string, filename: string) {
-  const data: EventFileData = parseJsonSchemaValue(content, EventFileSchema, (detail, kind) =>
+  const data = parseJsonSchemaValue(content, EventFileSchema, (detail, kind) =>
     kind === "shape"
       ? `Expected top-level JSON object in ${filename}`
       : `Malformed event file ${filename}: ${detail}`,
   );
-  return {
-    personalSchedule: data.personalSchedule === true,
-    registrationId: data.registrationId,
-    payload: normalizeEvent(data, filename),
-  };
-}
-function normalizeEvent(data: EventFileData, filename: string): EventFilePayload {
-  const { type, conversationId, text } = data;
-
+  const { type, conversationId, text, platform, conversationKind, userId, at, schedule, timezone } =
+    data;
   if (!type || !conversationId || !text) {
     throw new Error(`Missing required fields (type, conversationId, text) in ${filename}`);
   }
-
-  const base = {
-    platform: data.platform,
-    conversationId,
-    conversationKind: data.conversationKind,
-    userId: data.userId,
-    text,
+  return {
+    personalSchedule: data.personalSchedule === true,
+    registrationId: data.registrationId,
+    payload: eventPayload(
+      { type, conversationId, text, platform, conversationKind, userId, at, schedule, timezone },
+      filename,
+    ),
   };
+}
 
+export function buildEventPayload(input: EventPayloadInput): EventPayload {
+  return eventPayload(input);
+}
+
+function eventPayload(input: EventPayloadInput, filename?: string): EventPayload {
+  const { platform, conversationId, conversationKind, userId, text } = input;
+  const base = { platform, conversationId, conversationKind, userId, text };
+  const type = input.type;
+  const missing = (field: string) =>
+    new Error(
+      filename === undefined
+        ? `\`${field}\` is required for ${type} events`
+        : `Missing '${field}' field for ${type} event in ${filename}`,
+    );
   switch (type) {
     case "immediate":
       return { type, ...base };
-
-    case "one-shot":
-      if (typeof data.at !== "string" || data.at.length === 0) {
-        throw new Error(`Missing 'at' field for one-shot event in ${filename}`);
-      }
-      if (!isValidIsoTimestampWithOffset(data.at)) {
+    case "one-shot": {
+      if (!input.at) throw missing("at");
+      if (!isValidIsoTimestampWithOffset(input.at)) {
         throw new Error(
-          `Invalid 'at' field for one-shot event in ${filename}: expected a valid ISO 8601 timestamp with UTC offset`,
+          filename === undefined
+            ? "`at` must be a valid ISO 8601 timestamp with UTC offset"
+            : `Invalid 'at' field for one-shot event in ${filename}: expected a valid ISO 8601 timestamp with UTC offset`,
         );
       }
-      return { type, ...base, at: data.at };
-
-    case "periodic":
-      if (typeof data.schedule !== "string" || data.schedule.length === 0) {
-        throw new Error(`Missing 'schedule' field for periodic event in ${filename}`);
-      }
-      if (typeof data.timezone !== "string" || data.timezone.length === 0) {
-        throw new Error(`Missing 'timezone' field for periodic event in ${filename}`);
-      }
-      return { type, ...base, schedule: data.schedule, timezone: data.timezone };
-  }
-}
-
-export function buildEventPayload(input: EventPayloadInput): EventFilePayload {
-  const base = {
-    platform: input.platform,
-    conversationId: input.conversationId,
-    conversationKind: input.conversationKind,
-    userId: input.userId,
-    text: input.text,
-  };
-
-  switch (input.type) {
-    case "immediate":
-      return { type: "immediate", ...base };
-
-    case "one-shot": {
-      if (!input.at) {
-        throw new Error("`at` is required for one-shot events");
-      }
-      if (!isValidIsoTimestampWithOffset(input.at)) {
-        throw new Error("`at` must be a valid ISO 8601 timestamp with UTC offset");
-      }
-      return { type: "one-shot", ...base, at: input.at };
+      return { type, ...base, at: input.at };
     }
-
     case "periodic":
-      if (!input.schedule) {
-        throw new Error("`schedule` is required for periodic events");
-      }
-      if (!input.timezone) {
-        throw new Error("`timezone` is required for periodic events");
-      }
-      upcomingRuns(input.schedule, input.timezone, 1);
-      return { type: "periodic", ...base, schedule: input.schedule, timezone: input.timezone };
+      if (!input.schedule) throw missing("schedule");
+      if (!input.timezone) throw missing("timezone");
+      if (filename === undefined) upcomingRuns(input.schedule, input.timezone, 1);
+      return { type, ...base, schedule: input.schedule, timezone: input.timezone };
   }
 }
 
@@ -248,45 +185,33 @@ export function upcomingRuns(schedule: string, timezone: string, count: number):
   }
 }
 
-import type { BoundEventFiles } from "../office/types.js";
-import type { RegisteredEventFile } from "./types.js";
-import { createHash, randomUUID } from "node:crypto";
-
 type PrivateTiming =
   | { text: string; at: string }
   | { text: string; cron: string; timezone: string };
-type PrivateScheduleScan = ScheduleScan<{
-  address: OfficeAddress;
-  record: { filename: string; file: RegisteredEventFile };
-}>;
+type PublishedSchedule = Pick<RegisteredEventFile, "current" | "content" | "identity">;
 interface PrivateScheduleFilesOptions {
-  bind: (
-    lookup: (
-      record: object,
-    ) => { office: OfficeAddress; owner: string; peer: string; installation: string } | undefined,
-  ) => (record: object) => {
-    address: OfficeAddress;
-    publish(
-      name: string,
-      content: string,
-    ): { current(): boolean; content: string; identity: string };
-  };
+  bind: ReturnType<typeof bindSchedulePublication<PublishedSchedule>>;
   recover: {
-    (): PrivateScheduleScan;
-    forRegisteredTick(): PrivateScheduleScan;
+    (): EventScan;
+    forRegisteredTick(): EventScan;
   };
 }
-const scheduleKey = (platform: string, office: string, id: string, identity: string) =>
-  JSON.stringify([platform, office, id, identity]);
+function scheduleKey(address: OfficeAddress, id: string, identity: string) {
+  return JSON.stringify([address.platform, address.conversationId, id, identity]);
+}
+function personalScheduleFilename(registrationId: string): string {
+  return `work-${registrationId}.json`;
+}
+
 export function personalScheduleFiles({ bind, recover }: PrivateScheduleFilesOptions) {
   return (lookup: Parameters<typeof bind>[0]) => {
     const forWork = bind(lookup);
     return {
       register(record: object, timing: PrivateTiming) {
         const binding = forWork(record);
-        const { platform, conversationId: office } = binding.address;
-        const registrationId = randomUUID(),
-          name = `work-${registrationId}.json`;
+        const { address } = binding;
+        const registrationId = randomUUID();
+        const name = personalScheduleFilename(registrationId);
         const payload =
           "at" in timing
             ? { type: "one-shot", at: timing.at }
@@ -294,8 +219,8 @@ export function personalScheduleFiles({ bind, recover }: PrivateScheduleFilesOpt
         const content =
           JSON.stringify({
             ...payload,
-            platform,
-            conversationId: office,
+            platform: address.platform,
+            conversationId: address.conversationId,
             conversationKind: "direct",
             text: timing.text,
             personalSchedule: true,
@@ -304,7 +229,7 @@ export function personalScheduleFiles({ bind, recover }: PrivateScheduleFilesOpt
         const file = binding.publish(name, content);
         if (!file.current() || file.content !== content)
           throw new Error("Schedule registration changed");
-        return scheduleKey(platform, office, registrationId, file.identity);
+        return scheduleKey(address, registrationId, file.identity);
       },
       recover(phase?: "tick") {
         const definitions = new Map<string, PrivateTiming & { current(): boolean }>();
@@ -322,7 +247,7 @@ export function personalScheduleFiles({ bind, recover }: PrivateScheduleFilesOpt
           if (
             !personalSchedule ||
             !registrationId ||
-            filename !== `work-${registrationId}.json` ||
+            filename !== personalScheduleFilename(registrationId) ||
             payload.platform !== address.platform ||
             payload.conversationId !== address.conversationId ||
             payload.conversationKind !== "direct" ||
@@ -334,10 +259,11 @@ export function personalScheduleFiles({ bind, recover }: PrivateScheduleFilesOpt
             payload.type === "one-shot"
               ? { at: payload.at }
               : { cron: payload.schedule, timezone: payload.timezone };
-          definitions.set(
-            scheduleKey(address.platform, address.conversationId, registrationId, file.identity),
-            { ...timing, text: payload.text, current: file.current },
-          );
+          definitions.set(scheduleKey(address, registrationId, file.identity), {
+            ...timing,
+            text: payload.text,
+            current: file.current,
+          });
         }
         return definitions;
       },
@@ -349,9 +275,9 @@ const issuingEvents = new WeakMap<
   { address: OfficeAddress; registrationId: string; file: RegisteredEventFile }
 >();
 export function takeEventRegistration(record: EventRecord) {
-  const address = issuingEvents.get(record);
+  const registration = issuingEvents.get(record);
   issuingEvents.delete(record);
-  return address;
+  return registration;
 }
 export class OfficeEventStore implements EventStore {
   readonly address: OfficeAddress;
@@ -394,11 +320,13 @@ export class OfficeEventStore implements EventStore {
         }
         const payload = record?.payload ?? null;
         if (record?.personalSchedule) {
-          const { platform, conversationId } = this.address;
-          if (!record.registrationId || filename !== `work-${record.registrationId}.json`)
+          if (
+            !record.registrationId ||
+            filename !== personalScheduleFilename(record.registrationId)
+          )
             return [];
           nextRun = this.pendingSchedule?.(
-            scheduleKey(platform, conversationId, record.registrationId, file.identity),
+            scheduleKey(this.address, record.registrationId, file.identity),
           );
           if (!nextRun) return [];
         }
@@ -426,8 +354,7 @@ export class OfficeEventStore implements EventStore {
     });
   }
 
-  private record(filename: string) {
-    const name = validateEventFilename(filename);
+  private readRecord(name: string) {
     try {
       return this.records.read(name);
     } catch (err) {
@@ -438,7 +365,7 @@ export class OfficeEventStore implements EventStore {
   }
   async read(filename: string) {
     const name = validateEventFilename(filename),
-      file = this.record(name);
+      file = this.readRecord(name);
     return {
       filename: name,
       payload: parseEventPayload(file.content, name),
@@ -449,12 +376,12 @@ export class OfficeEventStore implements EventStore {
   async update(filename: string, payload: EventPayload) {
     const name = validateEventFilename(filename);
     this.assertOwnPayload(payload);
-    const previous = this.record(name);
+    const previous = this.readRecord(name);
     return this.writeRecord(name, payload, previous);
   }
   async delete(filename: string) {
     const name = validateEventFilename(filename),
-      file = this.record(name);
+      file = this.readRecord(name);
     this.scheduler?.cancelRecord(this.address, name);
     file.retire();
   }

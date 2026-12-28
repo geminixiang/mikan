@@ -1,6 +1,9 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { resolveLinkBaseUrl } from "../../env-manifest.js";
+import { isRecord } from "../../unknown-values.js";
+
 import { PRODUCT_NAME } from "../messages.js";
+import type { PortalShellOptions, PortalErrorOptions } from "./types.js";
 
 export function escapeHtml(value: string): string {
   return value.replace(
@@ -32,15 +35,11 @@ export async function readJsonBody(
 
   try {
     const parsed: unknown = JSON.parse(data);
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      throw new Error("JSON body must be an object");
-    }
-    return parsed as Record<string, unknown>;
-  } catch {
-    res.writeHead(400, { "Content-Type": "application/json" });
-    res.end(JSON.stringify({ error: "Invalid JSON" }));
-    return null;
-  }
+    if (isRecord(parsed)) return parsed;
+  } catch {}
+  res.writeHead(400, { "Content-Type": "application/json" });
+  res.end(JSON.stringify({ error: "Invalid JSON" }));
+  return null;
 }
 
 export function jsonResponse(res: ServerResponse, status: number, body: unknown): void {
@@ -74,58 +73,51 @@ export function readRawBody(
       }
       chunks.push(chunk);
     });
-    req.on("end", () => {
+    const finish = () => {
       if (!tooLarge) resolve(Buffer.concat(chunks).toString("utf8"));
-    });
-    req.on("error", () => {
-      if (!tooLarge) resolve(Buffer.concat(chunks).toString("utf8"));
-    });
+    };
+    req.on("end", finish);
+    req.on("error", finish);
   });
 }
 
-import type { PortalShellOptions } from "./types.js";
-import type { StatusPageOptions } from "./types.js";
+export function writePortalPage(res: ServerResponse, status: number, render: () => string): void {
+  const headers: Record<string, string> = { "Content-Type": "text/html; charset=utf-8" };
+  if (status === 200) headers["Cache-Control"] = "no-store";
+  res.writeHead(status, headers);
+  res.end(render());
+}
 
-type PortalView = "admin" | "session" | "vault";
+type PortalView = PortalShellOptions["activeView"];
 
-const NAV_ICONS: Record<PortalView, { label: string; svg: string }> = {
-  admin: {
-    label: "Admin",
-    svg: `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <circle cx="12" cy="12" r="3"/>
-      <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
-    </svg>`,
-  },
-  session: {
-    label: "Session",
-    svg: `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/>
-    </svg>`,
-  },
-  vault: {
-    label: "Vault",
-    svg: `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/>
-      <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
-    </svg>`,
-  },
+const ICONS = {
+  settings: `<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>`,
+  workspace: `<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>`,
+  skills: `<path d="M4 19.5V5a2 2 0 0 1 2-2h11a1 1 0 0 1 1 1v14"/><path d="M6 17h13v4H6.5A2.5 2.5 0 0 1 4 18.5v0A2.5 2.5 0 0 1 6.5 16H20"/>`,
+  vault: `<rect x="3" y="11" width="18" height="10" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>`,
+  events: `<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>`,
+  session: `<path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/>`,
+  navVault: `<rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>`,
 };
 
-function renderNav(activeView: PortalView, navLinks: Partial<Record<PortalView, string>>): string {
-  const views: PortalView[] = ["admin", "session", "vault"];
-  const buttons = views.map((view) => {
-    const meta = NAV_ICONS[view];
-    const isActive = view === activeView;
-    const href = navLinks[view];
-    const baseClass = `view-nav-btn${isActive ? " active" : ""}${!href && !isActive ? " disabled" : ""}`;
-    const attrs = `data-view="${view}" aria-label="${escapeHtml(meta.label)}" data-tooltip="${escapeHtml(meta.label)}"`;
-    if (href && !isActive) {
-      return `<a class="${baseClass}" href="${escapeHtml(href)}" ${attrs}>${meta.svg}</a>`;
-    }
-    if (isActive) {
-      return `<span class="${baseClass}" aria-current="page" ${attrs}>${meta.svg}</span>`;
-    }
-    return `<span class="${baseClass}" aria-disabled="true" ${attrs} data-tooltip="${escapeHtml(meta.label)} (no token)">${meta.svg}</span>`;
+export function portalIcon(icon: keyof typeof ICONS, placement: "rail" | "nav"): string {
+  const nav = placement === "nav";
+  const size = nav ? 20 : 18;
+  return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="${nav ? 1.8 : 1.6}" stroke-linecap="round" stroke-linejoin="round"${nav ? ' aria-hidden="true"' : ""}>${ICONS[icon]}</svg>`;
+}
+
+const NAV_ICONS: Record<PortalView, { label: string; svg: string }> = {
+  admin: { label: "Admin", svg: portalIcon("settings", "nav") },
+  session: { label: "Session", svg: portalIcon("session", "nav") },
+  vault: { label: "Vault", svg: portalIcon("navVault", "nav") },
+};
+
+function renderNav(activeView: PortalView): string {
+  const buttons = Object.entries(NAV_ICONS).map(([view, { label, svg }]) => {
+    const attrs = `data-view="${view}" aria-label="${label}" data-tooltip="${label}"`;
+    return view === activeView
+      ? `<span class="view-nav-btn active" aria-current="page" ${attrs}>${svg}</span>`
+      : `<span class="view-nav-btn disabled" aria-disabled="true" ${attrs}>${svg}</span>`;
   });
   return `<nav class="floating-view-nav" aria-label="Primary views">${buttons.join("")}</nav>`;
 }
@@ -135,23 +127,6 @@ function renderTopbar(options: PortalShellOptions): string {
     ? `<span class="topbar-user">${escapeHtml(options.identity.primary)}${options.identity.secondary ? ` · ${escapeHtml(options.identity.secondary)}` : ""}</span>`
     : "";
 
-  let switcher = "";
-  if (options.conversationSwitcher) {
-    const { currentId, options: convOptions } = options.conversationSwitcher;
-    if (convOptions && convOptions.length > 0) {
-      const opts = convOptions
-        .map((c) => {
-          const label = `${c.label}${c.running ? " (running)" : ""}`;
-          const selected = c.id === currentId ? " selected" : "";
-          return `<option value="${escapeHtml(c.id)}"${selected}>${escapeHtml(label)}</option>`;
-        })
-        .join("");
-      switcher = `<select id="conv-switcher" class="conv-inline-select" aria-label="Switch conversation">${opts}</select>`;
-    } else {
-      switcher = `<select id="conv-switcher" class="conv-inline-select" aria-label="Switch conversation"><option>${escapeHtml(currentId)}</option></select>`;
-    }
-  }
-
   return `<header class="topbar">
     <div class="topbar-brand">
       <span class="topbar-wordmark">${PRODUCT_NAME}</span>
@@ -160,7 +135,6 @@ function renderTopbar(options: PortalShellOptions): string {
     </div>
     <div class="topbar-meta">
       ${identity}
-      ${switcher}
     </div>
   </header>`;
 }
@@ -170,11 +144,10 @@ export function renderPortalShell(options: PortalShellOptions): string {
     .map(([key, value]) => `${escapeHtml(key)}="${escapeHtml(value)}"`)
     .join(" ");
   const titleText = `${options.pageTitle} — ${PRODUCT_NAME}`;
-  const nav = renderNav(options.activeView, options.navLinks ?? {});
+  const nav = renderNav(options.activeView);
   const topbar = renderTopbar(options);
   const extraStyles = options.extraStyles ? `<style>${options.extraStyles}</style>` : "";
   const inlineScript = options.inlineScript ? `<script>${options.inlineScript}</script>` : "";
-  const extraHead = options.extraHead ?? "";
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -184,7 +157,6 @@ export function renderPortalShell(options: PortalShellOptions): string {
   <title>${escapeHtml(titleText)}</title>
   <style>${portalShellStyles}</style>
   ${extraStyles}
-  ${extraHead}
 </head>
 <body${bodyAttrs ? ` ${bodyAttrs}` : ""}>
   ${nav}
@@ -197,16 +169,14 @@ export function renderPortalShell(options: PortalShellOptions): string {
 </html>`;
 }
 
-export function renderStatusPage(options: StatusPageOptions): string {
-  const { eyebrow, title, message, tone, closeNote, ...shell } = options;
-  const note = closeNote ? '<p class="close-note">You can close this tab.</p>' : "";
+export function renderPortalError(options: PortalErrorOptions): string {
+  const { eyebrow, title, message, ...shell } = options;
   return renderPortalShell({
     ...shell,
     body: `<section class="card"><div class="stack">
       <p class="eyebrow">${escapeHtml(eyebrow)}</p>
       <h1 class="page-title">${escapeHtml(title)}</h1>
-      <div class="status ${tone}">${escapeHtml(message)}</div>
-      ${note}
+      <div class="status err">${escapeHtml(message)}</div>
     </div></section>`,
   });
 }
@@ -282,15 +252,6 @@ const portalShellStyles = `
     padding: 4px 10px; border-radius: 999px; background: rgba(0,0,0,0.04);
     white-space: nowrap;
   }
-  .conv-inline-select {
-    max-width: min(360px, 100%);
-    padding: 6px 10px; border: 1px solid var(--border); border-radius: 10px;
-    background: #fff; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 0.76rem;
-    color: var(--text); cursor: pointer;
-    transition: border-color 120ms;
-  }
-  .conv-inline-select:hover { border-color: rgba(0,0,0,0.18); }
-  .conv-inline-select:focus-visible { outline: 2px solid var(--text); outline-offset: 1px; }
 
 
 
@@ -427,9 +388,7 @@ const portalShellStyles = `
 
   .stack > * + * { margin-top: 14px; }
   .status { padding: 12px 16px; border-radius: 10px; font-size: 0.9rem; }
-  .status.ok { background: var(--ok-bg); color: var(--ok-text); }
   .status.err { background: var(--err-bg); color: var(--err-text); }
-  .close-note { margin-top: 14px; font-size: 0.92rem; }
 
   .loading-msg { color: var(--muted); font-size: 0.9rem; padding: 8px 0; }
   .err-msg {

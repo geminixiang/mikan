@@ -1,12 +1,10 @@
-import { metrics, SpanStatusCode, trace, type Attributes } from "@opentelemetry/api";
+import { metrics, SpanStatusCode, trace, type Span } from "@opentelemetry/api";
+import { metrics as sentryMetrics } from "@sentry/node";
 import {
   addSentryBreadcrumb,
   captureSentryError,
   closeSentry,
   createRunScopeAttributes,
-  recordSentryCounter,
-  recordSentryDistribution,
-  recordSentryGauge,
   sanitizeValue,
   withSentryRunScope,
 } from "./sentry.js";
@@ -25,22 +23,35 @@ export interface ObservabilitySpan {
 
 const tracer = trace.getTracer("@geminixiang/mikan");
 const meter = metrics.getMeter("@geminixiang/mikan");
-const counters = new Map<string, ReturnType<typeof meter.createCounter>>();
-const histograms = new Map<string, ReturnType<typeof meter.createHistogram>>();
-const gauges = new Map<string, ReturnType<typeof meter.createGauge>>();
 
-export function metricAttributes(
-  attributes: Record<string, string | number | boolean | undefined>,
-): ObservabilityAttributes {
+function metricInstruments<T>(create: (name: string, options?: { unit: string }) => T) {
+  const instruments = new Map<string, T>();
+  return (name: string, unit?: string): T => {
+    const key = `${name}\0${unit ?? ""}`;
+    let instrument = instruments.get(key);
+    if (!instrument) {
+      instrument = create(name, unit ? { unit } : undefined);
+      instruments.set(key, instrument);
+    }
+    return instrument;
+  };
+}
+
+const counterFor = metricInstruments((name) => meter.createCounter(name));
+
+type Scalar = ObservabilityAttributes[string];
+type MetricAttributes = Record<string, Scalar | undefined>;
+
+function isScalar(value: unknown): value is Scalar {
+  return typeof value === "string" || typeof value === "number" || typeof value === "boolean";
+}
+
+export function metricAttributes(attributes: MetricAttributes): ObservabilityAttributes {
   return Object.fromEntries(
     Object.entries(attributes).flatMap(([key, value]) => {
       if (value === undefined) return [];
       const sanitized = sanitizeValue(value, key);
-      return typeof sanitized === "string" ||
-        typeof sanitized === "number" ||
-        typeof sanitized === "boolean"
-        ? [[key, sanitized] as const]
-        : [];
+      return isScalar(sanitized) ? [[key, sanitized] as const] : [];
     }),
   );
 }
@@ -52,15 +63,10 @@ export function recordCounter(
 ): void {
   const safeAttributes = metricAttributes(attributes);
   if (!isOpenTelemetryMetricsEnabled()) {
-    recordSentryCounter(name, value, safeAttributes);
+    sentryMetrics.count(name, value, { attributes: safeAttributes });
     return;
   }
-  let counter = counters.get(name);
-  if (!counter) {
-    counter = meter.createCounter(name);
-    counters.set(name, counter);
-  }
-  counter.add(value, safeAttributes as Attributes);
+  counterFor(name).add(value, safeAttributes);
 }
 
 interface MetricOptions {
@@ -68,41 +74,24 @@ interface MetricOptions {
   attributes?: ObservabilityAttributes;
 }
 
-export function recordDistribution(name: string, value: number, options: MetricOptions = {}): void {
-  const safeAttributes = metricAttributes(options.attributes ?? {});
-  if (!isOpenTelemetryMetricsEnabled()) {
-    recordSentryDistribution(name, value, {
-      unit: options.unit ? options.unit : undefined,
-      attributes: safeAttributes,
-    });
-    return;
-  }
-  const key = `${name}\0${options.unit ?? ""}`;
-  let histogram = histograms.get(key);
-  if (!histogram) {
-    histogram = meter.createHistogram(name, options.unit ? { unit: options.unit } : undefined);
-    histograms.set(key, histogram);
-  }
-  histogram.record(value, safeAttributes as Attributes);
+function measurement(kind: "distribution" | "gauge") {
+  const instrumentFor = metricInstruments((name, options) =>
+    kind === "distribution"
+      ? meter.createHistogram(name, options)
+      : meter.createGauge(name, options),
+  );
+  return (name: string, value: number, options: MetricOptions = {}): void => {
+    const attributes = metricAttributes(options.attributes ?? {});
+    if (isOpenTelemetryMetricsEnabled()) {
+      instrumentFor(name, options.unit).record(value, attributes);
+    } else {
+      sentryMetrics[kind](name, value, { unit: options.unit || undefined, attributes });
+    }
+  };
 }
 
-export function recordGauge(name: string, value: number, options: MetricOptions = {}): void {
-  const safeAttributes = metricAttributes(options.attributes ?? {});
-  if (!isOpenTelemetryMetricsEnabled()) {
-    recordSentryGauge(name, value, {
-      unit: options.unit ? options.unit : undefined,
-      attributes: safeAttributes,
-    });
-    return;
-  }
-  const key = `${name}\0${options.unit ?? ""}`;
-  let gauge = gauges.get(key);
-  if (!gauge) {
-    gauge = meter.createGauge(name, options.unit ? { unit: options.unit } : undefined);
-    gauges.set(key, gauge);
-  }
-  gauge.record(value, safeAttributes as Attributes);
-}
+export const recordDistribution = measurement("distribution");
+export const recordGauge = measurement("gauge");
 
 export function createRunAttributionAttributes(context: RunScopeContext): ObservabilityAttributes {
   return metricAttributes({
@@ -117,7 +106,7 @@ export function createRunAttributionAttributes(context: RunScopeContext): Observ
 
 export async function withRunSpan<T>(context: RunScopeContext, body: () => Promise<T>): Promise<T> {
   const attribution = createRunAttributionAttributes(context);
-  return tracer.startActiveSpan("agent.run", { attributes: attribution as Attributes }, (span) =>
+  return tracer.startActiveSpan("agent.run", { attributes: attribution }, (span) =>
     withSentryRunScope(context, async () => {
       try {
         return await body();
@@ -136,33 +125,28 @@ export function startOperationSpan(
   attributes: ObservabilityAttributes = {},
 ): ObservabilitySpan {
   const span = tracer.startSpan(name, {
-    attributes: metricAttributes(attributes) as Attributes,
+    attributes: metricAttributes(attributes),
   });
   return {
     end(options = {}) {
       if (options.attributes) {
-        span.setAttributes(metricAttributes(options.attributes) as Attributes);
+        span.setAttributes(metricAttributes(options.attributes));
       }
       if (options.error !== undefined) {
-        const errorType = safeErrorType(options.error);
-        span.setAttribute("error.type", errorType);
-        span.setStatus({ code: SpanStatusCode.ERROR, message: errorType });
+        markSpanError(span, options.error);
       }
       span.end();
     },
   };
 }
 
-export function updateActiveSpanAttribution(attributes: ObservabilityAttributes): void {
-  trace.getActiveSpan()?.setAttributes(metricAttributes(attributes) as Attributes);
+export function updateActiveSpanAttribution(attributes: MetricAttributes): void {
+  trace.getActiveSpan()?.setAttributes(metricAttributes(attributes));
 }
 
-export function addLifecycleEvent(
-  name: string,
-  attributes?: Record<string, string | number | boolean | undefined>,
-): void {
+export function addLifecycleEvent(name: string, attributes?: MetricAttributes): void {
   const safeAttributes = attributes ? metricAttributes(attributes) : undefined;
-  trace.getActiveSpan()?.addEvent(name, safeAttributes as Attributes | undefined);
+  trace.getActiveSpan()?.addEvent(name, safeAttributes);
   addSentryBreadcrumb(name, safeAttributes);
 }
 
@@ -173,13 +157,10 @@ export function recordDiagnosticEvent(
 ): void {
   const spanAttributes = metricAttributes(
     Object.fromEntries(
-      Object.entries(data).filter((entry): entry is [string, string | number | boolean] => {
-        const value = entry[1];
-        return typeof value === "string" || typeof value === "number" || typeof value === "boolean";
-      }),
+      Object.entries(data).filter((entry): entry is [string, Scalar] => isScalar(entry[1])),
     ),
   );
-  trace.getActiveSpan()?.addEvent(name, spanAttributes as Attributes);
+  trace.getActiveSpan()?.addEvent(name, spanAttributes);
   addSentryBreadcrumb(breadcrumb.message, data, breadcrumb);
 }
 
@@ -189,10 +170,7 @@ export function reportUserFacingError(
 ): string | undefined {
   if (options.expected) return undefined;
   const span = trace.getActiveSpan();
-  if (span) {
-    span.setAttribute("error.type", safeErrorType(error));
-    span.setStatus({ code: SpanStatusCode.ERROR, message: safeErrorType(error) });
-  }
+  if (span) markSpanError(span, error);
   return captureSentryError(error, options);
 }
 
@@ -227,6 +205,12 @@ export async function shutdownObservability(timeoutMs: number): Promise<boolean>
 
   if (openTelemetryFailure !== undefined) throw openTelemetryFailure;
   return sentryClosed;
+}
+
+function markSpanError(span: Span, error: unknown): void {
+  const errorType = safeErrorType(error);
+  span.setAttribute("error.type", errorType);
+  span.setStatus({ code: SpanStatusCode.ERROR, message: errorType });
 }
 
 function safeErrorType(error: unknown): string {

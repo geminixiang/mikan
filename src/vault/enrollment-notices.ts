@@ -1,6 +1,19 @@
+import { Type } from "typebox";
+import { Value } from "typebox/value";
 import type { githubContinuations } from "./github-continuations.js";
 import type { DatabaseSync } from "node:sqlite";
 import type { NoticeDestination } from "./types.js";
+const storedNotice = Type.Object({
+  position: Type.Number(),
+  id: Type.String(),
+  text: Type.String(),
+  platform: Type.String(),
+  installation: Type.String(),
+  office: Type.String(),
+  peer: Type.String(),
+  thread: Type.Union([Type.String(), Type.Null()]),
+  occurrence: Type.String(),
+});
 export function enrollmentNotices(
   db: DatabaseSync,
   current: () => boolean,
@@ -23,30 +36,9 @@ export function enrollmentNotices(
         position = 0;
         return;
       }
-      const {
-        position: cursor,
-        id,
-        platform,
-        installation,
-        office,
-        peer,
-        thread,
-        occurrence,
-        text,
-      } = row;
-      if (
-        typeof cursor !== "number" ||
-        typeof id !== "string" ||
-        typeof platform !== "string" ||
-        typeof installation !== "string" ||
-        typeof office !== "string" ||
-        typeof peer !== "string" ||
-        (thread !== null && typeof thread !== "string") ||
-        typeof occurrence !== "string" ||
-        typeof text !== "string"
-      )
-        throw new Error("Invalid stored enrollment notice");
-      position = cursor;
+      if (!Value.Check(storedNotice, row)) throw new Error("Invalid stored enrollment notice");
+      position = row.position;
+      const { id, text, platform, installation, office, peer, thread, occurrence } = row;
       const destination = Object.freeze({
         platform,
         installation,

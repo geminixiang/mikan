@@ -1,28 +1,7 @@
-export type DeliveryAuthority = (
-  target: Partial<Record<"platform" | "installation" | "office" | "occurrence" | "peer", unknown>>,
-) => boolean;
-export interface FileTarget {
-  platform: string;
-  installation: string;
-  office: string;
-  thread: string | null;
-  occurrence: string | null;
-  peer: string;
-  kind: "direct" | "shared";
-}
-export interface FileTransport {
-  platform: string;
-  installation: string;
-  locateFile?(
-    target: FileTarget,
-  ): Promise<
-    ((content: Uint8Array, filename: string, title?: string) => Promise<void>) | undefined
-  >;
-}
-import type { NativeDelivery } from "../adapters/types.js";
-import type { SlackBlockKitScope } from "../office/scope.js";
+import type { bindChat } from "../office/bound-chat.js";
+import type { NativeDelivery, NativeRecovery } from "../adapters/types.js";
+import type { OfficeView, SlackBlockKitScope } from "../office/scope.js";
 import type { AdminCommandReply } from "./admin-command-reply.js";
-export type PrivateReply = string | AdminCommandReply | undefined;
 import type { teamGitHubTool } from "./team-github.js";
 import type { teamMetabaseTools } from "./team-metabase.js";
 import type { continueInDmTool } from "./dm-handoff.js";
@@ -31,13 +10,73 @@ import type { ToolRegistration } from "@earendil-works/pi-durable";
 import type { TaskFence } from "../sessions/types.js";
 import type { Person, BoundHostRecord } from "../identity/types.js";
 import type { startTurnJournal } from "./turn-journal.js";
-type Journal = ReturnType<typeof startTurnJournal>;
+import type {
+  RunResult,
+  RunEventListener,
+  SessionControls,
+  TurnReply,
+  TurnSubmission,
+} from "../harness/types.js";
+import type { Api, Model } from "@earendil-works/pi-ai";
+import type { CommandServices } from "../adapters/commands/types.js";
+import type {
+  OfficeAddress,
+  PlatformName,
+  DirectFacts,
+  BoundSessionStorage,
+  WorkspaceProjection,
+  ConversationKind,
+  PublishedAttachment,
+} from "../office/types.js";
+import type { SessionStore } from "../sessions/session-store.js";
+
+export type DeliveryAuthority = (
+  target: Partial<Record<"platform" | "installation" | "office" | "occurrence" | "peer", unknown>>,
+) => boolean;
+export interface PrivateRoute {
+  platform: string;
+  installation: string;
+  privateOfficeId: string;
+  privatePeerId: string;
+  replyThreadId: string | null;
+}
+export interface FileRoute {
+  office: string;
+  thread: string | null;
+  occurrence: string | null;
+  peer: string;
+  kind: "direct" | "shared";
+}
+export interface FileTarget extends FileRoute {
+  platform: string;
+  installation: string;
+}
+export interface FileTransport<Target extends FileRoute = FileTarget> {
+  platform: string;
+  installation: string;
+  locateFile?(
+    target: Target,
+  ): Promise<
+    ((content: Uint8Array, filename: string, title?: string) => Promise<void>) | undefined
+  >;
+}
+export type PrivateReply = string | AdminCommandReply | undefined;
+export type TurnJournal = ReturnType<typeof startTurnJournal>;
 export interface ReceiptInput {
   readonly text: string;
-  readonly attachments: readonly Readonly<{ name: string; workspaceFile: string }>[];
+  readonly attachments: readonly PublishedAttachment[];
 }
-type Work = NonNullable<ReturnType<Journal["start"]>>;
-export interface PrivateReplyPresentation {
+export type JournalWork = NonNullable<ReturnType<TurnJournal["start"]>>;
+export interface ReplyLookup<Destination> {
+  locate(
+    office: string,
+    thread: string | null,
+    occurrence: string,
+  ): Promise<Destination | undefined>;
+}
+export interface PrivateDestination {
+  peer: string;
+  reply: NativeDelivery["reply"];
   stream?: PrivateStream;
   signal?: (kind: WorkSignal, active: () => boolean) => Promise<void>;
   postDiagnostic?: (
@@ -47,54 +86,28 @@ export interface PrivateReplyPresentation {
   ) => Promise<void>;
   editPreview?: (message: string, text: string, suggestions?: readonly string[]) => Promise<void>;
 }
+interface LiveEvidence extends Readonly<DirectFacts> {
+  readonly office: Readonly<DirectFacts["office"]>;
+}
+interface LiveRecovery
+  extends
+    FileTransport,
+    ReplyLookup<PrivateDestination>,
+    Pick<NativeRecovery, "retired" | "typingRefreshMs" | "maxPreviewLength"> {
+  messagingInfo?: () => MessagingInfo;
+}
 interface LiveSource<H> {
-  recovery?: FileTransport & {
-    retired?(): boolean;
-    typingRefreshMs?: number;
-    maxPreviewLength?: number;
-    messagingInfo?: () => MessagingInfo;
-    locate(
-      office: string,
-      thread: string | null,
-      occurrence: string,
-    ): Promise<
-      (PrivateReplyPresentation & { peer: string; reply: NativeDelivery["reply"] }) | undefined
-    >;
-  };
+  recovery?: LiveRecovery;
   install(receive: (actual: H) => Promise<void>): void;
-  evidence(actual: H):
-    | Readonly<{
-        office: Readonly<{ platform: string; conversationId: string }>;
-        installation: string;
-        occurrence: string;
-        user: string;
-        peer: string | null;
-        origin: string;
-        click?: Readonly<{ channel: string; message: string; actionId: string; value: string }>;
-        kind: string;
-      }>
-    | undefined;
+  evidence(actual: H): LiveEvidence | undefined;
   delivery(actual: H):
-    | {
-        text: string;
-        hasAttachments?: boolean;
+    | (Omit<NativeDelivery, "reply" | "materialize"> & {
         materialize(): Promise<ReceiptInput["attachments"] | undefined>;
-        thread: string | null;
         reply(text: string): Promise<void>;
-        ephemeral?(text: string): Promise<void>;
-        offerInstall?: NativeDelivery["offerInstall"];
-        offerGitHubLogin?(url: string): Promise<void>;
-        replyWithButton?(
-          text: string,
-          button: Readonly<{ actionId: string; value: string }>,
-        ): Promise<Readonly<{ channel: string; message: string }>>;
-      }
+      })
     | undefined;
 }
 export type NativeReceiptEvidence<H> = LiveSource<H>["evidence"];
-import type { BoundSessionStorage } from "../office/types.js";
-import type { OfficeView } from "../office/scope.js";
-import type { WorkspaceProjection } from "../office/types.js";
 export interface PersonalInvocation {
   onInvocationEnd(close: () => Promise<void>): void;
   currentOccurrence(): object | undefined;
@@ -113,6 +126,23 @@ export interface TeamWork {
   session(): Promise<{ instance: string; conversation: number } | undefined>;
 }
 
+export interface ScheduledTurn extends SessionIdentity, Pick<TeamWork, "requestId" | "current"> {
+  kind: ConversationKind;
+  installation: string | undefined;
+  occurrence: string;
+  text: string;
+}
+
+export interface TeamRoute extends TeamWork {
+  installation: string;
+  channel: string;
+  actor: string;
+}
+export interface TeamVerification {
+  engine: PersonalInvocation;
+  verify(team: string, channel: string, user: string): Promise<boolean>;
+}
+
 export interface PrivateStream {
   reserve(): boolean;
   start(
@@ -122,7 +152,17 @@ export interface PrivateStream {
   stop(id: string): Promise<void>;
 }
 export type WorkSignal = "typing" | "idle" | "acknowledge" | "queued";
-export interface ReceiptRun {
+export interface ReceiptOffice {
+  readonly chat: Readonly<{
+    append(entry: Readonly<{ text: string }>): Promise<void>;
+    read: ReturnType<typeof bindChat>["read"];
+  }>;
+  sessionStorage(): BoundSessionStorage;
+  officeView(): OfficeView;
+  workspaceProjection(): WorkspaceProjection;
+  slackBlockKitStore(): SlackBlockKitScope;
+}
+export interface ReceiptRun extends ReceiptOffice {
   readonly sessionKey: string;
   messagingInfo?: () => Promise<MessagingInfo | undefined>;
   diagnosticNotice?: () => string;
@@ -130,44 +170,18 @@ export interface ReceiptRun {
   finalSuggestions?: (answer: string, suggestions: readonly string[]) => void;
   signal?: (kind: WorkSignal) => Promise<void>;
   progress?: (text: string) => Promise<void>;
-  attachBytes: Work["attachBytes"];
-  readonly chat: Readonly<{
-    append(entry: Readonly<{ text: string }>): Promise<void>;
-    read(
-      range: Readonly<{
-        offset: number;
-        limit: number;
-        omitSessionAnswers?: true;
-        omitAnswersOf?: string;
-      }>,
-    ): Promise<
-      readonly Readonly<{
-        text: string;
-        sessionAnswer?: boolean;
-        ts: string | undefined;
-        threadTs: string | undefined;
-        date: string | undefined;
-        user: string | undefined;
-        displayName: string | undefined;
-        isMessagingBot: boolean | undefined;
-      }>[]
-    >;
-  }>;
-  sessionStorage(): BoundSessionStorage;
-  officeView(): OfficeView;
-  workspaceProjection(): WorkspaceProjection;
-  slackBlockKitStore(): SlackBlockKitScope;
+  attachBytes: JournalWork["attachBytes"];
   readonly owner: Person;
   readonly recovered: boolean;
   otherTool?(): void;
-  unboundJobExitCode: Work["unboundJobExitCode"];
+  unboundJobExitCode: JournalWork["unboundJobExitCode"];
   readonly fileInputOnly?: true;
   issueButton?(text: string, actionId: string): Promise<void>;
   retire(): void;
   claim(task: number, digest: string): string;
   acknowledge(task: number, digest: string): boolean;
-  attachEngine: Work["attachEngine"];
-  engineMatches: Work["engineMatches"];
+  attachEngine: JournalWork["attachEngine"];
+  engineMatches: JournalWork["engineMatches"];
   readonly platform: string;
   readonly conversationId: string;
   readonly installation: string;
@@ -198,7 +212,7 @@ export interface LiveReceiptOptions<H, C> {
     version: string,
   ): boolean | undefined;
   source: LiveSource<H>;
-  journal: Journal;
+  journal: TurnJournal;
   attestDM(actual: H): C;
   bindAdmission(actual: H): Readonly<{ admits(cause: C): boolean }>;
   persistenceFor(cause: C): Readonly<{ encodeCause(): string }>;
@@ -208,13 +222,6 @@ export interface LiveReceiptOptions<H, C> {
   queue(commit: () => Promise<void>): void;
   consume(input: ReceiptInput, run: ReceiptRun): Promise<PrivateReply>;
 }
-import type { CompactOutcome, PiTurnExecution, RunEvent } from "../harness/types.js";
-
-import type { OfficeAddress } from "../office/types.js";
-import type { Api, Model } from "@earendil-works/pi-ai";
-import type { CommandServices } from "../adapters/commands/types.js";
-import type { ConversationKind, PublishedAttachment } from "../office/types.js";
-import type { SessionStore } from "../sessions/session-store.js";
 
 interface SessionDriverInput extends SessionStateOptions {
   threadSessionName?: string;
@@ -222,40 +229,14 @@ interface SessionDriverInput extends SessionStateOptions {
 }
 export type SubmitSessionTurn = (
   message: ConversationMessage,
-  reply: Pick<
-    ConversationResponder,
-    "respond" | "respondDiagnostic" | "react" | "showsPartialAnswer"
-  > & {
-    replaceResponse(
-      text: string,
-      options?: Pick<ReplaceResponseOptions, "final" | "suggestions">,
-    ): Promise<void>;
-    attachBytes(
-      content: Uint8Array,
-      filename: string,
-      title: string | undefined,
-      task: number,
-    ): Promise<void>;
-    eventSessionLink?: () => string;
-  },
+  reply: TurnReply & { attachBytes: ReceiptRun["attachBytes"] },
   display: Pick<
     MessagingInfo,
     "name" | "formattingGuide" | "channels" | "users" | "showsSuggestedReplies" | "diagnostics"
   >,
-  submission: {
-    emit: (event: RunEvent) => void;
-    dispatch: (prepared: PiTurnExecution) => Promise<void>;
-  },
+  submission: TurnSubmission,
   signal: AbortSignal,
-) => Promise<{ stopReason: string; errorMessage?: string }>;
-interface SessionControls {
-  captureSessionViewer?(): Promise<object | undefined>;
-  compact(instructions?: string): Promise<CompactOutcome>;
-  syncChatHistory(
-    apply: (writer: Pick<SessionStore, "getEntries" | "appendEntries">) => Promise<void>,
-  ): Promise<void>;
-  dispose(): Promise<void>;
-}
+) => Promise<RunResult>;
 export type RunnerFactory = (
   options: SessionDriverInput,
 ) => Promise<SessionControls & { run: SubmitSessionTurn }>;
@@ -273,11 +254,13 @@ export interface SessionLifecycleOptions {
   now?: () => number;
 }
 
-export interface ConversationRuntimeState {
-  retireActiveWork?: () => void;
-  turnCancellation?: AbortController;
+interface SessionIdentity {
   address: OfficeAddress;
   sessionKey: string;
+}
+export interface ConversationRuntimeState extends RunningSession {
+  retireActiveWork?: () => void;
+  turnCancellation?: AbortController;
   running: boolean;
   runSettlement?: Promise<void>;
   runTrigger?: string;
@@ -287,8 +270,6 @@ export interface ConversationRuntimeState {
   detachOnShutdown?: boolean;
   stopNoticeOwned?: boolean;
   lastAccessedAt: number;
-  startedAt: number;
-  lastActivityAt?: number;
 }
 
 export interface RunSessionOptions {
@@ -297,9 +278,7 @@ export interface RunSessionOptions {
   context: ConversationContext;
 }
 
-export interface SessionStateOptions {
-  address: OfficeAddress;
-  sessionKey: string;
+export interface SessionStateOptions extends SessionIdentity {
   trustModel: PlatformTrustModel;
 }
 
@@ -354,7 +333,7 @@ export interface ConversationRuntimeOptions extends Omit<
   teamMetabase?: Pick<ReturnType<typeof teamMetabaseTools>, "live">;
   continueInDm?: ReturnType<typeof continueInDmTool>;
   publicJobs?: ReturnType<typeof publicOfficeJobs>;
-  attachBytes?: Journal["attachBytes"];
+  attachBytes?: TurnJournal["attachBytes"];
   openOwnerMcp?(run: ReceiptRun): ReturnType<NonNullable<TaskFence["openOwnerMcp"]>>;
   personalTools?(run: ReceiptRun): NonNullable<TaskFence["personalTools"]>;
   models: { find(provider: string, id: string): Model<Api> | undefined };
@@ -362,7 +341,7 @@ export interface ConversationRuntimeOptions extends Omit<
   withRunPublisher?<T>(
     address: OfficeAddress,
     key: string,
-    execute: (emit: (event: RunEvent) => void) => Promise<T>,
+    execute: (emit: RunEventListener) => Promise<T>,
   ): Promise<T>;
 }
 
@@ -380,9 +359,7 @@ export interface Notice {
   readonly text: string;
 }
 export type Deliver = (notice: Notice) => Promise<QueueOutcome>;
-export interface NoticeRoute {
-  readonly address: OfficeAddress;
-  readonly sessionKey: string;
+export interface NoticeRoute extends Readonly<SessionIdentity> {
   readonly thread: string | undefined;
 }
 export interface NoticeRegistration extends NoticeRoute {
@@ -406,6 +383,8 @@ export interface RegisteredDestination {
 export type NoticeLookup = (actual: RegisteredDestination) => NoticeRegistration | undefined;
 export type ConnectNotices = (lookup: NoticeLookup) => (actual: RegisteredDestination) => Deliver;
 
+export type PublicFacts = Readonly<PublicInput & { platform: PlatformName; installation: string }>;
+export type PublicLookup<H> = (actual: H) => PublicFacts | undefined;
 export interface PublicInput {
   hasAttachments?: boolean;
   replyInThread?: boolean;
@@ -427,7 +406,15 @@ export interface PublicInput {
   bot: MessagingBot;
 }
 
-export interface ConversationMessage {
+interface ConversationInput {
+  address: OfficeAddress;
+  conversationKind: ConversationKind;
+  text: string;
+  attachments?: { name: string; workspaceFile: string }[];
+  requestId?: string;
+}
+
+export interface ConversationMessage extends ConversationInput {
   chat?: Pick<ReceiptRun["chat"], "read">;
   githubIssue?: object;
   publicJob?: ToolRegistration;
@@ -437,15 +424,10 @@ export interface ConversationMessage {
   projection?: WorkspaceProjection;
   blockKit?: SlackBlockKitScope;
   id: string;
-  address: OfficeAddress;
   sessionKey: string;
-  conversationKind: ConversationKind;
   userId: string;
   userName?: string;
-  text: string;
-  attachments?: { name: string; workspaceFile: string }[];
   threadTs?: string;
-  requestId?: string;
   taskFence?: TaskFence;
   transcriptPin?: object;
   turnEntry?: TurnEntry;
@@ -456,8 +438,10 @@ interface TurnEntry {
   data: Readonly<Record<string, string>>;
 }
 
-export interface ReplaceResponseOptions {
+export interface ReplaceResponseOptions extends TurnUpdate {
   createOverflowLink?: () => string;
+}
+export interface TurnUpdate {
   final?: boolean;
   suggestions?: readonly string[];
 }
@@ -488,17 +472,12 @@ export interface MessagingInfo {
   };
 }
 
-export interface ConversationEvent {
+export interface ConversationEvent extends ConversationInput {
   type: string;
-  address: OfficeAddress;
-  conversationKind: ConversationKind;
   ts: string;
   thread_ts?: string;
   user: string;
-  text: string;
-  attachments?: { name: string; workspaceFile: string }[];
   sessionKey?: string;
-  requestId?: string;
 }
 
 export interface MessagingBot {
@@ -525,16 +504,12 @@ export interface ConversationContext {
   platform: MessagingInfo;
 }
 
-export interface RunningSession {
-  address: OfficeAddress;
-  sessionKey: string;
+export interface RunningSession extends SessionIdentity {
   startedAt: number;
   lastActivityAt?: number;
 }
 
-export interface HandleCompactCommandOptions {
-  address: OfficeAddress;
-  sessionKey: string;
+export interface HandleCompactCommandOptions extends SessionIdentity {
   platform: MessagingInfo;
   instructions?: string;
 }

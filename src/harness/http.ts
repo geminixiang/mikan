@@ -29,3 +29,8 @@ export function configureHttpDispatcher(timeoutMs: number = DEFAULT_HTTP_IDLE_TI
   }
   return normalizedTimeoutMs;
 }
+
+export function httpDispatcherSummary(timeoutMs: number, env: NodeJS.ProcessEnv) {
+  const proxy = env.HTTPS_PROXY ?? env.https_proxy ?? env.HTTP_PROXY ?? env.http_proxy;
+  return `HTTP dispatcher: idle timeout ${timeoutMs}ms, ${proxy ? "proxy configured" : "no proxy"}`;
+}

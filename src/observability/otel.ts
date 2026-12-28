@@ -8,6 +8,7 @@ import { SentryContextManager } from "@sentry/node";
 import { SentryPropagator } from "@sentry/opentelemetry";
 import { readStandardEnv } from "../env-manifest.js";
 import { sanitizeTelemetryString } from "./sentry.js";
+import { rejectionReasons } from "../unknown-values.js";
 
 const SAFE_RESOURCE_KEYS = new Set([
   "deployment.environment.name",
@@ -30,26 +31,13 @@ export function resolveOpenTelemetryConfiguration(
 ): OpenTelemetryConfiguration {
   if (env.OTEL_SDK_DISABLED?.toLowerCase() === "true") return { traces: false, metrics: false };
 
-  return {
-    traces:
-      protocolSupported(
-        env.OTEL_EXPORTER_OTLP_TRACES_PROTOCOL ?? env.OTEL_EXPORTER_OTLP_PROTOCOL,
-      ) &&
-      exporterEnabled(env.OTEL_TRACES_EXPORTER) &&
-      effectiveEndpointIsValid(
-        env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT,
-        env.OTEL_EXPORTER_OTLP_ENDPOINT,
-      ),
-    metrics:
-      protocolSupported(
-        env.OTEL_EXPORTER_OTLP_METRICS_PROTOCOL ?? env.OTEL_EXPORTER_OTLP_PROTOCOL,
-      ) &&
-      exporterEnabled(env.OTEL_METRICS_EXPORTER) &&
-      effectiveEndpointIsValid(
-        env.OTEL_EXPORTER_OTLP_METRICS_ENDPOINT,
-        env.OTEL_EXPORTER_OTLP_ENDPOINT,
-      ),
-  };
+  const enabled = (signal: "TRACES" | "METRICS") =>
+    protocolSupported(
+      env[`OTEL_EXPORTER_OTLP_${signal}_PROTOCOL`] ?? env.OTEL_EXPORTER_OTLP_PROTOCOL,
+    ) &&
+    exporterEnabled(env[`OTEL_${signal}_EXPORTER`]) &&
+    validEndpoint(env[`OTEL_EXPORTER_OTLP_${signal}_ENDPOINT`] ?? env.OTEL_EXPORTER_OTLP_ENDPOINT);
+  return { traces: enabled("TRACES"), metrics: enabled("METRICS") };
 }
 
 export function initializeOpenTelemetry(): boolean {
@@ -93,9 +81,7 @@ export function isOpenTelemetryMetricsEnabled(): boolean {
 }
 
 export async function shutdownOpenTelemetry(): Promise<void> {
-  const providers = [tracerProvider, meterProvider].filter(
-    (provider): provider is NodeTracerProvider | MeterProvider => provider !== undefined,
-  );
+  const providers = [tracerProvider, meterProvider].filter((provider) => provider !== undefined);
   const flushResults = await Promise.allSettled(providers.map((provider) => provider.forceFlush()));
   const shutdownResults = await Promise.allSettled(
     providers.map((provider) => provider.shutdown()),
@@ -104,9 +90,7 @@ export async function shutdownOpenTelemetry(): Promise<void> {
   meterProvider = undefined;
   metricsEnabled = false;
 
-  const failures = [...flushResults, ...shutdownResults].flatMap((result) =>
-    result.status === "rejected" ? [result.reason] : [],
-  );
+  const failures = rejectionReasons([...flushResults, ...shutdownResults]);
   if (failures.length > 0) {
     throw new AggregateError(failures, "OpenTelemetry shutdown failed");
   }
@@ -124,25 +108,14 @@ function protocolSupported(value: string | undefined): boolean {
   return !value || value.trim().toLowerCase() === "http/protobuf";
 }
 
-function effectiveEndpointIsValid(
-  signalEndpoint: string | undefined,
-  baseEndpoint: string | undefined,
-): boolean {
-  return validEndpoint(signalEndpoint ?? baseEndpoint);
-}
-
 function validEndpoint(value: string | undefined): boolean {
-  if (!value) return false;
-  try {
-    const endpoint = new URL(value);
-    return (
-      (endpoint.protocol === "http:" || endpoint.protocol === "https:") &&
-      endpoint.username === "" &&
-      endpoint.password === ""
-    );
-  } catch {
-    return false;
-  }
+  const endpoint = value ? URL.parse(value) : null;
+  return (
+    endpoint !== null &&
+    (endpoint.protocol === "http:" || endpoint.protocol === "https:") &&
+    endpoint.username === "" &&
+    endpoint.password === ""
+  );
 }
 
 export function resolveOpenTelemetryResourceAttributes(
@@ -185,13 +158,9 @@ function parseResourceAttributes(value: string | undefined): Record<string, stri
 function safeResourceValue(value: string | undefined): string | undefined {
   const trimmed = value?.trim();
   if (!trimmed || trimmed.length > 128) return undefined;
-  if (
-    [...trimmed].some((character) => {
-      const code = character.charCodeAt(0);
-      return code <= 31 || code === 127;
-    })
-  ) {
-    return undefined;
+  for (const character of trimmed) {
+    const code = character.charCodeAt(0);
+    if (code <= 31 || code === 127) return undefined;
   }
   return sanitizeTelemetryString(trimmed) === trimmed ? trimmed : undefined;
 }

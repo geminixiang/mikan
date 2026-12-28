@@ -1,3 +1,4 @@
+import { isInstanceId } from "./oci.js";
 export class UnavailableJobHandle extends Error {
   constructor() {
     super("Unknown job handle");
@@ -24,7 +25,7 @@ async function drain(tasks: Promise<unknown>[]) {
 }
 async function createJob(create: Options["createFromProjection"], command: string) {
   const id = (await create(command)).stdout.trim();
-  if (!/^[0-9a-f]{64}$/.test(id)) throw new Error("Engine did not confirm a job container ID");
+  if (!isInstanceId(id)) throw new Error("Engine did not confirm a job container ID");
   return id;
 }
 export function jobLease({

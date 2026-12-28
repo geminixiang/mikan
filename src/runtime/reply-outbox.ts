@@ -1,68 +1,60 @@
 import { Type } from "typebox";
 import { parseJsonSchemaValue } from "../file-guards.js";
 import { logWarning } from "../log.js";
-import type { PrivateStream } from "./types.js";
+import type { NativeDelivery, NativeRecovery, NativeDestination } from "../adapters/types.js";
+import type { PrivateStream, ReplyLookup } from "./types.js";
 import { ComputerProvisioningFailure } from "../sandbox/provisioning-failure.js";
-import type { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync, SQLTagStore } from "node:sqlite";
 
 const FinalButtonsSchema = Type.Array(Type.String({ maxLength: 128 }), { maxItems: 2 });
 
-type Confirm = (ref: { channel: string; message: string }) => void;
-type Reply = (text: string, confirm?: Confirm, refused?: () => void) => Promise<void>;
+type Reply = NativeDelivery["reply"];
+type Confirm = NonNullable<Parameters<Reply>[1]>;
 import { replyText } from "./recovery-notices.js";
 import { deliveryOrder } from "./delivery-order.js";
 import { fileOutbox } from "./file-outbox.js";
 import type { FileTarget, FileTransport, DeliveryAuthority } from "./types.js";
-interface DestinationLookup extends FileTransport {
-  retired?(): boolean;
-  deliverSharedFailure?(
-    office: string,
-    thread: string | null,
-    occurrence: string,
-    text: string,
-    topic?: "telegram-topic",
-  ): Promise<void>;
-
-  platform: string;
-  installation: string;
-  locate(
-    office: string,
-    thread: string | null,
-    occurrence: string,
-  ): Promise<
-    | {
-        peer: string;
-        confirmGitHub?(account: string, version: string, fallback: string): Promise<string>;
-        reply: Reply;
-        stream?: Pick<PrivateStream, "stop">;
-        editPreview?: (
-          message: string,
-          text: string,
-          suggestions?: readonly string[],
-        ) => Promise<void>;
-      }
-    | undefined
-  >;
+interface StoredDestination extends Pick<
+  NativeDestination,
+  "peer" | "reply" | "confirmGitHub" | "editPreview"
+> {
+  stream?: Pick<PrivateStream, "stop">;
 }
-interface OutboundReply {
-  platform: string;
-  installation: string;
-  office: string;
-  peer: string;
-  thread: string | null;
+interface DestinationLookup
+  extends
+    FileTransport,
+    ReplyLookup<StoredDestination>,
+    Pick<NativeRecovery, "retired" | "deliverSharedFailure"> {}
+interface OutboundReply extends Omit<FileTarget, "kind" | "occurrence"> {
   occurrence: string;
 }
-export function enqueueReply(db: DatabaseSync, id: string, target: OutboundReply, text: string) {
+interface FinalPresentation {
+  parts: readonly string[];
+  buttons: readonly string[];
+}
+export function enqueueReply(
+  db: DatabaseSync,
+  id: string,
+  target: OutboundReply,
+  text: string,
+  present?: () => FinalPresentation | undefined,
+) {
   db.prepare("INSERT INTO replies VALUES(?,?,?,?,?,?,?,?)").run(
-    id,
-    target.platform,
-    target.installation,
-    target.office,
-    target.peer,
-    target.thread,
-    target.occurrence,
-    text,
+    ...deliveryValues(id, target, text),
   );
+  const presentation = present?.();
+  if (!presentation) return;
+  const { parts, buttons } = presentation;
+  const insert = db.prepare(
+    "INSERT INTO private_reply_parts(reply,part,version,text,suggestions) VALUES(?,?,1,?,?)",
+  );
+  parts.forEach((part, index) =>
+    insert.run(id, index, part, JSON.stringify(index === parts.length - 1 ? buttons : [])),
+  );
+}
+function deliveryValues(id: string, target: OutboundReply, text: string) {
+  const { platform, installation, office, peer, thread, occurrence } = target;
+  return [id, platform, installation, office, peer, thread, occurrence, text];
 }
 interface NoticePort {
   next():
@@ -81,15 +73,40 @@ interface NoticePort {
     | undefined;
   ack(id: string): void;
 }
-async function originalReply(
-  native: DestinationLookup,
-  office: string,
-  thread: string | null,
-  occurrence: string,
-  peer: unknown,
-) {
-  const destination = await native.locate(office, thread, occurrence);
+async function originalReply(locate: () => ReturnType<DestinationLookup["locate"]>, peer: unknown) {
+  const destination = await locate();
   return destination?.peer === peer ? destination?.reply : undefined;
+}
+function deliveryRetries() {
+  type Retry = () => Promise<void>;
+  const timers = new Map<Retry, NodeJS.Timeout>();
+  const routes = new Set<Retry>();
+  let closed = false;
+  function schedule(retry: Retry) {
+    if (closed || timers.has(retry)) return;
+    const timer = setTimeout(() => {
+      timers.delete(retry);
+      void retry();
+    }, 30_000);
+    timers.set(retry, timer);
+    timer.unref();
+  }
+  return {
+    closed: () => closed,
+    register(retry: Retry) {
+      if (!closed) routes.add(retry);
+      return () => schedule(retry);
+    },
+    scheduleAll() {
+      for (const retry of routes) schedule(retry);
+    },
+    close() {
+      closed = true;
+      for (const timer of timers.values()) clearTimeout(timer);
+      timers.clear();
+      routes.clear();
+    },
+  };
 }
 export function enrollmentNoticeDelivery(destinations: readonly DestinationLookup[]) {
   const route = (platform: string, installation: string) =>
@@ -97,37 +114,29 @@ export function enrollmentNoticeDelivery(destinations: readonly DestinationLooku
       (native) => native.platform === platform && native.installation === installation,
     );
   return (port: NoticePort) => {
-    let timer: NodeJS.Timeout | undefined,
-      closed = false,
-      busy = false;
+    const { register, closed, close } = deliveryRetries();
+    const retryLater = register(retry);
+    let busy = false;
     function ifStillCurrent(
       notice: { current(): boolean },
       posted: (message: string) => void,
       message: string,
     ) {
-      if (!closed && notice.current()) posted(message);
-    }
-    function retryLater() {
-      if (closed || timer) return;
-      timer = setTimeout(() => {
-        timer = undefined;
-        void retry();
-      }, 30000);
-      timer.unref();
+      if (!closed() && notice.current()) posted(message);
     }
     async function retry() {
-      if (closed || busy) return;
+      if (closed() || busy) return;
       busy = true;
       try {
         for (;;) {
-          if (closed) return;
+          if (closed()) return;
           const notice = port.next();
           if (!notice) break;
           const { platform, installation, office, thread, occurrence, peer } = notice.destination;
           try {
             const native = route(platform, installation);
             const target = native && (await native.locate(office, thread, occurrence));
-            if (closed) return;
+            if (closed()) return;
             if (!notice.current()) {
               port.ack(notice.id);
               continue;
@@ -136,13 +145,13 @@ export function enrollmentNoticeDelivery(destinations: readonly DestinationLooku
               retryLater();
               continue;
             }
-            if (closed) return;
+            if (closed()) return;
             if (notice.github && target.confirmGitHub && notice.github.claim()) {
               const { account, version, posted } = notice.github;
               const message = await target.confirmGitHub(account, version, notice.text);
               ifStillCurrent(notice, posted, message);
             } else await target.reply(notice.text);
-            if (!closed) port.ack(notice.id);
+            if (!closed()) port.ack(notice.id);
           } catch {
             retryLater();
           }
@@ -156,10 +165,7 @@ export function enrollmentNoticeDelivery(destinations: readonly DestinationLooku
     return {
       hasRoute: (platform: string, installation: string) => !!route(platform, installation),
       retry,
-      close() {
-        closed = true;
-        clearTimeout(timer);
-      },
+      close,
     };
   };
 }
@@ -180,19 +186,14 @@ function sharedFailureReply(
   } else if (peer !== "shared") return;
   return (text) => deliver(office, thread, occurrence, text);
 }
-function acknowledgeReply(db: DatabaseSync, id: string, message?: string) {
+function acknowledgeReply(sql: SQLTagStore, id: string, message?: string) {
   if (message)
-    db.prepare("UPDATE reply_forks SET message=? WHERE outbox=? AND message IS NULL").run(
-      message,
-      id,
-    );
-  else db.prepare("DELETE FROM reply_forks WHERE outbox=? AND message IS NULL").run(id);
-  db.prepare(
-    "DELETE FROM private_streams WHERE work IN (SELECT work FROM private_previews WHERE reply=?)",
-  ).run(id);
-  db.prepare("DELETE FROM private_reply_parts WHERE reply=?").run(id);
-  db.prepare("DELETE FROM private_previews WHERE reply=?").run(id);
-  db.prepare("DELETE FROM replies WHERE id=?").run(id);
+    void sql.run`UPDATE reply_forks SET message=${message} WHERE outbox=${id} AND message IS NULL`;
+  else void sql.run`DELETE FROM reply_forks WHERE outbox=${id} AND message IS NULL`;
+  void sql.run`DELETE FROM private_streams WHERE work IN (SELECT work FROM private_previews WHERE reply=${id})`;
+  void sql.run`DELETE FROM private_reply_parts WHERE reply=${id}`;
+  void sql.run`DELETE FROM private_previews WHERE reply=${id}`;
+  void sql.run`DELETE FROM replies WHERE id=${id}`;
 }
 type Transaction = <T>(write: () => T) => T;
 const replyColumns =
@@ -204,8 +205,7 @@ export function publicFailureId(delivery: string, retry?: "native-route-only") {
 function publicStaging(
   db: DatabaseSync,
   transaction: Transaction,
-  closed: () => boolean,
-  retries: Set<() => void>,
+  { closed, scheduleAll }: ReturnType<typeof deliveryRetries>,
 ) {
   const rejectStaging = `INSERT INTO replies(id,platform,installation,office,peer,thread,occurrence,text)
     SELECT id,platform,installation,office,peer,thread,occurrence,text FROM public_staging`;
@@ -217,78 +217,60 @@ function publicStaging(
   return (delivery: string, target: OutboundReply, notice: string) => {
     const id = publicFailureId(delivery, "native-route-only");
     db.prepare("INSERT INTO public_staging VALUES(?,?,?,?,?,?,?,?)").run(
-      id,
-      target.platform,
-      target.installation,
-      target.office,
-      target.peer,
-      target.thread,
-      target.occurrence,
-      notice,
+      ...deliveryValues(id, target, notice),
     );
+    const update = (text: string) =>
+      db.prepare("UPDATE public_staging SET text=? WHERE id=?").run(text, id).changes === 1;
     return (phase: "dispatching" | "accepted" | "failed" | "maintenance") => {
       if (closed()) return false;
       if (phase === "dispatching")
-        return (
-          db
-            .prepare("UPDATE public_staging SET text=? WHERE id=?")
-            .run(
-              "I couldn't verify whether this request started. Do not repeat it. Ask the operator to check what happened.",
-              id,
-            ).changes === 1
+        return update(
+          "I couldn't verify whether this request started. Do not repeat it. Ask the operator to check what happened.",
         );
       const settled = transaction(() => {
-        if (phase === "maintenance")
-          db.prepare("UPDATE public_staging SET text=? WHERE id=?").run(
-            ComputerProvisioningFailure.notice,
-            id,
-          );
+        if (phase === "maintenance") update(ComputerProvisioningFailure.notice);
         if (phase !== "accepted") db.prepare(rejectStaging + " WHERE id=?").run(id);
         return db.prepare("DELETE FROM public_staging WHERE id=?").run(id).changes === 1;
       });
-      if (settled && phase !== "accepted") for (const schedule of retries) schedule();
+      if (settled && phase !== "accepted") scheduleAll();
       return settled;
     };
   };
 }
-interface StoredReplyRoute {
-  [column: string]: unknown;
-}
 interface StoredReplyOptions {
   native: DestinationLookup | undefined;
   id: string;
-  row: StoredReplyRoute;
+  row: Record<string, unknown>;
   retryLater: () => void;
-  db: DatabaseSync;
+  sql: SQLTagStore;
   live?: Reply;
   closed(): boolean;
-  authorized(): boolean;
+  current(): boolean;
 }
 async function closePreviewStream(
-  { db, id, closed, native }: StoredReplyOptions,
+  { sql, id, closed, native }: StoredReplyOptions,
   stream: Pick<PrivateStream, "stop"> | undefined,
   preview: string,
 ) {
-  const row = db
-    .prepare(
-      "SELECT s.work,s.phase FROM private_streams s JOIN private_previews p ON p.work=s.work WHERE p.reply=?",
-    )
-    .get(id);
+  const row = sql.get`SELECT s.work,s.phase FROM private_streams s
+    JOIN private_previews p ON p.work=s.work WHERE p.reply=${id}`;
   if (!row || row.phase === "closed") return;
   if (!stream || native?.retired?.()) throw Error("Unconfirmed stream close");
-  db.prepare("UPDATE private_streams SET phase='closing' WHERE work=? AND phase='open'").run(
-    row.work!,
-  );
+  void sql.run`UPDATE private_streams SET phase='closing' WHERE work=${row.work!} AND phase='open'`;
   await stream.stop(preview);
-  if (!closed())
-    db.prepare("UPDATE private_streams SET phase='closed' WHERE work=?").run(row.work!);
+  if (!closed()) void sql.run`UPDATE private_streams SET phase='closed' WHERE work=${row.work!}`;
 }
-function finalButtons(stored: unknown): string[] {
-  return parseJsonSchemaValue(
-    String(stored ?? "[]"),
+function loadPresentation(sql: SQLTagStore, id: string) {
+  const parts = sql.all`SELECT part,text,intent,message,version,suggestions FROM private_reply_parts
+        WHERE reply=${id} ORDER BY part`;
+  if (parts.some((p) => p.version !== 1)) throw Error("Unknown final presentation version");
+  const last = parts.at(-1);
+  const buttons = parseJsonSchemaValue(
+    String(last?.suggestions ?? "[]"),
     FinalButtonsSchema,
     () => "Invalid final presentation",
   );
+  return { parts, last, buttons };
 }
 interface ReplyPresentation extends StoredReplyOptions {
   preview: string | undefined;
@@ -296,7 +278,7 @@ interface ReplyPresentation extends StoredReplyOptions {
   publicStart: boolean;
 }
 async function resolveStoredReply(options: ReplyPresentation) {
-  const { native, id, row, retryLater, db, live, closed, preview, planned } = options;
+  const { native, id, row, retryLater, sql, live, closed, preview, planned } = options;
   if (live && !preview && !planned && !id.startsWith("legacy-file:")) return live;
   if (
     !native ||
@@ -307,26 +289,21 @@ async function resolveStoredReply(options: ReplyPresentation) {
     typeof row.occurrence !== "string"
   )
     return;
-  if (options.publicStart)
-    return sharedFailureReply(native, row.peer, row.office, row.thread, row.occurrence);
+  const { office, thread, occurrence, peer } = row;
+  if (options.publicStart) return sharedFailureReply(native, peer, office, thread, occurrence);
+  const locate = () => native.locate(office, thread, occurrence);
   if (preview || planned) {
-    const dest = await native.locate(row.office, row.thread, row.occurrence);
+    const dest = await locate();
     if (!dest || (preview && !dest.editPreview) || dest.peer !== row.peer) {
       retryLater();
       return;
     }
-    const { office, thread, occurrence, peer } = row;
+
     const edit = dest.editPreview;
     return async (text: string, confirm?: Confirm) => {
       if (preview) await closePreviewStream(options, dest.stream, preview);
-      if (closed() || !options.authorized()) return;
-      const parts = db
-        .prepare(
-          "SELECT part,text,intent,message,version,suggestions FROM private_reply_parts WHERE reply=? ORDER BY part",
-        )
-        .all(id);
-      if (parts.some((p) => p.version !== 1)) throw Error("Unknown final presentation version");
-      const buttons = finalButtons(parts.at(-1)?.suggestions);
+      if (!options.current()) return;
+      const { parts, last, buttons } = loadPresentation(sql, id);
       let firstMessage = preview;
       if (preview && edit)
         await edit(
@@ -336,41 +313,32 @@ async function resolveStoredReply(options: ReplyPresentation) {
         );
       for (const part of parts.slice(preview ? 1 : 0)) {
         if (closed()) return;
-        if (
-          typeof part.message === "string" &&
-          (!buttons.length || part.part !== parts.at(-1)?.part)
-        ) {
-          firstMessage ??= part.message;
+        const showButtons = buttons.length && part.part === last?.part;
+        let message = typeof part.message === "string" ? part.message : undefined;
+        if (message !== undefined && !showButtons) {
+          firstMessage ??= message;
           continue;
         }
-        const next = await native.locate(office, thread, occurrence);
-        if (closed() || !options.authorized()) return;
+        const next = await locate();
+        if (!options.current()) return;
         if (next?.peer !== peer || !next) throw Error("Unavailable continuation destination");
-        let message = typeof part.message === "string" ? part.message : undefined;
         if (!message) {
           if (native.retired?.()) throw Error("Private reply transport retired");
           if (
-            !db
-              .prepare(
-                "UPDATE private_reply_parts SET intent=1 WHERE reply=? AND part=? AND intent=0",
-              )
-              .run(id, part.part!).changes
+            !sql.run`UPDATE private_reply_parts SET intent=1 WHERE reply=${id} AND part=${part.part!} AND intent=0`
+              .changes
           )
             throw Error("Unconfirmed continuation; replacement refused");
           const receipt = await sendForConfirmation(next.reply, String(part.text), office);
           if (closed()) return;
           if (receipt.status !== "confirmed") throw Error("Unconfirmed continuation");
           message = receipt.message;
-          db.prepare("UPDATE private_reply_parts SET message=? WHERE reply=? AND part=?").run(
-            message,
-            id,
-            part.part!,
-          );
+          void sql.run`UPDATE private_reply_parts SET message=${message} WHERE reply=${id} AND part=${part.part!}`;
         }
         firstMessage ??= message;
-        if (buttons.length && part.part === parts.at(-1)?.part) {
-          const bound = await native.locate(office, thread, occurrence);
-          if (closed() || !options.authorized()) return;
+        if (showButtons) {
+          const bound = await locate();
+          if (!options.current()) return;
           if (!bound?.editPreview || bound.peer !== peer) throw Error("Unavailable button target");
           await bound.editPreview(message, String(part.text), buttons);
         }
@@ -378,7 +346,7 @@ async function resolveStoredReply(options: ReplyPresentation) {
       if (firstMessage) confirm?.({ channel: String(row.office), message: firstMessage });
     };
   }
-  const reply = await originalReply(native, row.office, row.thread, row.occurrence, row.peer);
+  const reply = await originalReply(locate, peer);
   if (!reply) retryLater();
   return reply;
 }
@@ -413,16 +381,13 @@ function reportUnconfirmedDeliveries(db: DatabaseSync) {
   }
 }
 async function deliverStoredReply(options: StoredReplyOptions, transaction: Transaction) {
-  const { closed, row, db, id } = options;
-  if (closed() || !options.authorized() || typeof row.text !== "string") return;
-  const attempt = db.prepare("SELECT message FROM private_previews WHERE reply=?").get(id);
+  const { closed, row, sql, id } = options;
+  if (!options.current() || typeof row.text !== "string") return;
+  const attempt = sql.get`SELECT message FROM private_previews WHERE reply=${id}`;
   if (attempt && typeof attempt.message !== "string") return;
   const preview = typeof attempt?.message === "string" ? attempt.message : undefined;
-  const planned = db
-    .prepare(
-      "SELECT max(intent = 1 AND message IS NULL) AS unconfirmed FROM private_reply_parts WHERE reply=? GROUP BY reply",
-    )
-    .get(id);
+  const planned = sql.get`SELECT max(intent = 1 AND message IS NULL) AS unconfirmed
+    FROM private_reply_parts WHERE reply=${id} GROUP BY reply`;
   if (planned?.unconfirmed === 1) return;
   const reconciliation = id.startsWith("legacy-file:");
   const publicStart = id.startsWith(publicFailurePrefix);
@@ -433,26 +398,22 @@ async function deliverStoredReply(options: StoredReplyOptions, transaction: Tran
     !publicStart &&
     (row.platform === "slack" || row.platform === "telegram");
   const reply = await resolveStoredReply({ ...options, preview, planned: !!planned, publicStart });
-  if (closed() || !options.authorized() || !reply) return;
-  const text = replyText(db, id, row.text);
+  if (!options.current() || !reply) return;
+  const text = replyText(sql.db, id, row.text);
   const claim = privateText || reconciliation;
-  if (
-    claim &&
-    !db.prepare("INSERT OR IGNORE INTO legacy_notice_attempts VALUES(?)").run(id).changes
-  )
-    return;
+  if (claim && !sql.run`INSERT OR IGNORE INTO legacy_notice_attempts VALUES(${id})`.changes) return;
   try {
     const receipt = await sendForConfirmation(reply, text, row.office, privateText);
     if (receipt.status === "refused" && !closed()) {
-      db.prepare("DELETE FROM legacy_notice_attempts WHERE id=?").run(id);
+      void sql.run`DELETE FROM legacy_notice_attempts WHERE id=${id}`;
       return options.retryLater();
     }
     if (privateText && (receipt.status !== "confirmed" || closed()))
       return logWarning(unknownDelivery);
-    if (!closed() && options.authorized())
+    if (options.current())
       transaction(() => {
-        acknowledgeReply(db, id, receipt.status === "confirmed" ? receipt.message : undefined);
-        if (claim) db.prepare("DELETE FROM legacy_notice_attempts WHERE id=?").run(id);
+        acknowledgeReply(sql, id, receipt.status === "confirmed" ? receipt.message : undefined);
+        if (claim) void sql.run`DELETE FROM legacy_notice_attempts WHERE id=${id}`;
       });
   } catch (error) {
     if (!privateText) throw error;
@@ -474,9 +435,11 @@ export function openReplyOutbox(
   authorized: DeliveryAuthority = () => true,
 ) {
   initializeReplyOutbox(db);
-  let closed = false;
+  const sql = db.createTagStore();
+  const retries = deliveryRetries();
+  const { closed, close, scheduleAll } = retries;
   const order = deliveryOrder();
-  const files = fileOutbox(db, () => closed, {
+  const files = fileOutbox(db, closed, {
     order,
     admissions,
     authorized,
@@ -490,59 +453,38 @@ export function openReplyOutbox(
       );
     },
   });
-  const timers = new Set<NodeJS.Timeout>();
-  const retries = new Set<() => void>();
   return {
-    stagePublic: publicStaging(db, transaction, () => closed, retries),
+    stagePublic: publicStaging(db, transaction, retries),
     async file(...args: Parameters<typeof files.enqueue>) {
       try {
         await files.enqueue(...args);
       } catch (error) {
-        for (const schedule of retries) schedule();
+        scheduleAll();
         throw error;
       }
     },
-    close() {
-      closed = true;
-      for (const timer of timers) clearTimeout(timer);
-      timers.clear();
-      retries.clear();
-    },
+    close,
     connect(native: DestinationLookup | undefined) {
-      let timer: NodeJS.Timeout | undefined;
-      function retryLater() {
-        if (closed || timer || !native) return;
-        timer = setTimeout(() => {
-          timers.delete(timer!);
-          timer = undefined;
-          void retry();
-        }, 30_000);
-        timers.add(timer);
-        timer.unref();
-      }
+      if (native) files.connect(native);
+      const retryLater = native ? retries.register(retry) : () => {};
+      const route = { native, retryLater, sql, closed };
       async function send(id: string, live?: Reply) {
-        if (closed) return;
+        if (closed()) return;
         const row = db.prepare(`SELECT * FROM replies WHERE id=? AND ${unattempted}`).get(id);
         if (!row) return;
         const options = {
-          native,
+          ...route,
           id,
           row,
-          retryLater,
-          db,
           live,
-          closed: () => closed,
-          authorized: () => authorized(row),
+          current: () => !closed() && authorized(row),
         };
         await order
           .run(id, row, () => deliverStoredReply(options, transaction))
-          .catch(() => {
-            if (native) retryLater();
-            else for (const schedule of retries) schedule();
-          });
+          .catch(native ? retryLater : scheduleAll);
       }
       async function retry() {
-        if (closed || !native) return;
+        if (closed() || !native) return;
         try {
           const rows = db
             .prepare(
@@ -554,14 +496,10 @@ export function openReplyOutbox(
             files.retry(native, retryLater),
           ]);
         } catch {
-          if (closed) return;
+          if (closed()) return;
           logWarning("Failed to read pending deliveries");
           retryLater();
         }
-      }
-      if (native) {
-        files.connect(native);
-        retries.add(retryLater);
       }
       return { send, retry, present: order.sequence };
     },

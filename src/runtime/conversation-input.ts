@@ -1,47 +1,28 @@
 import { createOfficeAddress, sameOffice } from "../office/index.js";
-import type { OfficeAddress, PlatformName } from "../office/types.js";
+import type { OfficeAddress } from "../office/types.js";
 import type { ConversationEvent, ConversationMessage } from "./types.js";
 
-interface ConversationIdentityInput {
-  platform: PlatformName;
-  conversationId: string;
-  address?: OfficeAddress;
-}
+type Identity = OfficeAddress & { address?: OfficeAddress };
+type Project<Shape> = <T extends Omit<Shape, "address">>(
+  input: T & Identity,
+) => Omit<T, keyof Identity> & Shape;
 
-function resolveConversationAddress(input: ConversationIdentityInput): OfficeAddress {
-  const address = createOfficeAddress(input.platform, input.conversationId);
-  if (input.address && !sameOffice(address, input.address)) {
+export function conversationInput<T extends Identity>({
+  platform,
+  conversationId,
+  address: supplied,
+  ...fields
+}: T) {
+  const address = createOfficeAddress(platform, conversationId);
+  if (supplied && !sameOffice(address, supplied)) {
     throw new Error(
-      `Conversation address mismatch for ${JSON.stringify(input.conversationId)} on ${input.platform}`,
+      `Conversation address mismatch for ${JSON.stringify(conversationId)} on ${platform}`,
     );
   }
-  return address;
+  return { ...fields, address };
 }
 
-type CanonicalConversation<T, Shape> = Omit<T, keyof ConversationIdentityInput> & Shape;
-
-export function createConversationEvent<T extends Omit<ConversationEvent, "address">>(
-  input: T & ConversationIdentityInput,
-): CanonicalConversation<T, ConversationEvent> {
-  const address = resolveConversationAddress(input);
-  const {
-    platform: _platform,
-    conversationId: _conversationId,
-    address: _suppliedAddress,
-    ...event
-  } = input;
-  return { ...event, address } as CanonicalConversation<T, ConversationEvent>;
-}
-
-export function createConversationMessage<T extends Omit<ConversationMessage, "address">>(
-  input: T & ConversationIdentityInput,
-): CanonicalConversation<T, ConversationMessage> {
-  const address = resolveConversationAddress(input);
-  const {
-    platform: _platform,
-    conversationId: _conversationId,
-    address: _suppliedAddress,
-    ...message
-  } = input;
-  return { ...message, address } as CanonicalConversation<T, ConversationMessage>;
-}
+export const createConversationEvent: Project<ConversationEvent> = (input) =>
+  conversationInput(input);
+export const createConversationMessage: Project<ConversationMessage> = (input) =>
+  conversationInput(input);
