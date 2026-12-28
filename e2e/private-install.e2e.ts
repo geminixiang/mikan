@@ -99,7 +99,7 @@ function projects(dir: string) {
     "sha512-" + createHash("sha512").update(read(file)).digest("base64");
   const sha256 = (file: string) => createHash("sha256").update(read(file)).digest("hex");
   const wheel = (name: string, file: string, dependencies: string) =>
-    `[[package]]\nname = "${name}"\nversion = "1.0.0"\nsource = { registry = "${pySource}/simple/" }\n${dependencies}wheels = [\n    { url = "${pySource}/files/${file}", hash = "sha256:${sha256(file)}" },\n]\n`;
+    `[[package]]\nname = "${name}"\nversion = "1.0.0"\nsource = { registry = "${pySource}/simple/" }\n${dependencies}wheels = [\n    { url = "${pySource}/${name}/${file}", hash = "sha256:${sha256(file)}" },\n]\n`;
   return {
     npm: {
       "package.json": JSON.stringify({
@@ -116,7 +116,7 @@ function projects(dir: string) {
           "": { name: "consumer", version: "1.0.0", dependencies: { "@acme/demo": "1.0.0-RC.1" } },
           "node_modules/@acme/demo": {
             version: "1.0.0-RC.1",
-            resolved: `${npmSource}/@acme/demo/-/${files.demo}`,
+            resolved: `${npmSource}/@acme/demo/-/@acme/${files.demo}`,
             integrity: integrity(files.demo),
             hasInstallScript: true,
             dependencies: { "plain-dep": "1.0.0" },
@@ -151,16 +151,21 @@ async function issuer(checkout: string, root: string) {
   );
   await builtArtifacts(join(dir, "artifacts"));
   const entry = (file: string, type: string) => ({ file, type });
+  const target = "/artifacts-downloads/namespaces/acme-lab-1234/repositories/internal/downloads/";
   writeFileSync(
     join(dir, "artifacts.json"),
     JSON.stringify({
-      [`${npmHost}${repository}/@acme/demo/-/${files.demo}`]: entry(files.demo, "application/gzip"),
+      [`${npmHost}${repository}/@acme/demo/-/@acme/${files.demo}`]: {
+        location: target + "npmFixture",
+      },
+      [npmHost + target + "npmFixture"]: entry(files.demo, "application/octet-stream"),
       [`${npmHost}${repository}/plain-dep/-/${files.plain}`]: entry(
         files.plain,
         "application/octet-stream",
       ),
-      [`${pyHost}${repository}/files/${files.wheel}`]: entry(files.wheel, "application/zip"),
-      [`${pyHost}${repository}/files/${files.transit}`]: entry(
+      [`${pyHost}${repository}/acme-demo/${files.wheel}`]: { location: target + "wheelFixture" },
+      [pyHost + target + "wheelFixture"]: entry(files.wheel, "application/octet-stream"),
+      [`${pyHost}${repository}/transitonly/${files.transit}`]: entry(
         files.transit,
         "application/octet-stream",
       ),

@@ -32,6 +32,8 @@ function artifact(url, request) {
     request.headers.has("cookie")
   )
     return;
+  if (entry.location)
+    return new Response(null, { status: 307, headers: { location: entry.location } });
   stats.upstream++;
   if (mode === "html")
     return new Response("<html>sign in</html>", { headers: { "content-type": "text/html" } });
