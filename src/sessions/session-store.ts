@@ -204,11 +204,15 @@ function outsideContinuationWindow(path: string): boolean {
   return now - lastWrite > CONTINUATION_WINDOW_MS;
 }
 
+type StorageMode = "read" | "run" | "recover";
+
 class OfficeStorage {
   private static readonly pool = new Map<string, Promise<OfficeStorage>>();
   private readonly registry = createRegistry();
   private opened: Harness | undefined;
   private refs = 0;
+  private readers = 0;
+  private startup: Promise<void> | undefined;
   private continuation: PlannedContinuation | undefined;
   private readonly bindings = new Map<ConversationId, BoundSessionHarness>();
   private readonly writers = new Set<ConversationId>();
@@ -223,16 +227,27 @@ class OfficeStorage {
     return this.opened;
   }
 
-  static async acquire(path: string, keepUnfinished = false): Promise<OfficeStorage> {
+  static async acquire(path: string, mode: StorageMode): Promise<OfficeStorage> {
     let pending = OfficeStorage.pool.get(path);
     if (!pending) {
-      pending = OfficeStorage.openShared(path, keepUnfinished);
+      pending = OfficeStorage.openShared(path);
       OfficeStorage.pool.set(path, pending);
       pending.catch(() => OfficeStorage.pool.delete(path));
     }
     const storage = await pending;
     storage.refs += 1;
-    return storage;
+    try {
+      if (mode === "read") storage.readers += 1;
+      else {
+        storage.startup ??=
+          mode === "recover" ? Promise.resolve() : storage.abortUnfinishedWork(() => true);
+      }
+      await storage.startup;
+      return storage;
+    } catch (error) {
+      await storage.release(mode);
+      throw error;
+    }
   }
 
   static async inMemory(): Promise<OfficeStorage> {
@@ -241,11 +256,10 @@ class OfficeStorage {
     return storage;
   }
 
-  private static async openShared(path: string, keepUnfinished: boolean): Promise<OfficeStorage> {
+  private static async openShared(path: string): Promise<OfficeStorage> {
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     const storage = await OfficeStorage.open(path, await openNodeSqliteStorage(path));
     protectStorageFiles(path);
-    if (!keepUnfinished) await storage.abortUnfinishedWork(() => true);
     return storage;
   }
 
@@ -354,7 +368,7 @@ class OfficeStorage {
     } finally {
       this.continuation = undefined;
       planned.start(resumed);
-      await this.release();
+      await this.release("recover");
     }
   }
 
@@ -493,8 +507,10 @@ class OfficeStorage {
     return (await this.submission(id, requestId)) !== undefined;
   }
 
-  async release(): Promise<void> {
+  async release(mode: StorageMode): Promise<void> {
+    if (mode === "read") this.readers -= 1;
     this.refs -= 1;
+    if (this.refs === this.readers) this.startup = undefined;
     if (this.refs > 0) return;
     if (this.path !== null) OfficeStorage.pool.delete(this.path);
     await this.harness.close(context);
@@ -690,14 +706,15 @@ async function recordImportedUsage(
 }
 
 async function withStorage<T>(
-  pending: Promise<OfficeStorage>,
-  read: (storage: OfficeStorage) => Promise<T>,
+  path: string,
+  mode: StorageMode,
+  use: (storage: OfficeStorage) => Promise<T>,
 ): Promise<T> {
-  const storage = await pending;
+  const storage = await OfficeStorage.acquire(path, mode);
   try {
-    return await read(storage);
+    return await use(storage);
   } finally {
-    await storage.release();
+    await storage.release(mode);
   }
 }
 
@@ -706,7 +723,7 @@ function withExistingStorage<T, M>(
   missing: M,
   read: (storage: OfficeStorage) => Promise<T>,
 ): Promise<T> | M {
-  return existsSync(path) ? withStorage(OfficeStorage.acquire(path), read) : missing;
+  return existsSync(path) ? withStorage(path, "read", read) : missing;
 }
 
 function withSession<T, M>(
@@ -727,7 +744,7 @@ function readRegistration<T>(
   recheck: () => void,
   read: (tx: Tx, record: SessionIndexRecord, conversation: ConversationId) => Promise<T>,
 ) {
-  return withStorage(OfficeStorage.acquire(path, true), async ({ harness }) => {
+  return withStorage(path, "read", async ({ harness }) => {
     recheck();
     const result = await harness.commit(async (tx) => {
       const record = (await tx.doc(SessionIndexDoc)).sessions[key];
@@ -819,7 +836,7 @@ export function interruptedTranscripts(
     if (arguments.length !== 1) return;
     const office = lookup(ref);
     if (!office || outsideContinuationWindow(office.sessionsPath)) return;
-    const storage = await OfficeStorage.acquire(office.sessionsPath, true);
+    const storage = await OfficeStorage.acquire(office.sessionsPath, "recover");
     try {
       const { pins, privateRuns: preserved } = await storage.harness.commit(async (tx) => {
         const privateRuns = new Set<ConversationId>();
@@ -873,14 +890,15 @@ export function interruptedTranscripts(
             const path = sessionDatabase(handle, sessionKey);
             if (!path || path !== office.sessionsPath) return false;
             return withStorage(
-              OfficeStorage.acquire(path, true),
+              path,
+              "recover",
               async (active) => active === storage && (await currentPin(facts)),
             );
           },
         };
       }
     } finally {
-      await storage.release();
+      await storage.release("recover");
     }
   };
 }
@@ -904,7 +922,7 @@ export class SessionStore implements SessionInspection {
     key: string,
     bootstrap?: HistoryBootstrap,
   ): Promise<SessionStore> {
-    const storage = await OfficeStorage.acquire(path);
+    const storage = await OfficeStorage.acquire(path, "run");
     let claimed: ConversationId | undefined;
     const claim = (id: ConversationId) => {
       storage.claimWriter(id, key);
@@ -933,7 +951,7 @@ export class SessionStore implements SessionInspection {
     } catch (error) {
       if (claimed !== undefined) storage.releaseWriter(claimed);
       try {
-        await storage.release();
+        await storage.release("run");
       } catch (cleanupError) {
         throw new AggregateError(
           [error, cleanupError],
@@ -967,7 +985,7 @@ export class SessionStore implements SessionInspection {
     }
     const path = current();
     if (!path) return false;
-    return withStorage(OfficeStorage.acquire(path, true), async (storage) => {
+    return withStorage(path, "recover", async (storage) => {
       const index = await storage.index();
       if (Object.hasOwn(index, key)) return false;
       const parents = Object.entries(index).filter(
@@ -1001,7 +1019,7 @@ export class SessionStore implements SessionInspection {
     entryId: string,
     entries: readonly ImportedSessionEntry[],
   ): Promise<boolean> {
-    return withStorage(OfficeStorage.acquire(office.sessionsPath), async (storage) => {
+    return withStorage(office.sessionsPath, "run", async (storage) => {
       if ((await storage.index())[key]) return false;
       const parent = await lookupSession(storage, parentKey);
       if (!parent) return false;
@@ -1023,7 +1041,7 @@ export class SessionStore implements SessionInspection {
     if (!key || !request) throw new Error("Missing Slack submission binding");
     const path = sessionDatabase(handle, key);
     if (!path) return undefined;
-    return withStorage(OfficeStorage.acquire(path, true), async (storage) => {
+    return withStorage(path, "read", async (storage) => {
       const row = (await storage.index())[key];
       const result = row
         ? {
@@ -1039,7 +1057,7 @@ export class SessionStore implements SessionInspection {
     if (!key) throw new Error("Missing admitted session");
     const path = sessionDatabase(handle, key);
     if (!path) return false;
-    return withStorage(OfficeStorage.acquire(path, true), async (storage) => {
+    return withStorage(path, "read", async (storage) => {
       const index = await storage.index();
       sessionDatabase(handle, key);
       return index[key] !== undefined;
@@ -1063,7 +1081,7 @@ export class SessionStore implements SessionInspection {
   static async whileCheckingInterruption(handle: BoundSessionStorage, run: () => Promise<void>) {
     const path = sessionDatabase(handle);
     if (!path) return;
-    await withStorage(OfficeStorage.acquire(path, true), () => {
+    await withStorage(path, "recover", () => {
       sessionDatabase(handle);
       return run();
     });
@@ -1203,7 +1221,7 @@ export class SessionStore implements SessionInspection {
   static async continueInterrupted(office: Office): Promise<string[]> {
     const path = office.sessionsPath;
     if (outsideContinuationWindow(path)) return [];
-    return withStorage(OfficeStorage.acquire(path, true), async (storage) => {
+    return withStorage(path, "recover", async (storage) => {
       const keyOf = new Map<number, string>();
       for (const [key, record] of Object.entries(await storage.index()))
         keyOf.set(record.conversationId, key);
@@ -1392,7 +1410,7 @@ export class SessionStore implements SessionInspection {
         await this.mcp?.dispose();
       } finally {
         this.storage.releaseWriter(conversationId);
-        await this.storage.release();
+        await this.storage.release("run");
       }
     });
     return this.closePromise;

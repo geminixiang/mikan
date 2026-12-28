@@ -115,7 +115,8 @@ test("opening an office aborts a session's unfinished run before another session
       return fauxAssistantMessage("answer");
     }),
   );
-  await (await session("C1")).prompt("channel question");
+  const [, channel] = await Promise.all([SessionStore.inspect(office, "C1:1000.1"), session("C1")]);
+  await channel.prompt("channel question");
 
   expect(prompts).toEqual([expect.stringContaining("channel question")]);
   expect(await SessionStore.inspectExecution(office, "C1:1000.1")).toMatchObject({ open: false });

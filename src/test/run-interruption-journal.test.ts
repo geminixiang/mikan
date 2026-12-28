@@ -1647,3 +1647,56 @@ test("crash after external commit but before acknowledgement never resends", () 
   expect(original.acknowledge(0, digest)).toBe(false);
   expect(provider).toHaveBeenCalledTimes(1);
 });
+
+test.each(["none", "before", "during"])(
+  "an interrupted Pi request remains recoverable (viewer timing relative to interruption check: %s)",
+  async (view) => {
+    const { BACKGROUND_CONTEXT } = await import("@earendil-works/chord/context");
+    const { MikanModels } = await import("../harness/models.js");
+    const office = createWorkspace({ root: join(root, "workspace"), stateDir: root }).office({
+      platform: receipt.platform,
+      conversationId: receipt.privateOfficeId,
+    });
+    office.ensure();
+    const key = `${receipt.privateOfficeId}:${receipt.replyThreadId}`;
+    const first = boot();
+    const original = first.start(receipt)!;
+    const requestId = original.anchor.workId;
+    const store = await SessionStore.open(office, key);
+    try {
+      const { models } = MikanModels.create({ modelsJsonPath: join(root, "models.json") });
+      const { harness, conversation } = await store.bindHarness({ models });
+      await harness.commit(async (tx) => {
+        await conversation.admit(tx, { type: "input", content: "pending", requestId });
+      }, BACKGROUND_CONTEXT);
+      const engine = await original.withOffice((scope) =>
+        SessionStore.engineRegistration(scope.sessionStorage(), key, requestId),
+      );
+      expect(engine).toBeDefined();
+      expect(original.attachEngine(engine!.instance, engine!.conversation)).toBe(true);
+    } finally {
+      await store.close();
+    }
+    first.close();
+    const restarted = boot();
+    const [claim] = restarted.recover();
+    expect(claim!.anchor).toEqual(original.anchor);
+    await claim!.withOffice(async (scope) => {
+      const storage = scope.sessionStorage();
+      async function inspect() {
+        const issued = { office, sessionKey: key };
+        const viewer = SessionStore.connectVerifiedViewers(() => issued)({});
+        expect(await viewer.inspect()).toBeDefined();
+      }
+      if (view === "before") await inspect();
+      await SessionStore.whileCheckingInterruption(storage, async () => {
+        if (view === "during") await inspect();
+        const engine = await SessionStore.engineRegistration(storage, key, requestId);
+        expect(engine).toBeDefined();
+        expect(claim!.engineMatches(engine!.instance, engine!.conversation)).toBe(true);
+      });
+    });
+    expect(claim!.settle()).toBe(true);
+    expect(restarted.recover()).toEqual([]);
+  },
+);

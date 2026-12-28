@@ -21,6 +21,8 @@ change in a minor release.
 
 ### Fixed
 
+- Opening Session View or inspecting an office after a restart no longer cancels pending Pi work before recovery can check it. Keeping a viewer open does not suppress cleanup by the next ordinary writer.
+
 - Code Mode uses the redacted output stream for nested shell results when secret masking is active. File tool subjects mask configured secret values as well.
 
 - A cancelled attachment or image tool no longer starts delivery if the Pi deadline expires during file I/O. A transfer already started is not retried or recalled.
