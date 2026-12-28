@@ -74,7 +74,7 @@ HOME="$HOME/mikan-dev" ./dist/main.js --sandbox=oci /path/to/workspace
 
 正常 bot 模式仍至少需要一組完整的平台憑證。
 
-該 workspace 中的對話目錄是以 office key 命名，而不是原始平台 id。`HOME="$HOME/mikan-dev" ./dist/main.js office list` 會印出 registry——每個 office 屬於哪個平台與哪個原始 conversation id——以及任何尚未完成的遷移。
+該 workspace 中的對話目錄是以 office key 命名，而不是原始平台 id。`HOME="$HOME/mikan-dev" ./dist/main.js office list` 會印出 registry——每個 office 屬於哪個平台與哪個原始 conversation id。
 
 ## 端對端測試
 
@@ -85,4 +85,4 @@ npm run test:e2e          # all configured platforms
 npm run test:e2e:slack    # Slack only
 ```
 
-Slack E2E 需要在專用測試 workspace 中設定 `SLACK_QA_USER_TOKEN`、`SLACK_QA_CHANNEL_ID` 與 `SLACK_QA_BOT_USER_ID`。`SLACK_QA_WORKING_DIR` 與 `SLACK_QA_EVENTS_DIR` 可覆寫該 suite 監看的 workspace 與 events 目錄；兩者預設都在 repo 的 `.workspace/` 底下。設定與安全指引請參閱 [Slack QA 測試計畫](/zh-tw/slack-qa-test-plan/)。
+使用經核准的 Slack 專用測試工作區，並與測試 daemon 使用相同的 HOME。參閱 [Slack QA](/zh-tw/slack-qa-test-plan/)。

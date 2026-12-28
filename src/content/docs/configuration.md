@@ -20,7 +20,7 @@ Installation settings are edited on the host: use `~/.mikan/settings.json` for g
 
 ### Office keys
 
-Every conversation is an _office_, identified by its platform plus the platform's raw conversation id. Storage paths use the office key derived from both — `v1-<platform>-<readable-id>-<hash>`, for example `v1-slack-c0aaaaaa1-1f4b9c0d2e3a5b7c` — so two platforms that happen to share a raw conversation id can never address each other's files, settings, or credentials. The same key names the office directory in the workspace, its state directory, and its vault.
+Every conversation is an _office_, identified by its platform plus the platform's raw conversation id. Storage paths use the office key derived from both — `v1-<platform>-<readable-id>-<hash>`, for example `v1-slack-c0aaaaaa1-1f4b9c0d2e3a5b7c` — so two platforms that happen to share a raw conversation id can never address each other's files, settings, or credentials. The same key names the office directory in the workspace and its state directory.
 
 Office keys are not reversible to a raw platform id, so the host keeps a registry at `~/.mikan/office-registry.json` recording each office's platform and conversation id. Use `mikan office list` to read it.
 
@@ -83,7 +83,7 @@ To send Jev through a proxy that speaks the System One protocol, give the built-
 
 ## Skills
 
-Every skill under the workspace `skills/` directory and the conversation's own `skills/` is listed in the system prompt by default. `skills` in the global or conversation settings turns skills off and on with Pi's resource rules, by the skill's directory relative to its `skills/` root: `!pattern` excludes matching skills by glob, `+path` adds one back, and `-path` excludes one even when added back. A conversation entry for a workspace skill decides it for that conversation; without one, the global entries apply.
+Rules in `skills` use paths relative to each `skills/` root. `!pattern` excludes a glob, `+path` restores an exact path, and `-path` excludes an exact path even if restored. Local skills use only conversation rules. Workspace skills use the last matching conversation rule, falling back to global rules if none match.
 
 ```json
 { "skills": ["!acme-skills/vendors/**", "+acme-skills/vendors/google-genai"] }

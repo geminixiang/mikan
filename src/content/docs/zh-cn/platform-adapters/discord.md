@@ -52,7 +52,7 @@ DM 会直接触发。Guild 消息通常需要提及、mikan 所处理的回复/�
 
 Responder 支持 Discord Markdown、输入指示器、初始回复、增量消息编辑、回复目标、reaction 和文件上传。长输出以 1,900 个字符为目标拆分，保持低于 Discord 的消息限制。
 
-入站附件会先以 `<timestamp>_<sanitized-name>` 的形式下载到该对话办公室的 `attachments/` 目录，然后事件才会到达运行时；使用的是与其他适配器相同的共享辅助函数。
+入站附件会先以 `attachment-<uuid>-<index>-<sanitized-name>` 的形式下载到该对话办公室的 `/workspace` 目录，然后事件才会到达运行时；使用的是与其他适配器相同的共享辅助函数。
 
 Guild slash-command acknowledgement 通常是 ephemeral；DM 命令直接回复。
 

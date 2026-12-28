@@ -4,7 +4,7 @@ status: accepted
 
 # Versioned state migrations and disposable sandbox containers
 
-Changes to persisted files are applied by `mikan migrate`, an ordered list of numbered migrations recorded in `<state-dir>/migrations.json`. The daemon refuses to start while any migration is pending and never rewrites legacy state itself. The supported upgrade path is from the last stable release, 0.5.3; formats that existed only in 1.0.0 prereleases are not migrated. Sandbox containers keep no state across an image or configuration change: only the workspace and the vault persist.
+The daemon refuses unmigrated state rather than silently converting it on startup. For the 2.0 cutover, run `mikan migrate` **on 1.8.x** and follow the [upgrade guide](../../src/content/docs/upgrade-2.0.0.md) before installing 2.0. The 2.0 daemon verifies the released migration records in `<state-dir>/migrations.json`; it has no legacy migration runner. Sandbox containers are disposable: the workspace and host state persist independently of them.
 
 ## Context
 
@@ -25,23 +25,16 @@ A production survey of 54 sandbox containers found that `/root` held caches, vau
 
 ## Considered Options
 
-- **Numbered migrations run only by `mikan migrate` (chosen)**: one place owns every legacy format, the order is fixed, and a run can be previewed with `--dry-run`.
+- **Numbered legacy migrations run only by `mikan migrate` on 1.x (chosen)**: one place owns every legacy format, the order is fixed, and a run can be previewed with `--dry-run`.
 - **Run pending migrations automatically at startup**: convenient, but moving files on an unattended restart is the behavior that hid the failures above.
 - **Keep per-format subcommands**: each operator has to know which ones apply to their install.
 
 For containers:
 
-- **Disposable containers (chosen)**: a stopped container whose image or mounts no longer match is replaced; nothing but the workspace and the vault survives.
+- **Disposable containers (chosen)**: a stopped container whose image or mounts no longer match is replaced; the workspace and host state survive.
 - **Home volumes that keep `/root`**: preserve caches, at the cost of migration code, snapshot images, and downtime.
 
 ## Consequences
 
-- Supersedes [ADR 0009](0009-sandbox-persistence-model.md): there is no per-office home volume, and a replaced container starts with an empty `/root`.
-- The supported starting point is narrowed by [ADR 0019](0019-migrations-start-from-0-5-3-only.md): only 0.5.3, and steps that served only prerelease installs are removed before 1.0.0.
-
-- `src/migrations/` owns every legacy format. Other modules read and write only the current format.
-- Each migration is idempotent: with nothing to convert it records itself as applied, so a new install, a 0.5.3 install, and an up-to-date prerelease install all run the same command.
-- `mikan onboard` records every migration as applied, because a new state directory has nothing to convert.
-- Upgrading requires stopping the daemon, running `mikan migrate`, and starting the daemon.
-- Removed: `mikan office`, `mikan sessions migrate`, `mikan sandbox`, startup office migration, lazy settings moves, and the OpenConnector token, door-policy, and Pi 0.84 session conversions, which only prereleases needed.
-- Packages installed in a container outside the workspace disappear when its image changes. The system prompt tells the agent to keep durable files in the workspace.
+- Released migration steps are append-only: never renumber, reorder or edit them. The [startup check](../../src/env-manifest.ts) and [state tests](../../src/test/state-migrated.test.ts) cover the 1.8.x records and the fresh 2.0 onboarding baseline.
+- There is no per-office home volume. Packages installed outside the workspace disappear when the container is replaced. The system prompt tells the agent to keep durable files in the workspace.

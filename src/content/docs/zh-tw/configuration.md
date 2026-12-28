@@ -25,7 +25,7 @@ state 目錄和 workspace 根目錄必須由 daemon 使用者擁有，且不得�
 
 ### Office key
 
-每個對話都是一個 _office_，由它的平台加上該平台的原始 conversation id 來識別。儲存路徑使用由兩者推導出的 office key——`v1-<platform>-<readable-id>-<hash>`，例如 `v1-slack-c0aaaaaa1-1f4b9c0d2e3a5b7c`——因此就算兩個平台剛好共用同一個 raw conversation id，也絕不可能定址到對方的檔案、設定或憑證。同一個 key 也用來命名該 office 在 workspace 中的目錄、它的 state directory 與它的 vault。
+每個對話都是一個 _office_，由它的平台加上該平台的原始 conversation id 來識別。儲存路徑使用由兩者推導出的 office key——`v1-<platform>-<readable-id>-<hash>`，例如 `v1-slack-c0aaaaaa1-1f4b9c0d2e3a5b7c`——因此就算兩個平台剛好共用同一個 raw conversation id，也絕不可能定址到對方的檔案、設定或憑證。同一個 key 也用來命名該 office 在 workspace 中的目錄及其 state directory。
 
 Office key 無法反推回原始平台 id，因此 host 會在 `~/.mikan/office-registry.json` 保留一份 registry，記錄每個 office 的平台與 conversation id。可用 `mikan office list` 讀取。
 
@@ -86,7 +86,7 @@ Jev 是 auto-reply 的 `jev` 模式以及 `jev` 工具使用的判斷模型。mi
 
 ## Skills
 
-workspace `skills/` 與對話自己的 `skills/` 底下的 skill 預設都會列進 system prompt。全域或對話設定的 `skills` 依照 Pi 的 resource 規則開關 skill，以 skill 資料夾相對於其 `skills/` 根目錄的路徑表示：`!pattern` 用 glob 排除、`+path` 加回單一 skill、`-path` 強制排除（即使被加回）。對話設定中針對某個 workspace skill 的項目會決定它在該對話的狀態；沒有的話就套用全域設定。
+`skills` 規則使用相對於各自 `skills/` 的路徑。`!pattern` 以 glob 排除，`+path` 精確恢復，`-path` 精確排除（包括已恢復的路徑）。本地技能只用對話規則；共用技能使用最後一條符合的對話規則，沒有符合時才用全域規則。
 
 ```json
 { "skills": ["!acme-skills/vendors/**", "+acme-skills/vendors/google-genai"] }

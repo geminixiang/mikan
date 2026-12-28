@@ -9,7 +9,7 @@ description: 在私信中管理个人 OpenConnector 账户。
 
 在私信中用 `/pi-login`（Slack）或 `/login`（Discord、Telegram）查看服务，加上服务名即可连接。Slack 用 `/pi-login forget <service>`，Discord 和 Telegram 用 `/login forget <service>`，即可停止 Mikan 使用该账户。团队的 OpenConnector 中仍保留账户连接，如需删除请联系管理员。个人账户不可用时，`/login` 会明确说明。登录链接仅限本人、短期有效且只能使用一次。不要打开别人的链接。如果提供方返回账户身份，连接后可在私信确认。
 
-个人账户仅用于该私信中支持的 OpenConnector 操作，不会用于频道。关联的 token 不通过环境变量或文件交给沙箱，也不会用于登录 CLI。旧 vault 和自定义环境变量不会迁移为个人连接。
+主机不会通过文件或环境变量将关联令牌交给沙箱。使用支持 Git 的 OpenConnector 时，连接 [GitHub](/zh-cn/oauth/github/) 后也可在私信中使用 `git` 和 `gh`。频道不继承此连接。旧 vault 和自定义环境变量不会迁移为个人连接。
 
 个人 vault 首次启用时会生成签名密钥。请随 `~/.mikan/personal-vault/` 一起安全备份。密钥丢失后，mikan 会隔离旧授权并生成新密钥；请在私信中重新运行 `/login`。
 

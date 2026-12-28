@@ -2,7 +2,7 @@
 status: accepted
 ---
 
-# Remove executable extensions and keep packages skills-only
+# Remove executable extensions and keep skills as instructions
 
 mikan no longer loads third-party executable modules into its host process.
 The extension loader, registry, hooks, extension commands, schedules, secrets
@@ -17,16 +17,9 @@ future host-mediated Sandbox capabilities. Preserving a hooks-only or
 tools-only compatibility layer would retain most of the trusted-host seam
 without a demonstrated implementation that justified it.
 
-Packages remain as the materialization and scope-precedence authority for
-standalone skills. mikan discovers `skills/<name>/SKILL.md` from resolved
-packages and mounts those skill directories read-only into the Sandbox. It
-does not import package modules or treat a package root as executable code.
+mikan discovers `SKILL.md` instructions in the conversation's skills and the read-only shared skills ([ADR 0039](0039-stable-2x-contract.md)). It does not import skill modules into the host.
 
-Existing extension directories, data, schedules, and secrets are not deleted
-or migrated automatically. They simply stop being loaded. The legacy
-`vaults/extensions/` namespace remains reserved so old files cannot be
-mistaken for a user vault or injected into a Sandbox. Operators may remove old
-assets manually after reviewing them.
+Existing extension directories, data, schedules, and secrets are not deleted or migrated automatically. They simply stop being loaded.
 
 Future Sandbox-to-host behavior must use a narrow, explicit capability owned by
 the relevant runtime or platform module. It must not recreate a general

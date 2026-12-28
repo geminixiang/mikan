@@ -95,7 +95,7 @@ Without `github.capabilities`, mikan comments, reacts, reads the repository and 
 
 A capability that is off removes its tool and its instructions from the agent entirely. Runs triggered from GitHub get no credentials in the sandbox ([ADR 0037](https://github.com/geminixiang/mikan/blob/main/docs/adr/0037-credentials-follow-the-sender.md)), so the agent cannot clone private repositories or push from there; it answers through the adapter, whose tokens stay on the host. Protect the default branch so that changes land only through reviewed pull requests.
 
-Only collaborators with at least write access trigger mikan, so GitHub reports `trustModel: "membership"`. GitHub conversations therefore receive settings-declared MCP servers and the default OpenConnector token like Slack conversations. See [Vault](/sandbox/vault/).
+`trustModel: "membership"` — `membership` allows eligible credential-free installation MCP servers, not a default OpenConnector token. [MCP](/configuration/#mcp-servers)
 
 ## Sessions and replies
 

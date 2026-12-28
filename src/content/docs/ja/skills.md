@@ -8,9 +8,7 @@ description: workspace-level と conversation-level skills の読み込み場所
 | Workspace-level（global skills）   | workspace 全体のすべての conversations で使える共有 tool | `<workspace>/skills/<skill-name>/`              | `/shared/skills/<skill-name>/`    |
 | Conversation-level（local skills） | 単一の conversation / channel / DM だけで使う tool       | `<workspace>/<office-key>/skills/<skill-name>/` | `/workspace/skills/<skill-name>/` |
 
-office key は、mikan が各 conversation に対して導出する `v1-<platform>-<readable-id>-<hash>` という
-directory 名です。手で組み立てるものではありません。admin portal の skills view は、入れ子の skill
-directory を含めて両方のレベルを一覧表示し、どちらにも skill を作成でき、skill を有効・無効に切り替えられます。
+`mikan office list` で office key を確認できます。Admin は発行元の DM のローカルスキルだけを表示し、入れ子のものも一覧に含めます。ローカルスキルはここで作成・切り替えができます。共有スキルはホストで編集します。
 
 :::note
 mikan は workspace-level skills を先に読み込み、その後 conversation-level skills を読み込みます。両方に同じ `name` がある場合、conversation-level skill が workspace-level skill を上書きします。
@@ -44,11 +42,10 @@ mikan は workspace-level skills を先に読み込み、その後 conversation-
 name: my-tool
 description: Does something useful
 ---
-
-Usage: {baseDir}/run.sh <args>
+Usage: run ./run.sh <args> from this skill directory.
 ```
 
-`name` と `description` は必須です。skill directory からの相対 path、または上の表に示した runtime から見える絶対 path を使ってください。`{baseDir}` は自動展開されません。
+`description` は必須です。`name` を省略すると親ディレクトリ名が使われます。相対パスを使ってください。`{baseDir}` は展開されません。
 
 ## どちらのレベルを使うべきか
 
@@ -58,7 +55,4 @@ Conversation-level skills はローカル tool に適しています：特定 ch
 
 ## Skill を無効にする
 
-すべての skill は既定で system prompt に列挙されます。global または conversation 設定の `skills` は Pi の
-resource ルールで skill を除外し、admin portal の Skills ページでは workspace ごと、conversation ごとに切り替えられます。
-[設定](/ja/configuration/#skills) を参照してください。除外された skill は prompt から外されるだけで、その files は sandbox 内で
-引き続き読み取れます。
+共有スキルを 1 つの会話で非表示にするには、ホストでその会話の [`skills`](/ja/configuration/#skills) に `-weekly-report` のように指定します。プロンプトから除外してもファイルは読めます。

@@ -8,9 +8,7 @@ description: Load locations, sandbox paths, and tool structure for workspace-lev
 | Workspace-level (global skills)   | Shared tools available to all conversations in a workspace | `<workspace>/skills/<skill-name>/`              | `/shared/skills/<skill-name>/`    |
 | Conversation-level (local skills) | Tools for one conversation / channel / DM only             | `<workspace>/<office-key>/skills/<skill-name>/` | `/workspace/skills/<skill-name>/` |
 
-The office key is the `v1-<platform>-<readable-id>-<hash>` directory name mikan derives for each
-conversation; you do not construct it by hand. The admin portal lists skills in the current office,
-including nested directories. It can create and toggle local skills. It does not list or edit the workspace's shared files.
+Use `mikan office list` to find the office key. Admin lists only skills in the issuing DM, including nested skills. Create and toggle local skills there; edit shared skills on the host.
 
 :::note
 mikan loads workspace-level skills first, then conversation-level skills. If both sides define the same `name`, the conversation-level skill overrides the workspace-level skill.
@@ -44,11 +42,10 @@ A directory-based skill uses `SKILL.md`:
 name: my-tool
 description: Does something useful
 ---
-
-Usage: {baseDir}/run.sh <args>
+Usage: run ./run.sh <args> from this skill directory.
 ```
 
-`name` and `description` are required. Use paths relative to the skill directory, or write the runtime-visible absolute path shown in the table above. `{baseDir}` is not expanded automatically.
+`description` is required. `name` defaults to the parent directory name. Use relative paths; `{baseDir}` is not expanded.
 
 ## Which level to use
 

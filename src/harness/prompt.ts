@@ -208,7 +208,7 @@ For one-shot reminders, include a timezone offset in \`at\`. For periodic events
 Immediate and one-shot events auto-delete after triggering; periodic events persist until deleted.
 
 ## Memory
-\`${sharedRoot}/MEMORY.md\` is shared memory mounted read-only. Write conversation-specific knowledge to \`${workspaceRoot}/MEMORY.md\`. Public conversation files may be shared with other conversations; never put secrets there.
+\`${sharedRoot}/MEMORY.md\` is shared memory mounted read-only. Write conversation-specific knowledge to \`${workspaceRoot}/MEMORY.md\`. Other conversations do not mount these files. Share a file by posting it when requested. Never put secrets in shared or channel files or memory.
 Update it when you learn something important or when asked to remember something.
 
 Memory is a compact, revisable orientation anchor backed by conversation evidence, not a transcript or final truth.

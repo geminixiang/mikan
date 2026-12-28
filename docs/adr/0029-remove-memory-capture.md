@@ -4,11 +4,11 @@ status: accepted
 
 # Remove memory capture
 
-Memory capture is removed. Conversation `MEMORY.md` is policy, written only by the agent during a run; episodic memory is the session itself and the `history` tool that searches earlier sessions. This supersedes [ADR 0011](0011-capture-durable-knowledge-after-runs.md).
+Memory capture is removed. The agent updates conversation `MEMORY.md` during a run. It records facts and preferences, not authority. For past events, the session itself and the `history` tool are the record.
 
 ## Context
 
-ADR 0011 added a background step after each settled human run: Jev judged whether the user stated durable knowledge, and the office's model added stamped lines to `MEMORY.md`. [docs/research/memory-capture-removal-2026-11.md](../research/memory-capture-removal-2026-11.md) records what it cost:
+Two retired mechanisms wrote memory in the background. Dream rewrote the whole file nightly using stale evidence: in active offices the median age of its latest evidence was 27 days. Post-run capture used Jev to judge whether the user stated durable knowledge and the office's model to add stamped lines. That cost:
 
 - A hidden Jev request on every human run and a model request on about a third of them, outside the run's usage.
 - A second writer of `MEMORY.md`, with a window in which an agent edit could be lost.
@@ -18,10 +18,10 @@ Meanwhile the session became durable memory on its own: top-level sessions are l
 
 ## Decision
 
-- Remove the `src/memory-capture/` module, its call after each run, and `ConversationRuntimeOptions.memoryCapture`.
-- `MEMORY.md` holds policy: standing rules, preferences, and durable facts. Only the agent writes it, during a run.
+- Neither a scheduled sweep nor a post-run model call edits memory.
+- The [prompt](../../src/harness/prompt.ts) distinguishes writable `/workspace/MEMORY.md` from read-only `/shared/MEMORY.md`. An entry cannot override system instructions.
 - What happened, and when, is found in the session and through `history`.
-- Existing `## Captured knowledge` lines stay as they are, as ordinary policy lines.
+- Existing `## Captured knowledge` lines stay as they are, as ordinary memory entries.
 
 ## Considered Options
 
@@ -31,6 +31,5 @@ Meanwhile the session became durable memory on its own: top-level sessions are l
 
 ## Consequences
 
-- ADR 0011 measured that the agent alone records stated knowledge rarely; without capture, a rule it does not write down reaches a new thread or `/new` session only when the model searches `history`. This regression is accepted.
+- In replay the agent alone rarely recorded stated knowledge. A rule it does not write down may reach a new thread only when the model searches `history`. This regression is accepted.
 - Each human run costs one Jev request and up to one model request less.
-- An embedder that passed `memoryCapture` to `createConversationRuntime` must drop it.

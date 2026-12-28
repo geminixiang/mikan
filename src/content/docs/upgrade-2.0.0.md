@@ -4,6 +4,8 @@ slug: upgrade-2.0.0
 description: Prepare 1.8.x state, retire old sandboxes and shared credentials, and re-link personal accounts.
 ---
 
+Rehearse on a separate, matched copy of state and workspace. This guide does not authorize production cutover or a stable release. [2.0 release gates](https://github.com/geminixiang/mikan/blob/main/docs/2.0.md)
+
 Schedule downtime. This is a manual cutover, not a rolling upgrade. Do not install or start 2.0 until the steps below say to do so.
 
 ## If you used the unreleased computer-linking preview

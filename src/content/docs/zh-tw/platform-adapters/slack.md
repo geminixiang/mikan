@@ -24,7 +24,7 @@ Slack adapter 主要處理：
 - Block Kit actions
 - assistant status API
 
-DM 會直接觸發 mikan。共享頻道訊息需要 mention 或互動。頻道 thread 中未 mention 的一般人類回覆會被記錄，但不會觸發執行；thread session 隔離不會繞過 trigger policy。
+預設回覆 DM 和頻道提及。`/pi-auto-reply on` 也會回覆未提及機器人的真人訊息，包括討論串回覆。`jev` 則由 Jev 判斷訊息是否傳給 mikan。
 
 ## Session 規則
 
@@ -34,9 +34,10 @@ Slack 有明確的 channel 與 thread 模型，因此 session keys 會據此分�
 | ------------------------- | -------------------- |
 | Channel top-level message | `channelId`          |
 | Thread reply              | `channelId:threadTs` |
-| Event anchor run          | `channelId:anchorTs` |
 
 這讓 channel 對話與 thread 對話保有各自的 session contexts。
+
+在內部 Slack 頻道中，mikan 可以將 GitHub 任務卡片傳到請求者的 DM。請核對儲存庫和任務後再按 **Start**。把 PR 標題和連結分享到原討論串需要另外確認。
 
 ## 回覆與格式
 
@@ -58,7 +59,7 @@ Response source 是平台中立的，因此模型會使用 prompt 中 Users 表�
 
 ## 附件
 
-Slack file attachments 會以 `<timestamp>_<sanitized-name>` 下載到該對話 office 的 `attachments/` 目錄，然後以共用的 mikan attachment metadata、搭配相對於 office 的路徑傳給 runtime。這和每個 adapter 使用的是同一個共用 helper；Slack adapter 只負責那個下載呼叫。
+Slack file attachments 會以 `attachment-<uuid>-<index>-<sanitized-name>` 下載到該對話 office 的 `/workspace` 目錄，然後以共用的 mikan attachment metadata、搭配相對於 office 的路徑傳給 runtime。這和每個 adapter 使用的是同一個共用 helper；Slack adapter 只負責那個下載呼叫。
 
 ## Stop 行為
 

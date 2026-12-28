@@ -42,7 +42,7 @@ session key 一律只屬於單一對話。平台 adapter 可以提供 scoped key
 
 - workspace/
   - v1-slack-c0aaaaaa1-…/ 一個 office
-    - attachments/
+    - attachment-…
 - ~/.mikan/conversations/
   - v1-slack-c0aaaaaa1-…/ 只在 host 上的 office 狀態
     - **log.jsonl** 平台訊息歷史
@@ -54,13 +54,13 @@ session key 一律只屬於單一對話。平台 adapter 可以提供 scoped key
 
 主要工作階段和討論串共用同一個 office、容器與檔案。無法透過連結跨平台帳號來共用 office。仍可用 `/login` 連接個人服務。
 
-只有在確認討論串起點是 mikan 的回覆時，Pi Durable 才會在該則回覆建立分支，繼承父工作階段截至該回覆的上下文，包括工具呼叫與結果，不含後續回合。其他討論串（包括從觸發執行的訊息開啟的討論串）只用起始訊息及其回覆的聊天紀錄初始化。
+只有在私訊中，從已登記、經平台確認的 mikan 回覆開啟討論串，才會繼承該則回覆之前的上下文，包含工具呼叫與結果。其他討論串只用自己的聊天紀錄初始化。遲來的確認不會取代既有工作階段。
 
-Session 自己的回答才是它的記憶。聊天同步會把其他人、其他 bot 的訊息以及 mikan 的通知，以標明發言者的聊天紀錄加入；其他 session 的 run 貼出的回答則留給那個 session。更早的歷史仍可在 `log.jsonl` 查詢，agent 也能用 `history` 工具搜尋同一對話的所有 session 與聊天紀錄，包含工具呼叫與其輸出。
+討論串可讀取其他工作階段在起點或串內貼出的回覆，不會因此匯入它們的工具紀錄。主工作階段不會自動納入討論串的回答。以 `history` 查詢同一對話內的歷史訊息或工作階段。
 
 ## 維運遷移
 
-`mikan migrate` 會把 0.5.3 的 session 檔匯入該 office 的 `sessions.db`，並把原本的 `sessions/` 目錄移到 `sessions-v3/`；詳見 [State 遷移](/zh-tw/deployment/#state-遷移)。
+請僅在升級前使用 1.8.x 版本執行 `mikan migrate`。2.0 已移除此指令。 [1.8.x → 2.0](/upgrade-2.0.0/#0-finish-state-migrations-on-18x)
 
 ## 上下文壓縮與記憶
 

@@ -13,7 +13,7 @@ In 1.8 a DM admin link could change installation-wide skills. Version 2.0 remove
 
 ## Login portal
 
-Run `/login` in your DM to see available services, then `/login <service>` to connect. The enrollment link is short-lived, single-use, and personal. Never open another person’s link or share yours. The DM confirms the provider account when the provider reports it; otherwise the confirmation says that the provider did not report an identity. If personal accounts are unavailable, `/login` says so.
+In your DM, use `/pi-login` on Slack or `/login` on Discord and Telegram. Add the service name to connect. The enrollment link is short-lived, single-use, and personal. Never open another person’s link or share yours. The DM confirms the provider account when the provider reports it; otherwise the confirmation says that the provider did not report an identity. If personal accounts are unavailable, `/login` says so.
 
 Login connects a personal OpenConnector account. It does not authorize other portals or place tokens in the sandbox. See [Personal accounts](/sandbox/vault/).
 

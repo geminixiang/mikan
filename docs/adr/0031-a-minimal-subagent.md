@@ -4,11 +4,11 @@ status: accepted
 
 # A minimal subagent
 
-mikan offers a `subagent` tool again, in one form: hand over one task, get the answer back. This supersedes the removal in [ADR 0028](0028-retire-the-subagent-tool.md); its measurements stand, and its finding that delegation costs more than doing the work is now stated to the model in the tool's description.
+mikan offers a `subagent` tool again, in one form: hand over one task, get the answer back. The description warns the model that delegation costs more than doing the work itself.
 
 ## Context
 
-ADR 0028 removed the tool on measurements: delegated work was slower, cost more, and was no more correct than the conversation doing it. A deployment in use then showed the tool called on most days, almost always as one task with a label and a built-in profile. Nothing used the DAG, per-call budgets, output schemas, the progress dashboard, or profile files ([docs/research/subagent-minimal-2026-11.md](../research/subagent-minimal-2026-11.md)). The owner decided to keep what people use and nothing else: one level, a small cap on how many run at once, and no orchestration.
+Earlier measurements led to removing the original tool: delegated work was slower, cost more, and was no more correct than the conversation doing it. A deployment in use then showed the tool called on most days, almost always as one task with a label and a built-in profile. Nothing used the DAG, per-call budgets, output schemas, the progress dashboard, or profile files. The owner decided to keep what people use and nothing else: one level, a small cap on how many run at once, and no orchestration.
 
 pi-durable documents the pattern for exactly this: a tool that creates a child conversation owned by its own task, submits the task, and returns the answer.
 
@@ -26,7 +26,7 @@ pi-durable documents the pattern for exactly this: a tool that creates a child c
 
 | Option                                                       | Why not                                                                                                                                            |
 | ------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Stay with ADR 0028: no tool                                  | People use it daily; its absence is not something they would barely notice.                                                                        |
+| No tool                                                      | People use it daily; its absence is not something they would barely notice.                                                                        |
 | Restore the removed tool                                     | About 1,700 lines for features nothing called.                                                                                                     |
 | Give the child every tool but `subagent`                     | A child bound to the parent's message could post, react, attach, and schedule events, which no profile allowed, and codemode could reach any tool. |
 | A cap per session or per process                             | The shared resource is the office's sandbox; a per-session cap lets two threads of one office run eight, and a per-process cap makes offices wait. |
@@ -35,10 +35,9 @@ pi-durable documents the pattern for exactly this: a tool that creates a child c
 ## Consequences
 
 - A conversation can delegate again, to at most four children at a time, none of which can delegate.
-- A child that needs the web, an MCP server, or a scheduled event cannot do it; it reports back and the conversation does that part.
-- The cost ADR 0028 measured is unchanged. If the model delegates what it should do itself, the description is the lever, then the tool's removal.
-- The session storage again knows which conversation owns which: about 40 lines that the simplification survey removed with the old tool.
+- A child that needs the host `web_fetch` tool, an MCP server, or a scheduled event cannot do it; it reports back and the conversation does that part.
+- If the model delegates what it should do itself, the description is the lever, then the tool's removal.
 
 ## Removal condition
 
-Checked on 2027-02-22 from production tool counts: if `subagent` was called fewer than 30 times in the previous 30 days, remove the tool and the owner lookup. The remaining path is the one ADR 0028 describes: the conversation does the work itself.
+Checked on 2027-02-22 from production tool counts: if `subagent` was called fewer than 30 times in the previous 30 days, remove the tool and the owner lookup. The conversation does the work itself.

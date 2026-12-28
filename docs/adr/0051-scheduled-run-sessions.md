@@ -2,21 +2,21 @@
 status: accepted
 ---
 
-# ADR 0051: Each periodic run starts its own session
+# ADR 0051: Each periodic office event starts its own session
 
 Date: 2026-12-27
 
-In 1.8 a periodic event ran in a session of its own: the model saw the event text and nothing else. 2.0 moved every scheduled notice into the conversation's main session (`sessionKey: address.conversationId` in `src/events/scheduler.ts`). An upgrade rehearsal from the `1.8.0` tag measured the difference on one synthetic conversation: the model request for the same reminder held 1 message on 1.8 and 18 on 2.0. Each run also appends its prompt, tool calls and answer to the main session, so an hourly report makes every later question in that channel carry all earlier reports until compaction, and a run queues behind, and blocks, people's turns in the channel. The `event` tool and the system prompt already tell the model that event text must be self-contained "because events do not inherit normal conversation history".
+In 1.8 a periodic event ran in a session of its own: the model saw the event text and nothing else. Early 2.0 betas moved scheduled notices into the main session. An upgrade rehearsal from the `1.8.0` tag measured the difference on one synthetic conversation: the model request for the same reminder held 1 message on 1.8 and 18 on 2.0. Each run also appended its prompt, tool calls and answer to the main session, so an hourly report made every later question in that channel carry all earlier reports until compaction, and a run competed with people's turns in the same queue. Event text must be self-contained.
 
 ## Decision
 
-1. **A periodic tick runs in a new side conversation of its office.** The scheduler registers the run under a thread-shaped session key, `<conversationId>:event-run-<tick in ms>-<event name>`. It is an ordinary ownerless conversation in the office storage ([ADR 0018](0018-one-durable-storage-per-office.md) decision 4, "any other thread is a new conversation"); it is never forked from the main session and never reused. One-shot and immediate events, job notices and personal schedules in the private turn journal keep their current session.
-2. **The reserved suffix is not a platform thread.** `platformThreadOf` in `src/sessions/session-key.ts` returns no thread for it. The answer, the restart notice of [ADR 0027](0027-interrupted-runs-continue-after-restart.md) and a stop notice go to the top level of the original conversation, as before.
+1. **Each periodic office event runs in a new side conversation.** [The scheduler](../../src/events/scheduler.ts) registers each tick under `<conversationId>:event-run-<tick in ms>-<encoded event name>`. This is an ownerless conversation in [the office storage](0018-one-durable-storage-per-office.md), never forked from the main session or reused. One-shot and immediate office events use the main session. Job notices keep their originating session. Personal schedules in the [private turn journal](../../src/runtime/turn-journal.ts) stay in the originating DM or DM thread.
+2. **The reserved suffix is not a platform thread.** `platformThreadOf` in `src/sessions/session-key.ts` returns no thread for it. The answer and any restart or stop notices go to the top level of the original conversation, as before.
 3. **The answer is recorded as that session's answer.** After the platform confirms the post, the host appends it to the office chat history with the platform message ID and the run's session key. Chat sync already leaves another session's answers out of the main session, and history backfill already skips a message ID it has. The `history` tool reaches the run through `sessions`, `search`, `read` and `chat`; the listing names it `scheduled run <event name>`.
 4. **It shares the office's Computer and files and has its own queue.** A run no longer waits for, or delays, a person's turn in the main session; it runs beside it, as a thread does. Two schedules due at the same time run side by side.
 5. **A tick is still admitted once.** The notice ID (registration and tick) is unchanged, so a restart does not run a tick again. A run interrupted by a restart continues on platforms that continue interrupted runs and is aborted on the others, like any other session.
 6. **`stop` at the top level of a conversation also stops its running periodic runs**, with one Stopping/Stopped notice. `stop` in a thread stops only that thread. `/compact` keeps acting on the session it is sent in; a periodic run's session has one run and is never compacted by command.
-7. **Nothing removes these conversations.** They accumulate in the office storage like threads (ADR 0018, "the storage keeps raw history forever"). `mikan office sessions` lists them and `mikan office storage` shows the size.
+7. **Nothing removes these conversations.** They accumulate in the office storage like threads. `mikan office sessions` lists them and `mikan office storage` shows the size.
 
 ## Considered Options
 

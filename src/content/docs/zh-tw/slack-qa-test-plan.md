@@ -70,12 +70,12 @@ npm run test:e2e:slack
 - Thread session 隔離。
 - Busy-queue 排隊訊息送達。
 - bot-to-bot loop observation，以及 bot 發出的 mention 不會觸發。
-- one-shot event delivery，以及 event anchor 的 thread 會延續該 fork session。
+- 單次事件送達及在回覆討論串中的提及
 - 原生 streaming append 只會加上 delta。
 - Response source 連結的 Block Kit rendering，以及 `msg_too_long` 的續傳訊息會留在該 thread 中。
 - 針對這些等待回覆 helper 本身的 self-test。
 
-本機 E2E 只需要四個變數：`SLACK_QA_USER_TOKEN`、`SLACK_QA_CHANNEL_ID`、`SLACK_QA_BOT_USER_ID` 與 `SLACK_BOT_TOKEN`。Working directory 預設在 repo 根目錄底下的 `.workspace/mikan-workspace`；可用 `SLACK_QA_WORKING_DIR` 覆寫。需要讀取某個對話歷史的 scenario 會自行解析它的 office key——daemon 寫入的位置是 `<workspace>/v1-slack-<channel>-<digest>/`，而不是原始 channel id 底下。
+本機 E2E 只需要四個變數：`SLACK_QA_USER_TOKEN`、`SLACK_QA_CHANNEL_ID`、`SLACK_QA_BOT_USER_ID` 與 `SLACK_BOT_TOKEN`。Working directory 預設在 repo 根目錄底下的 `.workspace/mikan-workspace`；可用 `SLACK_QA_WORKING_DIR` 覆寫。使用與測試 daemon 相同的 HOME；歷史檢查讀取 `~/.mikan/conversations/<officeKey>/log.jsonl`，而非工作區。
 
 ### 測試用 daemon
 
@@ -103,17 +103,19 @@ Workflow `.github/workflows/slack-e2e.yml` 會透過 **Actions → Slack E2E →
 
 每次 deploy 或 config change 後執行這些測試。這裡的 `S-0xx` 編號是給下方這份人工檢查清單用的，與自動化 `e2e/slack` scenario 內部的 `S-0xx` 編號彼此獨立——請不要互相對照。
 
+檢查時保持 `/pi-auto-reply off`。sandbox 指令能在未經確認下修改檔案，只用可丟棄的檔案與假密鑰。
+
 | ID    | 動作                             | 預期結果                       |
 | ----- | -------------------------------- | ------------------------------ |
 | S-001 | DM mikan: `hello`                | mikan 正常回覆                 |
 | S-002 | Channel: `@mikan hello`          | 只有 mikan 回覆                |
 | S-003 | 在 channel 發送未 mention 的訊息 | bot 不回覆                     |
-| S-004 | 在 thread 中回覆 bot             | Bot 在同一 thread 回覆         |
+| S-004 | 在討論串中提及 `@mikan`          | Bot 在同一 thread 回覆         |
 | S-005 | 要求 mikan 執行短指令/任務       | 任務完成並回報結果             |
 | S-006 | mikan 執行中送出 `stop`          | 執行中的任務停止或回報已停止   |
 | S-007 | 上傳小型文字檔並要求摘要         | Bot 處理檔案，或清楚說明不支援 |
 | S-008 | 觀察後續 bot 訊息                | 不產生 reply loop              |
-| S-009 | 建立 one-shot event file         | mikan 將 reminder 傳送到 Slack |
+| S-009 | 上傳含測試標記的文字檔           | 回傳摘要與標記                 |
 
 ## Mikan Bot 測試案例
 
@@ -124,7 +126,7 @@ Workflow `.github/workflows/slack-e2e.yml` 會透過 **Actions → Slack E2E →
 | M-001 | DM mikan: `hello`               | mikan 回覆               |
 | M-002 | Channel: `@mikan hello`         | mikan 回覆               |
 | M-003 | Channel message without mention | mikan 不回覆             |
-| M-004 | 在 thread 中回覆 mikan          | mikan 在同一 thread 回覆 |
+| M-004 | 在討論串中提及 `@mikan`         | mikan 在同一 thread 回覆 |
 | M-005 | 開始兩個不同主題的獨立 threads  | Sessions 維持隔離        |
 
 ### Agent 與 Tool 行為

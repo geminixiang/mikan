@@ -5,9 +5,9 @@ description: Event formats and processing flow for scheduled agent runs managed 
 
 ## Where events live
 
-Event records live host-side under `~/.mikan/conversations/<office-key>/events/`, never inside the workspace or any sandbox mount. Agents manage them only through the `event` tool, and the tool only reaches the current office's records: another office's filename reads as "not found", `list` returns only this office's events, and `create` never overwrites an existing file. Deleting a record cancels its timer or cron immediately. Cross-office scheduling is not available through the tool; it requires explicit grants defined in the Office policy.
+Event records live host-side under `~/.mikan/conversations/<office-key>/events/`, never inside the workspace or any sandbox mount. Agents manage them only through the `event` tool, and the tool only reaches the current office's records: another office's filename reads as "not found", `list` returns only this office's events, and `create` never overwrites an existing file. Deleting a record cancels its timer or cron immediately.
 
-`mikan migrate` moves the 0.5.3 workspace `events/` records into each conversation's store; see [State migrations](/deployment/#state-migrations).
+Run `mikan migrate` only with the 1.8.x binary before upgrading. Version 2.0 has no migration command. [1.8.x → 2.0](/upgrade-2.0.0/#0-finish-state-migrations-on-18x)
 
 ## Event types
 
@@ -78,23 +78,11 @@ Common schedules:
 | `platform`         | Target bot platform, for example `slack`. Omitting it makes the file ambiguous when two platforms share a raw conversation id |
 | `conversationId`   | Raw platform channel or DM ID to send to — not an office key                                                                  |
 | `conversationKind` | `"shared"` (channel) or `"direct"` (DM)                                                                                       |
-| `userId`           | Platform user ID that requested this event; used for vault/credential routing in per-user mode                                |
+| `userId`           | Requesting platform user ID. Not proof of account access.                                                                     |
 
 ## Session binding
 
-Event files do not carry a `sessionKey` or thread target. Event text must be self-contained because scheduled/background events are not a continuation of the live chat turn that created them.
-
-| Platform/event source            | Visible delivery method           | Session key                            | Thread target |
-| -------------------------------- | --------------------------------- | -------------------------------------- | ------------- |
-| Slack event file/tool            | New top-level anchor message      | `<conversationId>:<anchor message ts>` | None          |
-| Slack direct `ConversationEvent` | Provided `thread_ts` has priority | `<conversationId>:<thread_ts>` if set  | Optional      |
-| Telegram and Discord events      | New top-level message             | `<conversationId>:<event id>:<uuid>`   | None          |
-
-For Slack event files, mikan first creates a top-level Slack message when the event fires. That message timestamp becomes the anchor, and the run uses the fixed session key `<conversationId>:<anchor message ts>`.
-
-Telegram and Discord have no message to anchor before the run, so each firing gets a new session key of its own instead. In a group or channel, replying to the event's answer opens a reply session that starts from that run, as any reply to a run's answer does; in a direct chat, replies go to the chat's own session.
-
-Every firing, including each firing of a periodic event, therefore starts a new session. This makes event runs visible in the channel and isolates them from the persistent top-level session. Top-level channel history is still available in `log.jsonl` for explicit lookup, but it is not implicitly copied into the event session.
+Write self-contained event text. In the office scheduler, immediate and one-shot events use the main session. Each periodic tick gets a new session with its own queue but shares the office computer and files. Its `event-run-` suffix is not a platform thread. Personal DM schedules are handled separately.
 
 ## Thread target
 
@@ -104,8 +92,6 @@ The agent's `event` tool fills routing fields automatically. Use it instead of h
 
 ## Lifecycle
 
-- **Immediate** and **one-shot** files are deleted after successful delivery.
+- Immediate and one-shot records retire when the queue accepts the event, not when a reply arrives. If admission fails or is unconfirmed, inspect the logs and check the outcome before rescheduling.
 - A one-shot event whose time passed while mikan was stopped fires as soon as mikan starts, late rather than never.
-- Invalid, undeliverable, or queue-overflow immediate/one-shot files are also deleted; inspect logs or Sentry for the failure.
-- **Periodic** files stay in place. Delete the file to cancel the event.
-- At most 5 events can be queued at once. Additional immediate/one-shot files are discarded as described above.
+- Periodic records remain until canceled through the `event` tool.

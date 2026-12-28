@@ -8,7 +8,7 @@ description: workspace-level 與 conversation-level skills 的載入位置、san
 | Workspace-level（global skills）   | 整個 workspace 內所有 conversations 都可用的共用工具 | `<workspace>/skills/<skill-name>/`              | `/shared/skills/<skill-name>/`    |
 | Conversation-level（local skills） | 只給單一 conversation / channel / DM 使用的工具      | `<workspace>/<office-key>/skills/<skill-name>/` | `/workspace/skills/<skill-name>/` |
 
-office key 是 mikan 為每個對話推導出的 `v1-<platform>-<readable-id>-<hash>` 目錄名稱；你不需要自己組出它。Admin portal 的 skills 檢視會列出兩個層級（包含巢狀的 skill 目錄），能在任一層級建立 skill，也能開關 skills。
+用 `mikan office list` 查詢 office key。Admin 只列出發出指令的 DM 內的本地技能（含巢狀技能），可建立和開關本地技能。共用技能在主機上編輯。
 
 :::note
 mikan 會先載入 workspace-level skills，再載入 conversation-level skills。若兩邊有相同 `name`，conversation-level skill 會覆蓋 workspace-level skill。
@@ -42,11 +42,10 @@ Directory-based skill 使用 `SKILL.md`：
 name: my-tool
 description: Does something useful
 ---
-
-Usage: {baseDir}/run.sh <args>
+Usage: run ./run.sh <args> from this skill directory.
 ```
 
-`name` 與 `description` 必填。請使用相對於 skill directory 的路徑，或填寫上表所示、runtime 可見的絕對路徑。`{baseDir}` 不會自動展開。
+`description` 必填。`name` 預設使用父目錄名稱。請使用相對路徑，`{baseDir}` 不會自動展開。
 
 ## 什麼時候用哪一層
 
@@ -56,4 +55,4 @@ Conversation-level skills 適合本地工具：特定 channel workflow、暫時 
 
 ## 關閉 skills
 
-每個 skill 預設都會列在 system prompt 中。全域或 conversation 設定中的 `skills` 會以 Pi 的 resource rules 排除 skills，admin portal 的 Skills 頁面則可依 workspace 與依 conversation 切換它們；見[設定](/zh-tw/configuration/#skills)。被排除的 skill 只是不出現在 prompt 中，它的檔案在 sandbox 內仍然可讀。
+若只想在某個對話隱藏共用技能，請在主機上將 `-weekly-report` 這類規則加入該對話的 [`skills`](/zh-tw/configuration/#skills)。從提示詞排除不影響檔案存取。

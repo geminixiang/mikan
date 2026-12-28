@@ -52,7 +52,7 @@ DM 會直接觸發。Guild 訊息通常需要 mention 或 mikan 處理的 reply/
 
 Responder 支援 Discord Markdown、typing indicators、initial replies、incremental message edits、reply targets、reactions 與檔案上傳。長輸出會以 1,900 字元為目標，在 Discord message 限制前切分。
 
-收到的 attachments 會在 event 傳到 runtime 之前，透過其他 adapter 共用的同一個 helper，以 `<timestamp>_<sanitized-name>` 下載到該對話 office 的 `attachments/` 目錄。
+收到的 attachments 會在 event 傳到 runtime 之前，透過其他 adapter 共用的同一個 helper，以 `attachment-<uuid>-<index>-<sanitized-name>` 下載到該對話 office 的 `/workspace` 目錄。
 
 Guild slash-command acknowledgements 通常是 ephemeral；DM commands 則直接回覆。
 

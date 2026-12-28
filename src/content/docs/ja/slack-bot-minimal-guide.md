@@ -11,7 +11,7 @@ mikan は Slack app を作成し、設定を最新に保てます。新しいリ
 - 既存の app：`mikan slack token` を実行して refresh token を貼り付けます。次回の起動時に mikan が自身の manifest で app の設定を置き換えます。Slack 上で手動で追加した設定は削除されます。
 - 名前と説明：`mikan slack set --name <名前> --description <説明>` で `~/.mikan/slack.json` に保存され、次回の起動時に適用されます。名前は app 名と会話での bot の表示名の両方になります。Slack の bot 名は英字、数字、スペース、`.`、`_`、`-` しか使えないため、それ以外の名前（日本語など）では bot は `mikan` のままです。Slack の設定ページでの変更は上書きされます。
 
-mikan は起動のたびに token をローテーションし、最新のものを `~/.mikan/slack-config-token.json`（0600）に保存します。ローテーションすると以前の token は無効になるため、1 つの token は 1 つの mikan だけで使ってください。リリースで scope が増えると、mikan は token を作成した人に再インストールのリンクを DM で送り、それまで bot は今の権限のまま動き続けます。token は作成した人に属するため、その人がワークスペースを離れたら別のコラボレーターの token を保存してください。mikan が適用するのは下記の通常の app manifest なので、agent manifest で作った app には token を保存しないでください。
+mikan は起動のたびに token をローテーションし、最新のものを `~/.mikan/slack-config-token.json`（0600）に保存します。ローテーションすると以前の token は無効になるため、1 つの token は 1 つの mikan だけで使ってください。リリースで scope が増えると、mikan は token を作成した人に再インストールのリンクを DM で送り、それまで bot は今の権限のまま動き続けます。token は作成した人に属するため、その人がワークスペースを離れたら別のコラボレーターの token を保存してください。
 
 トークンはローカル CLI にのみ入力し、チャットには決して貼り付けないでください。以下の手順は構成トークンを使わない手動セットアップ用です。
 
@@ -36,7 +36,7 @@ Token は `xapp-` で始まります。
 **OAuth & Permissions → Scopes → Bot Token Scopes** に移動し、次を追加します。
 
 - `app_mentions:read`
-- `assistant:write`
+- `assistant:write`（任意：作業状況の表示用）
 - `channels:history`
 - `channels:read`
 - `chat:write`
@@ -56,7 +56,7 @@ Token は `xapp-` で始まります。
 
 Token は `xoxb-` で始まります。
 
-## 4. Agent モードを有効化
+## 4. Agent モードを有効化（任意）
 
 1. **Agents & AI Apps** で **Agent or Assistant** を有効化する。
 
@@ -104,7 +104,7 @@ mikan
 
 mikan の state は常に `~/.mikan` に置かれ、working directory は既定で `~/.mikan/workspace` になります。パス引数で変更できます。`mikan --help` はすべてのフラグを、`mikan env` は現在設定されている変数を表示します。
 
-Bot は DM で応答し、channel では mention されたときに応答します。起動された Slack thread の作業は、thread timestamp を key に含む隔離された session を使います。共有 channel の thread にある通常の mention なしの reply は記録されますが、実行を開始しません。
+既定では DM とチャンネルのメンションで実行します。`/pi-auto-reply on` ではスレッドの返信を含め、人のメンションなしの投稿にも応答します。`jev` では Jev が宛先を判定します。
 
 ## 9. Sandbox
 

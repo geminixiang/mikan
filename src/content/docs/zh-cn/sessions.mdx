@@ -42,7 +42,7 @@ import { Card, CardGrid, FileTree } from "@astrojs/starlight/components";
 
 - workspace/
   - v1-slack-c0aaaaaa1-…/ 一个 office
-    - attachments/
+    - attachment-…
 - ~/.mikan/conversations/
   - v1-slack-c0aaaaaa1-…/ 仅在 host 上的 office 状态
     - **log.jsonl** 平台消息历史
@@ -54,13 +54,13 @@ import { Card, CardGrid, FileTree } from "@astrojs/starlight/components";
 
 主会话和话题共用同一个 office、容器和文件。不能通过关联跨平台账号来共享 office。仍可用 `/login` 连接个人服务。
 
-只有当话题起点可验证为 mikan 的回复时，Pi Durable 才会在该条回复处分支，继承父会话截至该回复的上下文，包括工具调用和结果，不含后续轮次。其他话题（包括从触发运行的消息发起的话题）只用根消息及其回复的聊天记录初始化。
+仅在私信中，从已登记并经平台确认的 mikan 回复开启话题时，才会继承截至该回复的上下文，包括工具调用与结果。其他话题只用自身的聊天记录初始化。迟到的确认不会替换现有会话。
 
-会话自己的回答才是它的记忆。聊天同步会把其他人、其他 bot 的消息以及 mikan 的通知，以标明发言者的聊天记录加入；其他会话的 run 发出的回答则留给那个会话。更早的历史仍可在 `log.jsonl` 中查询，agent 也能用 `history` 工具搜索同一对话的所有会话与聊天记录，包括工具调用及其输出。
+话题可读到其他会话在根消息或话题中发布的回复，但不因此导入其工具记录。主会话不会自动纳入话题的回答。使用 `history` 查询同一对话的聊天记录或会话。
 
 ## 运维迁移
 
-`mikan migrate` 会把 0.5.3 的会话文件导入该 office 的 `sessions.db`，并把原来的 `sessions/` 目录移到 `sessions-v3/`；详见 [State 迁移](/zh-cn/deployment/#state-迁移)。
+请仅在升级前使用 1.8.x 版本运行 `mikan migrate`。2.0 已移除此命令。 [1.8.x → 2.0](/upgrade-2.0.0/#0-finish-state-migrations-on-18x)
 
 ## 上下文压缩与记忆
 

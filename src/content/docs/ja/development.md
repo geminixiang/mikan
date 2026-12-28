@@ -74,7 +74,7 @@ HOME="$HOME/mikan-dev" ./dist/main.js --sandbox=oci /path/to/workspace
 
 通常の bot mode には、少なくとも 1 組の完全な platform credentials が必要です。
 
-その workspace の conversation directory は、生の platform id ではなく office key で命名されます。`HOME="$HOME/mikan-dev" ./dist/main.js office list` は registry — 各 office がどの platform とどの生 conversation id に属するか — と、保留中の migration を表示します。
+その workspace の conversation directory は、生の platform id ではなく office key で命名されます。`HOME="$HOME/mikan-dev" ./dist/main.js office list` は registry — 各 office がどの platform とどの生 conversation id に属するか — を表示します。
 
 ## エンドツーエンドテスト
 
@@ -85,4 +85,4 @@ npm run test:e2e          # all configured platforms
 npm run test:e2e:slack    # Slack only
 ```
 
-Slack E2E には専用テスト workspace で `SLACK_QA_USER_TOKEN`、`SLACK_QA_CHANNEL_ID`、`SLACK_QA_BOT_USER_ID` を設定する必要があります。`SLACK_QA_WORKING_DIR` と `SLACK_QA_EVENTS_DIR` は、suite が監視する workspace と events directory を上書きします。どちらも既定ではリポジトリ内の `.workspace/` 配下です。設定方法と安全上の注意は [Slack QA test plan](/ja/slack-qa-test-plan/) を参照してください。
+承認済みの Slack テスト専用ワークスペースを使い、テスト用デーモンと同じ HOME を指定してください。 [Slack QA](/ja/slack-qa-test-plan/)。

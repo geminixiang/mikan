@@ -41,7 +41,7 @@ Private messages は直接起動します。Group messages には bot 宛ての 
 
 Responses は Telegram HTML mode を使用します。対応する形式には `<b>`、`<i>`、`<code>`、`<pre>`、`<a href="...">` があります。生成された markup を Telegram が拒否した場合、mikan は escaped HTML で再試行します。Responder は typing status、message edits、reply targets、file uploads もサポートします。
 
-受信した photos と documents は、他の adapter と同じ共通ヘルパーを通じて、Telegram file API 経由で conversation office の `attachments/` directory に `<timestamp>_<sanitized-name>` としてダウンロードされます。voice、audio、video、stickers、polls などの他の media types は、同等の inbound attachments として処理されません。
+受信した photos と documents は、他の adapter と同じ共通ヘルパーを通じて、Telegram file API 経由で conversation office の `/workspace` directory に `attachment-<uuid>-<index>-<sanitized-name>` としてダウンロードされます。voice、audio、video、stickers、polls などの他の media types は、同等の inbound attachments として処理されません。
 
 ## Stop 動作
 

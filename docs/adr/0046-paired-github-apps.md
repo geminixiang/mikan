@@ -29,7 +29,7 @@ Drain active requests, remove team bindings, reconcile temporary grants and disc
 
 ## Evidence
 
-[Live QA results](../testing/github-app-user.md) distinguish the isolated write test from the single-OC, two-App Slack test. `src/test/team-github.test.ts` and `src/test/vault-personal-kernel.test.ts` exercise the separate authorization boundaries. Production remains on hold.
+[Live QA results](https://github.com/geminixiang/mikan/blob/0a85d2f7871aba57e837fb2c081240fb74ab60dd/docs/testing/github-app-user.md) distinguish the isolated write test from the single-OC, two-App Slack test. `src/test/team-github.test.ts` and `src/test/vault-personal-kernel.test.ts` exercise the separate authorization boundaries. Production remains on hold.
 
 ## Removal condition
 

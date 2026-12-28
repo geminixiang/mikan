@@ -1,6 +1,6 @@
 # mikan
 
-Working rules: [CONTRIBUTING.md](CONTRIBUTING.md). Architecture overview: [docs/architecture.md](docs/architecture.md). Decisions: `docs/adr/`.
+Working rules: [CONTRIBUTING.md](CONTRIBUTING.md). Architecture overview: [docs/architecture.md](docs/architecture.md). For design changes, check the [current decisions](docs/adr/README.md). For release or cutover, check [2.0 gates](docs/2.0.md).
 
 ## Product shape
 

@@ -3,6 +3,10 @@
 mikan connects chat platforms to pi-durable, an OCI sandbox, and optional
 OpenConnector tools. [`src/main.ts`](../src/main.ts) wires the daemon together.
 
+[Decisions](adr/README.md) · [Office authorization](office-policy.md) · [2.0 release gates](2.0.md)
+
+![Mikan data flow](../src/content/docs/assets/architecture.svg)
+
 ## Blocks
 
 - [`src/adapters`](../src/adapters) receives chat events and sends replies.
@@ -49,23 +53,12 @@ listener or restart polling after shutdown begins.
 
 ## Conversation lifetime
 
-One office owns a main Pi conversation and one managed computer. A thread uses the same workspace and branches context at a registered, confirmed reply. An unverified root only imports the thread’s own chat. Each run of a recurring reminder is such a side conversation, started empty and answered in the main conversation ([ADR 0051](adr/0051-scheduled-run-sessions.md)). This is a context boundary, not filesystem isolation. A change of authorized mounts may require a replacement once the computer is free. Background job sandboxes are disposable, not additional user computers.
+One office owns a main Pi conversation and one managed computer. Threads use the same files. Only a [verified DM thread](adr/0018-one-durable-storage-per-office.md) can fork at a registered, confirmed parent reply. Other chat threads start from their own chat. GitHub review threads stay in the pull request session. Each non-personal periodic notice starts an empty side session and posts back at the top level ([ADR 0051](adr/0051-scheduled-run-sessions.md)). This is a context boundary, not filesystem isolation. A change of authorized mounts may require a replacement once the computer is free. Background job sandboxes are disposable, not additional user computers.
 
 `ChatHistorySync` only selects eligible messages, deduplicates, respects pre-existing reset markers and excludes the triggering message and later queued events. Pi Durable owns compaction. This replaces the age and message-count window in ADR 0035 without changing platform history acquisition limits.
 
 ## Isolation boundaries
 
-- A verified one-to-one DM has its own office. Channels are shared offices and
-  cannot borrow personal connections. Work originating in a DM stays bound to
-  its verified owner, including jobs and schedules.
-- Office files, mounts, and container networks are isolated from other offices.
-  The host selects the mounts; guest files cannot grant host access.
-- Linked account credentials stay on the host, outside the sandbox, model
-  context, logs, and chat. Host-side tool calls and GitHub egress use the
-  admitted owner's connection, not a shared fallback. An explicitly approved
-  internal Slack channel can use [three fixed GitHub App reads](adr/0045-team-github-app.md)
-  through OC, never the personal credential or a general-purpose proxy. A channel
-  bound to its own Metabase API key can use [nine fixed Metabase read tools](adr/0053-team-metabase-reads.md),
-  also from a recurring schedule an operator approved by file and content hash.
-- Boundary tests in [`src/test`](../src/test) check workspace visibility, owner
-  admission, credential isolation, and delivery to the original route.
+Mikan keeps the data, the caller and the destination distinct. See [Office authorization](office-policy.md) for what each surface grants. In particular, a channel-to-DM handoff starts only on the requester's confirmation. Sharing a verified PR back is a second choice tied to the original request, not the most recent repository.
+
+The Office computer persists across turns. A [private dependency install](adr/0052-approved-private-install.md) instead runs in a disposable installer. OpenConnector issues scoped access through host-side code, not a managed credential copied into either guest.

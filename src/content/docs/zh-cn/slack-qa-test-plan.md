@@ -70,12 +70,12 @@ npm run test:e2e:slack
 - Thread session 隔离。
 - Busy-queue 排队消息送达。
 - bot-to-bot loop observation，以及 bot 发出的 mention 不触发。
-- one-shot event delivery，以及 event anchor 的 thread 延续该 fork session。
+- 单次事件送达及其回复话题中的提及
 - 原生 streaming append 只追加 delta。
 - 响应源链接的 Block Kit 渲染，以及 `msg_too_long` 续传留在同一 thread 内。
 - 针对 reply-waiting 辅助函数自身的 self-test。
 
-本机 E2E 只需要四个变数：`SLACK_QA_USER_TOKEN`、`SLACK_QA_CHANNEL_ID`、`SLACK_QA_BOT_USER_ID` 与 `SLACK_BOT_TOKEN`。working directory 默认位于仓库根目录下的 `.workspace/mikan-workspace`；可用 `SLACK_QA_WORKING_DIR` 覆盖。读取某个对话历史记录的 scenario 会自行解析它的 office key——daemon 写入的是 `<workspace>/v1-slack-<channel>-<digest>/`，而不是原始 channel id。
+本机 E2E 只需要四个变数：`SLACK_QA_USER_TOKEN`、`SLACK_QA_CHANNEL_ID`、`SLACK_QA_BOT_USER_ID` 与 `SLACK_BOT_TOKEN`。working directory 默认位于仓库根目录下的 `.workspace/mikan-workspace`；可用 `SLACK_QA_WORKING_DIR` 覆盖。使用与测试守护进程相同的 HOME；历史检查读取 `~/.mikan/conversations/<officeKey>/log.jsonl`，而非工作区。
 
 ### 测试 daemon
 
@@ -104,17 +104,19 @@ Workflow `.github/workflows/slack-e2e.yml` 会透过 **Actions → Slack E2E →
 每次 deploy 或 config change 后执行这些测试。这里的 `S-0xx` 编号用于下方的手动检查清单，与自动化 `e2e/slack`
 scenario 内部的 `S-0xx` 编号相互独立——请不要把两者对应起来。
 
+检查时保持 `/pi-auto-reply off`。沙箱命令可以不经确认就改动文件，只使用可丢弃的文件和虚构的密钥。
+
 | ID    | 动作                             | 预期结果                       |
 | ----- | -------------------------------- | ------------------------------ |
 | S-001 | DM mikan: `hello`                | mikan 正常回覆                 |
 | S-002 | Channel: `@mikan hello`          | 只有 mikan 回覆                |
 | S-003 | 在 channel 发送未 mention 的讯息 | bot 不回覆                     |
-| S-004 | 在 thread 中回覆 bot             | Bot 在同一 thread 回覆         |
+| S-004 | 在话题中提及 `@mikan`            | Bot 在同一 thread 回覆         |
 | S-005 | 要求 mikan 执行短指令/任务       | 任务完成并回报结果             |
 | S-006 | mikan 执行中送出 `stop`          | 执行中的任务停止或回报已停止   |
 | S-007 | 上传小型文字档并要求摘要         | Bot 处理档案，或清楚说明不支援 |
 | S-008 | 观察后续 bot 讯息                | 不产生 reply loop              |
-| S-009 | 建立 one-shot event file         | mikan 将 reminder 传送到 Slack |
+| S-009 | 上传带测试标记的文本文件         | 返回摘要及标记                 |
 
 ## Mikan Bot 测试案例
 
@@ -125,7 +127,7 @@ scenario 内部的 `S-0xx` 编号相互独立——请不要把两者对应起�
 | M-001 | DM mikan: `hello`               | mikan 回覆               |
 | M-002 | Channel: `@mikan hello`         | mikan 回覆               |
 | M-003 | Channel message without mention | mikan 不回覆             |
-| M-004 | 在 thread 中回覆 mikan          | mikan 在同一 thread 回覆 |
+| M-004 | 在话题中提及 `@mikan`           | mikan 在同一 thread 回覆 |
 | M-005 | 开始两个不同主题的独立 threads  | Sessions 维持隔离        |
 
 ### Agent 与 Tool 行为

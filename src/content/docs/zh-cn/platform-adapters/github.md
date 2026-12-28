@@ -93,7 +93,7 @@ Conversation id 是 `GH_<owner>_<repo>_<number>`，其中 owner 与 repo 都转�
 
 未开启的能力，对应的 tool 和说明完全不会提供给 agent。由 GitHub 触发的 run 在 sandbox 中得不到任何凭证（[ADR 0037](https://github.com/geminixiang/mikan/blob/main/docs/adr/0037-credentials-follow-the-sender.md)），因此 agent 无法在那里 clone 私有仓库或推送；它通过 adapter 回复，adapter 的 token 只留在 host 上。请保护默认 branch，让改动只能经由 review 过的 pull request 进入。
 
-只有至少具备 write 权限的协作者能触发 mikan，所以 GitHub 报告 `trustModel: "membership"`。GitHub 对话因此会像 Slack 对话一样获得 settings 声明的 MCP 服务器和默认 OpenConnector token。参阅 [Vault](/zh-cn/sandbox/vault/)。
+`trustModel: "membership"` — `membership` 允许使用符合条件且不含凭证的安装级 MCP 服务器，不会提供默认 OpenConnector 令牌。 [MCP](/zh-cn/configuration/#mcp-servers)
 
 ## Session 与回复
 

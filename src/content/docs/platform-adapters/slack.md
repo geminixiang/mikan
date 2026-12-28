@@ -34,9 +34,10 @@ Slack has explicit channel and thread models, so session keys are separated acco
 | ------------------------- | -------------------- |
 | Channel top-level message | `channelId`          |
 | Thread reply              | `channelId:threadTs` |
-| Event anchor run          | `channelId:anchorTs` |
 
 This lets channel conversations and thread conversations keep separate session contexts.
+
+In internal Slack channels, mikan can send the requester a GitHub task card in their DM. Check the repository and task before pressing **Start**. A separate confirmation lets you share the pull request title and link in the original thread.
 
 ## Replies and formatting
 
@@ -58,7 +59,7 @@ The response source is platform-neutral, so the model writes `<@userName>` using
 
 ## Attachments
 
-Slack file attachments are downloaded into the conversation office's `attachments/` directory as `<timestamp>_<sanitized-name>`, then passed to the runtime as shared mikan attachment metadata with an office-relative path. This is the same shared helper every adapter uses; the Slack adapter contributes only the download call.
+Slack file attachments are downloaded into the conversation office's `/workspace` directory as `attachment-<uuid>-<index>-<sanitized-name>`, then passed to the runtime as shared mikan attachment metadata with an office-relative path. This is the same shared helper every adapter uses; the Slack adapter contributes only the download call.
 
 ## Stop behavior
 

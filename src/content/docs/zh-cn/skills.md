@@ -8,8 +8,7 @@ description: 工作区级和对话级技能的加载位置、沙箱路径与工�
 | 工作区级（全局技能） | 工作区内所有对话共享的工具       | `<workspace>/skills/<skill-name>/`              | `/shared/skills/<skill-name>/`    |
 | 对话级（本地技能）   | 仅供一个对话/频道/私聊使用的工具 | `<workspace>/<office-key>/skills/<skill-name>/` | `/workspace/skills/<skill-name>/` |
 
-office key 是 mikan 为每个对话派生的 `v1-<platform>-<readable-id>-<hash>` 目录名；你不需要手工构造它。
-管理 portal 的技能视图会列出这两个级别（包括嵌套的技能目录），可以在任一级别创建技能，也可以开关技能。
+用 `mikan office list` 查询 office key。Admin 只列出发起请求的私信中的本地技能（含嵌套技能），可创建和开关本地技能。共享技能在主机上编辑。
 
 :::note
 mikan 先加载工作区级技能，再加载对话级技能。如果两者定义了相同的 `name`，对话级技能会覆盖工作区级技能。
@@ -43,11 +42,10 @@ mikan 先加载工作区级技能，再加载对话级技能。如果两者定�
 name: my-tool
 description: Does something useful
 ---
-
-Usage: {baseDir}/run.sh <args>
+Usage: run ./run.sh <args> from this skill directory.
 ```
 
-`name` 和 `description` 为必填项。请使用相对于技能目录的路径，或使用上表所示的运行时可见绝对路径。`{baseDir}` 不会自动展开。
+`description` 必填。`name` 默认使用父目录名。请使用相对路径，`{baseDir}` 不会自动展开。
 
 ## 如何选择级别
 
@@ -57,6 +55,4 @@ Usage: {baseDir}/run.sh <args>
 
 ## 关闭技能
 
-默认情况下，每个技能都会列进 system prompt。全局或对话设置中的 `skills` 按 Pi 的 resource 规则排除技能，
-管理 portal 的技能页面则可按工作区和按对话开关技能；参阅[配置](/zh-cn/configuration/#skills)。被排除的技能只是不会出现在提示词中，
-其文件在沙箱中仍可读取。
+要在某个对话中隐藏共享技能，请在主机上将 `-weekly-report` 这样的规则加入该对话的 [`skills`](/zh-cn/configuration/#skills)。从提示词排除不影响文件访问。

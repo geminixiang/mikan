@@ -6,7 +6,7 @@ status: accepted
 
 Date: 2026-12-27
 
-Amends [ADR 0037](0037-credentials-follow-the-sender.md) decision 4 ("background jobs, schedules, events, buttons, and links get no credentials") and [ADR 0045](0045-team-github-app.md) ("a schedule cannot acquire this tool") for one capability: the Metabase tools below, in a recurring schedule an operator approved by name and content. Every other rule of both ADRs stands. Team GitHub reads stay unavailable to schedules.
+This is the scheduled exception to the team-access rule in [ADR 0037](0037-credentials-follow-the-sender.md): an operator approves a recurring schedule by name and content. [Team GitHub reads](0045-team-github-app.md) stay unavailable to schedules.
 
 ## Context
 

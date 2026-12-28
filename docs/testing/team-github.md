@@ -23,10 +23,11 @@ One binding per team and channel. Duplicates fail closed. No wildcard. Names are
 
 ## Acceptance
 
-Ask a full member to mention Mikan and request `acme/demo`'s README, then its open PRs and issues. Compare results with GitHub and inspect Slack on the receiving side. Repeat from an unbound channel and request an unapproved repo from the bound channel. Use a unique private marker not already in chat. Confirm no unauthorized provider call, no writes and no access via personal OAuth. Remove the binding and retry. Check OC runtime tokens and any pending mint journal entries; do not discard unresolved intents. OC installation tokens may be cached inside OC independently of the per-call Mikan grants. The OC runtime grant has no server-side TTL; cleanup failures require reconciliation.
+With project owner and operator approval, ask a full member to mention Mikan and request `acme/demo`'s README, then its open PRs and issues. Compare results with GitHub and inspect Slack on the receiving side. Repeat from an unbound channel and request an unapproved repo from the bound channel. Use a unique private marker not already in chat. Confirm no unauthorized provider call, no writes and no access via personal OAuth. Remove the binding and retry. Check OC runtime tokens and any pending mint journal entries; do not discard unresolved intents. OC installation tokens may be cached inside OC independently of the per-call Mikan grants. The OC runtime grant has no server-side TTL; cleanup failures require reconciliation.
 
 For a local integration test with no real GitHub account, install dependencies in a trusted OC v1.13.0 checkout, then run:
 
 ```sh
-MIKAN_TEST_GITHUB_OC_CHECKOUT=/path/to/open-connector node_modules/.bin/vitest run --config .config/vitest.e2e.config.ts e2e/egress/team-github.e2e.ts
+MIKAN_TEST_GITHUB_OC_CHECKOUT=/path/to/open-connector \
+  npm run test:e2e -- e2e/egress/team-github.e2e.ts
 ```

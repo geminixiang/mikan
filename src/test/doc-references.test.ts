@@ -110,6 +110,19 @@ describe("documentation references", () => {
     expect(broken).toEqual([]);
   });
 
+  test("current decisions and operator references link to existing sources", () => {
+    const files = [
+      "README.md",
+      "docs/architecture.md",
+      "docs/2.0.md",
+      ...markdownFiles("docs/adr"),
+    ];
+    const broken = files.flatMap((file) =>
+      brokenReferences(file, readFileSync(join(repositoryRoot, file), "utf8")),
+    );
+    expect(broken).toEqual([]);
+  });
+
   test("site docs name repository files that exist", () => {
     const prefixes = repositoryPathPrefixes.filter(
       (prefix) => prefix !== ".config/" && prefix !== ".pi/",

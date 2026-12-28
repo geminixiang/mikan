@@ -42,7 +42,7 @@ A session key always belongs to exactly one conversation. Platform adapters may 
 
 - workspace/
   - v1-slack-c0aaaaaa1-…/ one office
-    - attachments/
+    - attachment-…
 - ~/.mikan/conversations/
   - v1-slack-c0aaaaaa1-…/ host-only office state
     - **log.jsonl** platform message history
@@ -54,13 +54,13 @@ A session key always belongs to exactly one conversation. Platform adapters may 
 
 The main session and its threads share the same office, container and files. Cross-platform accounts cannot be linked to share an office. `/login` still connects personal services.
 
-When a thread starts under a verified mikan reply, Pi Durable branches the parent session at that exact reply. The branch inherits earlier context, including tool calls and results, but not later turns. Other threads start with chat history only: the root message and its replies. The message that triggered a run is not itself a verified reply.
+Only a DM thread under a registered, confirmed mikan reply can inherit Pi context up to that answer, including tool calls and results. Other threads start from their own chat, not the parent transcript. A later confirmation does not replace an existing thread session.
 
-A session's own answers are its memory. Chat sync adds other people's and other bots' messages, and mikan notices, as attributed chat lines; answers that a run in another session posted are left to that session. Older history stays searchable in `log.jsonl`, and the agent's `history` tool searches every session of the conversation and the chat log, including tool calls and their output.
+A thread can see replies posted to its root or thread by another session, without importing that session's private tool trace. The main session does not automatically absorb thread answers. Use the `history` tool for earlier chat or sessions in the same conversation.
 
 ## Operator migration
 
-`mikan migrate` imports 0.5.3 session files into the office's `sessions.db` and moves the original `sessions/` directory to `sessions-v3/`; see [State migrations](/deployment/#state-migrations).
+Run `mikan migrate` only with the 1.8.x binary before upgrading. Version 2.0 has no migration command. [1.8.x → 2.0](/upgrade-2.0.0/#0-finish-state-migrations-on-18x)
 
 ## Compaction and memory
 

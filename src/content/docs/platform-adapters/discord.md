@@ -61,7 +61,7 @@ already a private conversation, so it stays on the bare channel key rather than 
 
 The responder supports Discord Markdown, typing indicators, initial replies, incremental message edits, reply targets, reactions, and file uploads. Long output is split below Discord's message limit using a 1,900-character target.
 
-Inbound attachments are downloaded into the conversation office's `attachments/` directory as `<timestamp>_<sanitized-name>` before the event reaches the runtime, through the same shared helper the other adapters use.
+Inbound attachments are downloaded into the conversation office's `/workspace` directory as `attachment-<uuid>-<index>-<sanitized-name>` before the event reaches the runtime, through the same shared helper the other adapters use.
 
 Guild slash-command acknowledgements are usually ephemeral; DM commands reply directly.
 

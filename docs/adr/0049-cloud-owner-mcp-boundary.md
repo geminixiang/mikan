@@ -8,7 +8,7 @@ Date: 2026-12-27
 
 ## Decision
 
-Reserve exact OC service ID `google_cloud` for future dedicated scoped access (no downloads delivered). Exclude preexisting and DM-confirmed `google_cloud` accounts from owner MCP grants. Block `google_cloud.*` actions in owner execution tokens with no proxy grants, preventing blanket consent for future writes. Does not revoke external tokens or claim admin isolation.
+Reserve exact OC service ID `google_cloud` for dedicated scoped access ([approved downloads](0052-approved-private-install.md), not general MCP). Exclude preexisting and DM-confirmed `google_cloud` accounts from owner MCP grants. Block `google_cloud.*` actions in owner execution tokens with no proxy grants, preventing blanket consent for future writes. Does not revoke external tokens or claim admin isolation.
 
 ## Compatibility
 

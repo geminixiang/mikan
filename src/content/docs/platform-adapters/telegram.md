@@ -41,7 +41,7 @@ Group replies and forum topics are branches of the same chat.
 
 Responses use Telegram HTML mode. Supported formatting includes `<b>`, `<i>`, `<code>`, `<pre>`, and `<a href="...">`. If Telegram rejects generated markup, mikan retries with escaped HTML. The responder also supports typing status, message edits, reply targets, and file uploads.
 
-Inbound photos and documents are downloaded through Telegram's file API into the conversation office's `attachments/` directory as `<timestamp>_<sanitized-name>`, through the same shared helper the other adapters use. Other media types such as voice, audio, video, stickers, and polls are not handled as equivalent inbound attachments.
+Inbound photos and documents are downloaded through Telegram's file API into the conversation office's `/workspace` directory as `attachment-<uuid>-<index>-<sanitized-name>`, through the same shared helper the other adapters use. Other media types such as voice, audio, video, stickers, and polls are not handled as equivalent inbound attachments.
 
 ## Stop behavior
 

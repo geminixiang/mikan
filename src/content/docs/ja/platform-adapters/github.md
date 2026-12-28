@@ -93,7 +93,7 @@ conversation id は `GH_<owner>_<repo>_<number>` で、owner と repo は小文�
 
 無効なケイパビリティの tool と説明は agent に一切渡されません。GitHub からトリガーされた run は sandbox で credentials を一切受け取らないため（[ADR 0037](https://github.com/geminixiang/mikan/blob/main/docs/adr/0037-credentials-follow-the-sender.md)）、agent はそこで private repository を clone したり push したりできません。応答は adapter を通じて行い、adapter の token は host に留まります。default branch を保護し、変更がレビュー済みの pull request からだけ入るようにしてください。
 
-write 権限以上を持つ collaborator だけが mikan をトリガーできるため、GitHub は `trustModel: "membership"` を報告します。そのため GitHub の会話は Slack の会話と同様に、settings で宣言した MCP サーバーと既定の OpenConnector token を受け取ります。[Vault](/ja/sandbox/vault/) を参照してください。
+`trustModel: "membership"` — `membership` で使えるのは設定条件を満たす認証情報なしのインストール共通 MCP サーバーです。既定の OpenConnector トークンは付与されません。 [MCP](/ja/configuration/#mcp-servers)
 
 ## Session と返信
 

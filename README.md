@@ -9,7 +9,8 @@
 
 Self-hosted AI coding agent that works in your team's chat.
 
-- **Personal space in DMs** — a direct conversation has its own workspace, sandbox, and memory. Link a personal account in your DM; channels do not get your linked credentials.
+- **Your computer and account in DMs** — a direct conversation has its own workspace, sandbox, and memory. Link a personal account in your DM; channels do not get your linked credentials.
+- **Shared computers in channels** — by default, a channel reads through access an operator bound to it, such as a read-only GitHub App. In Slack, work that needs your GitHub account can continue in your DM after you press **Start** there. You choose whether to post the resulting pull request back.
 - **Where your team already talks** — Slack, Telegram, Discord, and GitHub (experimental).
 - **Real tools, contained** — commands run in an OCI sandbox. Supported personal account actions go through OpenConnector.
 
@@ -17,9 +18,9 @@ Self-hosted AI coding agent that works in your team's chat.
 
 mikan keeps the chat record, agent session, and execution runtime separate:
 
-[![mikan architecture — runtime ownership, pi-durable sessions, authorized execution, and response delivery](src/content/docs/assets/architecture.png)](docs/architecture.html)
+[![mikan architecture — runtime ownership, pi-durable sessions, authorized execution, and response delivery](src/content/docs/assets/architecture.svg)](docs/architecture.md)
 
-See the [architecture overview](docs/architecture.md) for data flow and isolation boundaries. The [standalone SVG diagram](docs/architecture.html) shows the main components.
+See the [architecture overview](docs/architecture.md) for data flow and isolation boundaries.
 
 - **Conversation office** is the unit everything else hangs off: one conversation's working area plus its own sandbox runtime. An office is identified by its platform and raw conversation id, and its directory is named by an office key (`v1-<platform>-<readable-id>-<hash>`), so two platforms can never collide on the same raw id.
 - **Chat history** is host-only: `conversations/<officeKey>/log.jsonl` next to `sessions.db` under the state directory. Attachments and work files stay in the sandbox. [Move legacy logs offline before upgrading](src/content/docs/upgrade-2.0.0.md#host-history-cutover).
@@ -38,10 +39,10 @@ For session IDs, creation times and verified fork relationships run `mikan offic
 - **Concurrent conversations** — Slack threads, Discord replies/threads, and Telegram reply chains have their own context within the same office
 - **Conversation offices** — one office directory and one sandbox runtime per conversation
 - **Sandbox execution** — one managed container per conversation office, on nerdctl, Podman, or Docker
-- **Personal accounts** — run `/login` in your DM to link a supported account when OpenConnector is configured
-- **Web session viewer** — read-only web view of the current session via `session` / `/session`
+- **Personal accounts** — run `/pi-login` in Slack or `/login` elsewhere in your DM to link a supported account when OpenConnector is configured
+- **Web session viewer** — inspect the bound session and, where enabled, send a message without inheriting the link issuer’s personal accounts
 - **Persistent memory** — workspace-level and per-office `MEMORY.md`
-- **Skills** — drop CLI tools into `skills/`
+- **Skills** — add `SKILL.md` instructions and optional scripts under `skills/`
 - **Events** — the agent schedules one-shot or recurring runs with its `event` tool
 - **Multi-provider** — any provider/model supported by `pi-ai`
 
@@ -70,7 +71,7 @@ Each conversation keeps its main session. Threads and replies are side branches,
 
 mikan runs tools in the `oci` sandbox and keeps each conversation's files separate. `mikan onboard` sets it up.
 
-`host` (run directly on the machine) and `container:<name>` (one shared, existing container) were removed in 1.6.0; `oci` is the only sandbox, and mikan uses it when no `--sandbox` flag is given.
+`oci` is the only sandbox and the default when no `--sandbox` flag is given.
 
 Tools start in `/workspace`, the writable directory for this conversation and its threads. Shared memory and skills are mounted read-only at `/shared/MEMORY.md` and `/shared/skills/`. Conversations cannot read each other's files; attach a file to share it.
 
@@ -78,7 +79,7 @@ For routing, mounts, vault behavior, and managed container details, see [src/con
 
 ## Conversation continuity
 
-One platform conversation has one active main session and one managed computer. Threads branch the conversation, not the filesystem. A reply with a verified parent submission can inherit Pi context up to that answer. Otherwise the thread uses its own chat history. Separate DMs, channels and platforms stay separate. Host-authorized mount or access changes may require replacing a container; running processes are not guaranteed to survive replacement.
+One platform conversation has one active main session and one managed computer. Threads branch the conversation, not the filesystem. Only a DM thread under a verified, confirmed reply can inherit Pi context up to that answer. Other chat threads use their own history. GitHub review threads stay in the pull request session. Separate DMs, channels and platforms stay separate. Host-authorized mount or access changes may require replacing a container; running processes are not guaranteed to survive replacement.
 
 Mikan no longer drops eligible chat history by age or message count. Pi Durable compacts the model context automatically; use `/compact` (`/pi-compact` in Slack) to request a summary. This does not erase the transcript. Existing reset boundaries are honored.
 
@@ -89,14 +90,14 @@ If you tested cross-platform computer linking, see [the upgrade notes](src/conte
 | Command                                          | Purpose                                                   |
 | ------------------------------------------------ | --------------------------------------------------------- |
 | `/login` / `/pi-login`                           | Link a personal account in your DM (`/pi-login` in Slack) |
-| `session` / `/session`                           | Open a read-only web view of the current session          |
+| `session` / `/session`                           | Open the current session; keep the link private           |
 | `/compact` / `/pi-compact`                       | Summarize older messages to free up context               |
 | `/model` / `/pi-model provider/model[:thinking]` | Switch the LLM for the current conversation               |
 | `/pi-auto-reply <on\|off\|jev>`                  | Set mention-free replies for the current Slack channel    |
 | `/admin` / `/pi-admin`                           | Manage only the current DM                                |
 | `stop` / `/stop`                                 | Stop the current run (works on every platform)            |
 
-`session` is the only command accepted without a leading slash. See [src/content/docs/commands.mdx](src/content/docs/commands.mdx) for the full command reference and web session viewer setup.
+`session` and `stop` also work without a leading slash. See [src/content/docs/commands.mdx](src/content/docs/commands.mdx) for the full command reference and web session viewer setup.
 
 ## More docs
 
@@ -106,19 +107,6 @@ If you tested cross-platform computer linking, see [the upgrade notes](src/conte
 - [Deployment](src/content/docs/deployment.mdx)
 - [Development](src/content/docs/development.md)
 - [Sandbox](src/content/docs/sandbox.mdx)
-
-## Development
-
-```bash
-npm install && npm run build
-npm run dev
-npm test
-npm run lint
-npm run fmt:check
-npm run build
-```
-
-See [src/content/docs/development.md](src/content/docs/development.md) for E2E tests.
 
 ## Contributing
 

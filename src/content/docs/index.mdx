@@ -1,6 +1,6 @@
 ---
 title: mikan
-description: Multi-platform AI coding agent for Slack, Telegram, Discord, and GitHub.
+description: Multi-platform AI coding agent for Slack, Telegram, Discord, and GitHub (experimental).
 template: splash
 ---
 
@@ -14,9 +14,9 @@ import CodeDemo from "@geminixiang/mikan-starlight-theme/components/CodeDemo.ast
 import CTA from "@geminixiang/mikan-starlight-theme/components/CTA.astro";
 
 <Hero
-  eyebrow="AI coding agent · 1.0"
+  eyebrow="AI coding agent"
   title="One agent, every chat."
-  tagline="mikan is an AI coding agent that lives in Slack, Telegram, Discord, and GitHub — and keeps the chat record, its own session, the sandbox it runs in, and your credentials each in their own place."
+  tagline="mikan is an AI coding agent that lives in Slack, Telegram, Discord, and GitHub (experimental) — and keeps the chat record, its own session, the sandbox it runs in, and your credentials each in their own place."
   actions={[
     { text: "Get started", href: "/quickstart/", variant: "primary" },
     { text: "View on GitHub", href: "https://github.com/geminixiang/mikan", variant: "secondary" },
@@ -34,7 +34,7 @@ import CTA from "@geminixiang/mikan-starlight-theme/components/CTA.astro";
 
 <PlatformStrip
   label="Runs where your team already talks"
-  items={["Slack", "Telegram", "Discord", "GitHub"]}
+  items={["Slack", "Telegram", "Discord", "GitHub (experimental)"]}
 />
 
 <Features
@@ -42,12 +42,12 @@ import CTA from "@geminixiang/mikan-starlight-theme/components/CTA.astro";
     {
       icon: "comment",
       title: "Multi-platform",
-      body: "One agent across Slack, Telegram, Discord, and GitHub. Mention it in a channel or DM it directly.",
+      body: "One agent across Slack, Telegram, Discord, and GitHub (experimental). Mention it in a channel or DM it directly.",
     },
     {
       icon: "random",
       title: "Concurrent sessions",
-      body: "Slack threads, Discord replies, and Telegram reply chains each run as an independent session.",
+      body: "Slack and Discord threads and Telegram forum topics have their own sessions. GitHub review threads stay in the pull request session.",
     },
     {
       icon: "rocket",
@@ -56,13 +56,13 @@ import CTA from "@geminixiang/mikan-starlight-theme/components/CTA.astro";
     },
     {
       icon: "lock",
-      title: "Credential vaults",
-      body: "Store keys with /login. mikan injects them as env and mounted files only at run time.",
+      title: "Personal accounts",
+      body: "Link an account in your DM with /pi-login on Slack or /login on Discord and Telegram. The host keeps linked tokens out of the sandbox.",
     },
     {
       icon: "document",
       title: "Persistent memory",
-      body: "A workspace-level MEMORY.md plus one per office, which the agent reads and writes as it works.",
+      body: "The agent reads shared MEMORY.md and updates a separate memory for each conversation.",
     },
     {
       icon: "puzzle",
@@ -75,7 +75,7 @@ import CTA from "@geminixiang/mikan-starlight-theme/components/CTA.astro";
 <ArchBand
   eyebrow="Separation of concerns"
   title="Four layers on one path — kept apart on purpose."
-  tagline="Every conversation is an office: its own directory, its own sandbox, its own credentials. Inside one, mikan still keeps the transcript, the model loop, and the shell separate, so each can be inspected, swapped, or locked down on its own."
+  tagline="Every conversation is an office: its own directory, its own sandbox, its own history. Inside one, mikan still keeps the transcript, the model loop, and the shell separate, so each can be inspected, swapped, or locked down on its own."
   lanes={[
     {
       name: "Chat record",
@@ -89,12 +89,12 @@ import CTA from "@geminixiang/mikan-starlight-theme/components/CTA.astro";
     },
     {
       name: "Sandbox",
-      verb: "unlocks",
+      verb: "requests access via",
       body: "Where tool commands actually run: one managed container per conversation.",
     },
     {
       name: "Vault",
-      body: "Runtime credentials as env vars and mounted secret files — never at rest in the repo.",
+      body: "The host brokers linked accounts in your DM. Channels use operator-configured team access by default.",
     },
   ]}
 />
@@ -113,7 +113,7 @@ import CTA from "@geminixiang/mikan-starlight-theme/components/CTA.astro";
     },
     {
       title: "Talk to it",
-      body: "@mention it in a channel or send a DM. Each thread becomes its own agent session.",
+      body: "Mention mikan in a channel for shared work, or send a DM to use your own computer and linked accounts.",
     },
   ]}
   terminalTitle="~/.mikan"

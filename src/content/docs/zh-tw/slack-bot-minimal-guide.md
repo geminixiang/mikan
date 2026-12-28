@@ -11,7 +11,7 @@ mikan 可以替你建立 Slack app 並保持設定最新：新版加了 slash co
 - 既有 app：執行 `mikan slack token` 並貼上 refresh token。mikan 下次啟動時會以自己的 manifest 取代 app 設定；在 Slack 上手動加的設定會被移除。
 - 名稱與描述：`mikan slack set --name <名稱> --description <描述>` 會存到 `~/.mikan/slack.json`，下次啟動時套用。名稱同時是 app 名稱與 bot 在對話中的顯示名稱；Slack 的 bot 名稱只接受英文字母、數字、空白、`.`、`_`、`-`，其他名稱（例如中文）會讓 bot 維持 `mikan`。在 Slack 設定頁的修改會被覆蓋。
 
-mikan 每次啟動都會輪換 token，並把最新的一組存在 `~/.mikan/slack-config-token.json`（0600）。每次輪換都會讓前一組失效，所以一組 token 只給一個 mikan 使用。新版加了 scope 時，mikan 會私訊產生 token 的人重新安裝的連結，在那之前 bot 以既有權限照常運作。token 屬於產生它的人；那個人離開 workspace 後，請改存另一位協作者的 token。mikan 套用的是下方的一般 app manifest，若你的 app 是用 agent manifest 建的，請不要存 token。
+mikan 每次啟動都會輪換 token，並把最新的一組存在 `~/.mikan/slack-config-token.json`（0600）。每次輪換都會讓前一組失效，所以一組 token 只給一個 mikan 使用。新版加了 scope 時，mikan 會私訊產生 token 的人重新安裝的連結，在那之前 bot 以既有權限照常運作。token 屬於產生它的人；那個人離開 workspace 後，請改存另一位協作者的 token。
 
 請僅在本機 CLI 輸入權杖，切勿貼在對話中。以下步驟適用於沒有設定權杖的手動安裝。
 
@@ -36,7 +36,7 @@ Token 會以 `xapp-` 開頭。
 前往 **OAuth & Permissions → Scopes → Bot Token Scopes**，加入：
 
 - `app_mentions:read`
-- `assistant:write`
+- `assistant:write`（選用：顯示工作狀態）
 - `channels:history`
 - `channels:read`
 - `chat:write`
@@ -56,7 +56,7 @@ Token 會以 `xapp-` 開頭。
 
 Token 會以 `xoxb-` 開頭。
 
-## 4. 啟用 Agent 模式
+## 4. 啟用 Agent 模式（選用）
 
 1. 在 **Agents & AI Apps** 中啟用 **Agent or Assistant**。
 
@@ -104,7 +104,7 @@ mikan
 
 mikan 的狀態固定放在 `~/.mikan`，working directory 預設為 `~/.mikan/workspace`；可用路徑引數改變。`mikan --help` 列出所有旗標，`mikan env` 顯示目前已設定的變數。
 
-Bot 會在 DM 中回應，也會在 channel 中被 mention 時回應。觸發的 Slack thread 工作會使用隔離的 session，其 key 包含 thread timestamp。共享頻道 thread 中未 mention 的一般回覆會被記錄，但不會開始執行。
+預設回覆 DM 和頻道提及。`/pi-auto-reply on` 也會回覆未提及機器人的真人訊息，包括討論串回覆。`jev` 則由 Jev 判斷訊息是否傳給 mikan。
 
 ## 9. Sandbox
 

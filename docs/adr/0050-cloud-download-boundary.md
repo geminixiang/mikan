@@ -6,11 +6,9 @@ status: accepted
 
 Date: 2026-12-27
 
-_The live Slack DM work admission is replaced by the install grant of [ADR 0052](0052-approved-private-install.md)._
-
 ## Decision
 
-Add an internal host-only download guard for reserved service `google_cloud` (no shipped Cloud/package relay, no guest API). Cloud bindings require administration by-ID `verifiedEmail` (never public `displayName`) and stable `providerAccountId` subject. Confirmed Cloud records retain principal and a fifth per-generation keyed email marker, not plaintext in that tuple. Pre-mint and pre-dispatch checks verify signed owner, live Slack DM work, and exact binding. Each token permits only the `download:google_cloud` proxy on one connection and blocks actions. The host bounds bytes, aborts after 120 seconds without progress (including a stalled writer), and journals revocation. Before wiring a guest, require repository and content-type checks and discard incomplete results. Package integrity still needs trusted digests.
+The host guards `google_cloud` downloads for [approved private installs](0052-approved-private-install.md). Cloud bindings require administration by-ID `verifiedEmail` (never public `displayName`) and stable `providerAccountId` subject. Confirmed Cloud records retain principal and a fifth per-generation keyed email marker, not plaintext in that tuple. Pre-mint and pre-dispatch checks verify the signed owner, current install grant and exact binding. A live DM turn alone is insufficient. Each token permits only the `download:google_cloud` proxy on one connection and blocks actions. The host bounds bytes, aborts after 120 seconds without progress (including a stalled writer), and journals revocation. The installer restricts the repository and content type and discards incomplete results. Package integrity still needs trusted digests.
 
 ## Compatibility
 

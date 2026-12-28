@@ -25,7 +25,7 @@ mikan --env-file ~/.mikan/mikan.env --sandbox=oci
 
 ### Office key
 
-每个对话都是一间**办公室**，由其平台加上该平台的原始对话 id 标识。存储路径使用由两者派生的 office key——`v1-<platform>-<readable-id>-<hash>`，例如 `v1-slack-c0aaaaaa1-1f4b9c0d2e3a5b7c`——因此两个恰好共用同一原始对话 id 的平台，永远无法访问彼此的文件、设置或凭证。同一个 key 同时命名工作区中的办公室目录、它的 state directory 和它的 vault。
+每个对话都是一间**办公室**，由其平台加上该平台的原始对话 id 标识。存储路径使用由两者派生的 office key——`v1-<platform>-<readable-id>-<hash>`，例如 `v1-slack-c0aaaaaa1-1f4b9c0d2e3a5b7c`——因此两个恰好共用同一原始对话 id 的平台，永远无法访问彼此的文件、设置或凭证。同一个 key 同时命名工作区中的办公室目录及其 state directory。
 
 office key 无法反推回原始平台 id，因此主机会在 `~/.mikan/office-registry.json` 维护一个注册表，记录每间办公室的平台和对话 id。用 `mikan office list` 可以读取它。
 
@@ -86,7 +86,7 @@ Jev 是 auto-reply 的 `jev` 模式以及 `jev` 工具使用的判断模型。mi
 
 ## Skills
 
-workspace `skills/` 与对话自己的 `skills/` 下的 skill 默认都会列进 system prompt。全局或对话设置的 `skills` 按照 Pi 的 resource 规则开关 skill，以 skill 目录相对于其 `skills/` 根目录的路径表示：`!pattern` 用 glob 排除、`+path` 加回单个 skill、`-path` 强制排除（即使被加回）。对话设置中针对某个 workspace skill 的条目决定它在该对话的状态；没有的话就使用全局设置。
+`skills` 规则使用相对于各自 `skills/` 的路径。`!pattern` 按 glob 排除，`+path` 精确恢复，`-path` 精确排除（包括已恢复的路径）。本地技能只用对话规则；共享技能使用最后一条匹配的对话规则，没有匹配时才用全局规则。
 
 ```json
 { "skills": ["!acme-skills/vendors/**", "+acme-skills/vendors/google-genai"] }

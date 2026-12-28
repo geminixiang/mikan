@@ -55,14 +55,15 @@ Each line gives `file`, `channel`, `sha256`, `cron`, `timezone` and `text`. Read
 }
 ```
 
-The hash covers the text, cron expression, time zone and channel. Any edit, by a person or by the agent's `event` tool, removes access at once; print and review the new definition before listing it again. A listed schedule gets these tools and no other credential.
+The hash covers the normalized text, cron expression and time zone, and the channel. A change that alters the hash removes access, whether made by a person or by the agent's `event` tool. Print and review the new definition before listing it again. A listed schedule gets these tools and no other credential.
 
 ## Acceptance
 
-Ask a full member to mention Mikan in the bound channel and request a known saved question. Compare with Metabase. Repeat from an unbound channel and as a guest. Ask for a write (create a question) and, without `sql: true`, for SQL. Let a listed schedule run once, edit its text, and let it run again. Remove the binding and retry. Check OC runtime tokens and pending entries in the public mint journal after each step; the OC runtime grant has no server-side TTL, so a failed cleanup needs reconciliation.
+With project owner and operator approval, ask a full member to mention Mikan in the bound channel and request a known saved question. Compare with Metabase. Repeat from an unbound channel. Verify the write tool is absent and SQL is unavailable without `sql: true`. Let a listed schedule run once, change its text, and verify that its next run does not get Metabase tools. Remove the binding and retry. Check OC runtime tokens and pending entries in the public mint journal after each step; the OC runtime grant has no server-side TTL, so a failed cleanup needs reconciliation.
 
 For a local integration test with no real Metabase, install dependencies in a trusted OC checkout that has the two actions, then run:
 
 ```sh
-MIKAN_TEST_GITHUB_OC_CHECKOUT=/path/to/open-connector node_modules/.bin/vitest run --config .config/vitest.e2e.config.ts e2e/egress/team-metabase.e2e.ts
+MIKAN_TEST_GITHUB_OC_CHECKOUT=/path/to/open-connector \
+  npm run test:e2e -- e2e/egress/team-metabase.e2e.ts
 ```

@@ -30,6 +30,6 @@ Shutdown ordering is application work drain, OpenTelemetry force-flush and provi
 - Operators needing multiple destinations must use a Collector rather than configuring duplicate in-process providers.
 - GenAI semantic conventions remain under development, so their attribute names are internal compatibility details rather than a public API.
 
-## Sources
+## Evidence
 
-See [`docs/research/otlp-observability-2026-09-12.md`](../research/otlp-observability-2026-09-12.md) for the primary-source findings behind this decision.
+[`src/test/observability-otel.test.ts`](../../src/test/observability-otel.test.ts) checks OTLP export and the privacy boundary.

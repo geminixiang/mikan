@@ -24,7 +24,7 @@ Slack adapter は主に次を処理します。
 - Block Kit actions
 - assistant status API
 
-DM は mikan を直接起動します。共有 channel のメッセージには mention または interaction が必要です。channel thread 内の通常の mention なしの human reply は記録されますが、実行を開始しません。thread session isolation によって trigger policy が回避されることはありません。
+既定では DM とチャンネルのメンションで実行します。`/pi-auto-reply on` ではスレッドの返信を含め、人のメンションなしの投稿にも応答します。`jev` では Jev が宛先を判定します。
 
 ## Session ルール
 
@@ -34,9 +34,10 @@ Slack には明確な channel と thread モデルがあるため、session key 
 | ------------------------- | -------------------- |
 | Channel top-level message | `channelId`          |
 | Thread reply              | `channelId:threadTs` |
-| Event anchor run          | `channelId:anchorTs` |
 
 これにより channel の会話と thread の会話は、それぞれ独立した session context を保持できます。
+
+社内 Slack チャンネルでは、GitHub 作業の依頼者の DM にカードが届くことがあります。対象リポジトリと作業を確認してから **Start** を押してください。元のスレッドへのプルリクエスト名とリンクの共有には別途確認が必要です。
 
 ## 返信と形式
 
@@ -58,7 +59,7 @@ response source は platform 中立なので、モデルは prompt の Users 表
 
 ## 添付ファイル
 
-Slack file attachments は conversation office の `attachments/` directory に `<timestamp>_<sanitized-name>` としてダウンロードされ、その後 office 相対の path とともに mikan の共通 attachment metadata として runtime に渡されます。これはすべての adapter が使う共通ヘルパーであり、Slack adapter が担うのはダウンロードの呼び出しだけです。
+Slack file attachments は conversation office の `/workspace` directory に `attachment-<uuid>-<index>-<sanitized-name>` としてダウンロードされ、その後 office 相対の path とともに mikan の共通 attachment metadata として runtime に渡されます。これはすべての adapter が使う共通ヘルパーであり、Slack adapter が担うのはダウンロードの呼び出しだけです。
 
 ## Stop 動作
 

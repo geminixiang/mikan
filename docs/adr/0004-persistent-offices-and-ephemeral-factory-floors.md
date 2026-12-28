@@ -4,7 +4,7 @@ status: accepted
 
 # Persistent offices and ephemeral factory floors are different execution products
 
-A conversation's default execution environment is a persistent, single-node office runtime: one durable workspace, strong environment isolation, and continuity across turns and runtime restarts. Managed `oci:*`, local Gondolin, and a future correctly provisioned Firecracker path fit this role. Elastic remote sandboxes instead form a factory floor for temporary, repetitive, outsourced, and highly parallel Subagent work. Factory jobs receive explicitly packaged inputs and capabilities, return explicit results, and discard both environment and local data after completion; they are not selectable as a conversation's default office.
+A conversation's default execution environment is a persistent, single-node office runtime: one durable workspace, strong environment isolation, and continuity across turns and runtime restarts. A sandbox runtime must preserve the authorized workspace projection across turns. Isolation alone is not enough. Managed OCI containers meet this contract ([ADR 0022](0022-sandbox-contract-not-a-container-engine.md)); temporary remote workers would receive explicit inputs and return results instead of serving as an office.
 
 ## Considered Options
 
@@ -15,10 +15,9 @@ A conversation's default execution environment is a persistent, single-node offi
 
 ## Consequences
 
-- A Default office runtime must preserve its authorized Workspace projection across turns. It is single-node by contract until mikan explicitly designs office migration.
-- Subagents inside a Default office are bounded coworkers invited into the office; their concurrency is deliberately limited by local capacity.
-- Future factory adapters are used by Subagents when work benefits from large fan-out. They do not receive an implicit live Workspace projection, office vault, runtime handle, or durable local directory.
+- The office is single-node by contract until mikan explicitly designs office migration.
+- [Subagents](0031-a-minimal-subagent.md) share the office computer. Their concurrency is deliberately limited by local capacity.
+- A remote worker would not receive an implicit live workspace, personal connection, runtime handle, or durable local directory.
 - Every factory job needs an explicit input package, capability/credential grant, deadline and budget, result contract, and teardown. Durable outputs must be returned to the office or a host control plane before teardown.
 - Communication between the office and factory is message/result transport, not shared POSIX storage. This avoids turning WAN filesystem synchronization into a hidden requirement.
-- Cloudflare Sandbox belongs on the future Factory floor rather than in `SandboxConfig`; this reinforces ADR 0002. Kubernetes Agent Sandbox, Cloud Run sandbox, and E2B should enter through the same future factory seam rather than adding backend-specific branches to conversation runtime planning.
-- This decision records direction only. The current office-isolation refactor must not implement Factory floor execution prematurely.
+- The factory floor is a design alternative, not a shipped runtime.

@@ -70,12 +70,12 @@ Each scenario has its own `*.e2e.ts` file. When required env vars (`SLACK_QA_USE
 - thread session isolation
 - busy-queue follow-up delivery
 - bot-to-bot loop observation, and bot-originated mentions not triggering
-- one-shot event delivery, and the event anchor's thread continuing the fork session
+- one-shot delivery and a mentioned follow-up in the reply thread
 - native streaming appends that add only deltas
 - Block Kit rendering of response-source links, and `msg_too_long` continuations staying in the thread
 - self-tests for the reply-waiting helpers themselves
 
-Local E2E needs only four variables: `SLACK_QA_USER_TOKEN`, `SLACK_QA_CHANNEL_ID`, `SLACK_QA_BOT_USER_ID`, and `SLACK_BOT_TOKEN`. The working directory defaults to `.workspace/mikan-workspace` under the repo root; override it with `SLACK_QA_WORKING_DIR`. Scenarios that read a conversation's history resolve its office key themselves — the daemon writes under `<workspace>/v1-slack-<channel>-<digest>/`, not under the raw channel id.
+Local E2E needs only four variables: `SLACK_QA_USER_TOKEN`, `SLACK_QA_CHANNEL_ID`, `SLACK_QA_BOT_USER_ID`, and `SLACK_BOT_TOKEN`. The working directory defaults to `.workspace/mikan-workspace` under the repo root; override it with `SLACK_QA_WORKING_DIR`. Run with the test daemon’s HOME: history checks read `~/.mikan/conversations/<officeKey>/log.jsonl`, not the workspace.
 
 ### Test daemon
 
@@ -105,17 +105,19 @@ Run these tests after every deploy or config change. These `S-0xx` ids number th
 below and are independent of the `S-0xx` ids inside the automated `e2e/slack` scenarios — do not
 match them up.
 
+Keep `/pi-auto-reply off` for these checks. Use disposable files and dummy secrets only: sandbox commands can modify files without confirmation.
+
 | ID    | Action                                         | Expected result                                            |
 | ----- | ---------------------------------------------- | ---------------------------------------------------------- |
 | S-001 | DM mikan: `hello`                              | mikan responds normally                                    |
 | S-002 | Channel: `@mikan hello`                        | only mikan responds                                        |
 | S-003 | Send a channel message without mention         | bot does not respond                                       |
-| S-004 | Reply to the bot in a thread                   | bot replies in the same thread                             |
+| S-004 | Mention `@mikan` in a thread                   | bot replies in the same thread                             |
 | S-005 | Ask mikan to run a short command/task          | task completes and reports the result                      |
 | S-006 | Send `stop` while mikan is running             | running task stops or reports that it stopped              |
 | S-007 | Upload a small text file and ask for a summary | bot handles the file or clearly explains it is unsupported |
 | S-008 | Observe later bot messages                     | no reply loop is created                                   |
-| S-009 | Create a one-shot event file                   | mikan sends the reminder to Slack                          |
+| S-009 | Upload a text file with a test marker          | mikan summarizes it and echoes the marker                  |
 
 ## Mikan Bot test cases
 
@@ -126,7 +128,7 @@ match them up.
 | M-001 | DM mikan: `hello`                                 | mikan replies                    |
 | M-002 | Channel: `@mikan hello`                           | mikan replies                    |
 | M-003 | Channel message without mention                   | mikan does not reply             |
-| M-004 | Reply to mikan in a thread                        | mikan replies in the same thread |
+| M-004 | Mention `@mikan` in a thread                      | mikan replies in the same thread |
 | M-005 | Start two independent threads on different topics | sessions stay isolated           |
 
 ### Agent and tool behavior

@@ -61,7 +61,7 @@ conversation なので、reply ごとに分岐せず、そのままの channel k
 
 Responder は Discord Markdown、typing indicators、initial replies、incremental message edits、reply targets、reactions、file uploads をサポートします。長い output は 1,900 characters を目安に Discord の message limit 未満へ分割されます。
 
-受信した attachments は event が runtime に届く前に、他の adapter と同じ共通ヘルパーを通じて、conversation office の `attachments/` directory に `<timestamp>_<sanitized-name>` としてダウンロードされます。
+受信した attachments は event が runtime に届く前に、他の adapter と同じ共通ヘルパーを通じて、conversation office の `/workspace` directory に `attachment-<uuid>-<index>-<sanitized-name>` としてダウンロードされます。
 
 Guild slash-command acknowledgements は通常 ephemeral で、DM commands は直接返信します。
 

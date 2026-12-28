@@ -4,7 +4,7 @@ status: accepted
 
 # Protect the 2.x upgrade contract with executable examples
 
-2026-12-24. The 1.8 to 2.0 transition is the opportunity to change the guest filesystem contract. Once on 2.x, internal refactors and dependency upgrades should not require operators to relocate working files, change their authorship, or start new sessions. The host manages the computer, not the user's Git repositories. This decision does not revive the superseded architecture ledger in ADR 0038.
+2026-12-24. The 1.8 to 2.0 transition is the opportunity to change the guest filesystem contract. Once on 2.x, internal refactors and dependency upgrades should not require operators to relocate working files, change their authorship, or start new sessions. The host manages the computer, not the user's Git repositories.
 
 ## Compatibility
 
@@ -22,7 +22,7 @@ Restore the previous application with the matching verified state and workspace 
 
 ## Evidence
 
-An offline 1.8 fixture reproduced Git exit 128 when a linked checkout moved to the new guest path. A repair on a separate copy preserved local HEAD, staged and unstaged changes, untracked and ignored files. Restoring the original pair under its old path reproduced the original results. This is not evidence of successful migration for every deployment. See `src/test/office-preflight.test.ts` and `docs/2.0.md` for scope and remaining gates.
+An offline 1.8 fixture reproduced Git exit 128 when a linked checkout moved to the new guest path. A repair on a separate copy preserved local HEAD, staged and unstaged changes, untracked and ignored files. Restoring the original pair under its old path reproduced the original results. This is not evidence of successful migration for every deployment. See `src/test/office-preflight.test.ts` and the [upgrade guide](../../src/content/docs/upgrade-2.0.0.md) for the scope of these checks.
 
 The pre-commit hook checks staged files. CI compares the candidate tree with the base commit and uses the base checker when available. `src/test/contract-change.test.ts` exercises missing, uncommitted, incomplete and complete records and deletion. The guard checks structure, not whether a claim is true or approved. Reviewers must verify the evidence; a protected branch and required CI checks are repository settings, not guarantees made by a script.
 

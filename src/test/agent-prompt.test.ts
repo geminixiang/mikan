@@ -466,6 +466,7 @@ describe("system prompt memory guidance", () => {
     expect(prompt).toContain("/shared/MEMORY.md and /shared/skills/ are read-only");
     expect(prompt).toContain("Write conversation-specific knowledge to `/workspace/MEMORY.md`");
     expect(prompt).not.toContain("it never leaves this conversation");
+    expect(prompt).toContain("Other conversations do not mount these files");
     expect(prompt).not.toMatch(/start_job[^\n]*originating DM/i);
     expect(prompt).not.toMatch(/attachments\/\s+# User-shared files/);
   });

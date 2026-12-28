@@ -13,12 +13,12 @@ description: 在 DM 重新連結帳號、搬移排程，以及遇到錯誤時可
 
 ## DM、頻道和排程有什麼差別？
 
-| 在哪裡工作             | 可以用什麼                                                                                            |
-| ---------------------- | ----------------------------------------------------------------------------------------------------- |
-| 你和 mikan 的一對一 DM | 用自己的 workspace，以及已連結帳號所支援的操作。遺失授權就從這個 DM 重新連結。                        |
-| 頻道或群組 DM          | 不會借用任何人的個人帳號，即使你已經登入。可以用對話本身的資料和公開資料。需要個人權限的工作移到 DM。 |
-| DM 排程或背景工作      | 把需要個人帳號的排程建在你自己的 DM。它留在原本的 DM，不會因為誰最後發訊息而改用別人的帳號。          |
-| 頻道排程               | 可以做不需要個人權限的工作，不會因為你在 DM 登入就能讀私人資料。舊排程也不會自動變成個人排程。        |
+| 在哪裡工作             | 可以用什麼                                                                                                                  |
+| ---------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| 你和 mikan 的一對一 DM | 用自己的 workspace，以及已連結帳號所支援的操作。遺失授權就從這個 DM 重新連結。                                              |
+| 頻道或群組 DM          | 不沿用 DM 登入。預設使用管理員綁定的團隊權限。若在共用電腦另行登入，其他成員也可能使用該帳號。需要個人權限的工作請移到 DM。 |
+| DM 排程或背景工作      | 把需要個人帳號的排程建在你自己的 DM。它留在原本的 DM，不會因為誰最後發訊息而改用別人的帳號。                                |
+| 頻道排程               | 可以做不需要個人權限的工作，不會因為你在 DM 登入就能讀私人資料。舊排程也不會自動變成個人排程。                              |
 
 搬移時先刪除舊排程，再到 DM 建立新的，確認時間與時區。否則新舊排程可能各跑一次。如果原本的排程不在你可管理的對話，請請管理員先停掉它。
 
@@ -44,11 +44,11 @@ description: 在 DM 重新連結帳號、搬移排程，以及遇到錯誤時可
 | `Disconnect is pending` 或 `Account setup or disconnect could not be confirmed.`                       | 帳號的連結或解除還沒確認，不要重送寫入操作。請管理員檢查連線狀態。                                                                                                                                                                                                                      |
 | `OpenConnector refused the action`                                                                     | 確認已連結正確帳號，且帳號能在原服務直接存取該資源。若錯誤是連線不存在或失效，回 DM 重新連結。`connection_not_found` 可先重新連結；`action_not_allowed`、`action_blocked` 或 `unknown_action` 要請管理員確認是否開放。`invalid_input`、資料太大或要求已取消時，縮小範圍後再送新的請求。 |
 | `OpenConnector did not confirm the action outcome` 或 `Prior dispatch may have occurred; not retrying` | 結果不明，不代表沒執行。先到原服務確認是否已完成，尤其是送出、留言或建立資料，不要直接再送一次。                                                                                                                                                                                        |
-| GitHub `401` 或 `Reconnect GitHub in your DM.`                                                         | 回同一個 DM 執行 `/pi-login github`，等確認後重新提出工作。還是出現 `GitHub access unavailable` 的話，請管理員確認 egress 是否開通。                                                                                                                                                    |
+| GitHub `401` 或 `Reconnect GitHub in your DM.`                                                         | 回同一個 DM 執行 `/pi-login github`，等確認後重新提出工作。還是出現 `GitHub access unavailable` 的話，請管理員確認 OpenConnector 是否支援 Git over HTTPS。                                                                                                                              |
 | `Personal GitHub access is only available in your verified DM.`                                        | 改到你本人和 mikan 的一對一 DM。頻道、群組 DM 及外部程式代發的訊息不能取得個人 GitHub 權限。                                                                                                                                                                                            |
 | `GitHub could not find this (404)`                                                                     | 先確認名稱，以及你連結的帳號在 GitHub 上看得到它。GitHub 對「不存在、你看不到、App 碰不到」回的是同一個結果，mikan 分不出來。這個訊息不代表要重新登入。                                                                                                                                 |
 | `GitHub refused this request (403)`                                                                    | 連結的帳號可能沒有這項權限，或 repo 已封存、被組織限制。到 GitHub 確認。                                                                                                                                                                                                                |
-| `GitHub is not answering right now.`（503）                                                            | 沒有寫入任何東西，稍後再試。                                                                                                                                                                                                                                                            |
+| `GitHub is not answering right now.`（503）                                                            | 稍後再試。若先前的寫入結果不明，先到 GitHub 核對，未確認前不要重送。                                                                                                                                                                                                                    |
 | `Not supported through sandbox egress.`、重新導向遭拒，或 GitHub `502`                                 | 確認 remote 是正確的 GitHub HTTPS repo，不是 SSH 或其他 host。沒開放的操作改用已支援的工具，或在自己的電腦完成；若可能已寫入，先核對 GitHub 上的結果。                                                                                                                                  |
 | mikan 沒讀到附件，或沒收到它說要傳的檔案                                                               | 在同一個對話重新上傳一份較小、檔名簡單的檔案，再說要處理哪一份。收到輸出檔以前不要當成已送達。若 DM 無法回傳檔案，先請 mikan 留在該 DM 的 workspace，再用 `/pi-desktop` 打開；無法開 desktop 時請管理員協助。                                                                           |
 | 登入頁顯示 `404`、`410`，或顯示連結已過期／用過                                                        | 回原本 DM 重新執行 `/pi-login <服務>`。如果是 `400`、`403` 或 `503`，也用新的個人連結重試一次；持續失敗就請管理員檢查服務，不要把連結或 key 轉貼給他。                                                                                                                                  |

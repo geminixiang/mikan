@@ -8,7 +8,7 @@ status: accepted
 
 ## Context
 
-ADR 0009 left pulling to deployments: mikan compared containers with the local image and never pulled. Deployments configured the mutable `:latest` tag and pulled by hand, if at all. One production deployment ran mikan 1.3.0 on an image pulled three weeks and seven releases earlier, with some offices on an image from four months before; offices failed when they used a browser that only the newer image contained. Each release also rebuilt the image from scratch, so even an unchanged Dockerfile meant a new 940 MB download.
+Originally deployments handled pulls: mikan compared containers with the local image and never pulled. Deployments configured the mutable `:latest` tag and pulled by hand, if at all. One production deployment ran mikan 1.3.0 on an image pulled three weeks and seven releases earlier, with some offices on an image from four months before; offices failed when they used a browser that only the newer image contained. Each release also rebuilt the image from scratch, so even an unchanged Dockerfile meant a new 940 MB download.
 
 ## Decision
 
@@ -29,4 +29,3 @@ ADR 0009 left pulling to deployments: mikan compared containers with the local i
 - A daemon start contacts the registry once. On a host without registry access the warning repeats on each start.
 - A version with no published image, such as a build from an unreleased commit, fails to create new offices until it is given `oci:<image>`.
 - Offices that never start again keep their container and its image until removed.
-- Point 5 of ADR 0009, that mikan never pulls, no longer holds.

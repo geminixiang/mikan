@@ -40,7 +40,7 @@ E2E tests (`npm run test:e2e`, `npm run test:e2e:slack`) hit real platforms and 
 
 ## Architecture
 
-[Architecture overview](docs/architecture.md) describes the main blocks, data flow, and isolation boundaries. Add tests at the affected boundary when behavior changes. ADRs in `docs/adr/` record consequential decisions.
+[Architecture overview](docs/architecture.md) describes the main blocks, data flow, and isolation boundaries. Add tests at the affected boundary when behavior changes. Use the [current decision index](docs/adr/README.md) for rationale. When a decision changes, update its callers and remove obsolete instructions rather than leaving conflicting guidance.
 
 ## Design rules
 

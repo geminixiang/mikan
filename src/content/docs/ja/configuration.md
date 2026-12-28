@@ -25,7 +25,7 @@ State と workspace のルートは daemon ユーザーが所有し、group や 
 
 ### Office key
 
-すべての conversation は _office_ であり、その platform とプラットフォームの生の conversation id の組で識別されます。ストレージの path は両者から導出した office key — `v1-<platform>-<readable-id>-<hash>`、たとえば `v1-slack-c0aaaaaa1-1f4b9c0d2e3a5b7c` — を使うため、生の conversation id がたまたま一致する 2 つのプラットフォームが互いの files・settings・認証情報を指すことは決してありません。同じ key が workspace 内の office directory、その state directory、その vault を指します。
+すべての conversation は _office_ であり、その platform とプラットフォームの生の conversation id の組で識別されます。ストレージの path は両者から導出した office key — `v1-<platform>-<readable-id>-<hash>`、たとえば `v1-slack-c0aaaaaa1-1f4b9c0d2e3a5b7c` — を使うため、生の conversation id がたまたま一致する 2 つのプラットフォームが互いの files・settings・認証情報を指すことは決してありません。同じ key が workspace 内の office directory とその state directory を指します。
 
 Office key は生のプラットフォーム id へ逆変換できないため、host は `~/.mikan/office-registry.json` に registry を保持し、各 office の platform と conversation id を記録します。読み出しには `mikan office list` を使ってください。
 
@@ -86,7 +86,7 @@ System One protocol を話す proxy 経由で Jev を使うには、Pi の proxy
 
 ## Skills
 
-workspace の `skills/` と conversation 自身の `skills/` にある skill は、既定ですべて system prompt に列挙されます。global または conversation 設定の `skills` は Pi の resource ルールで skill を有効・無効にし、各 skill のディレクトリを `skills/` ルートからの相対パスで指定します。`!pattern` は glob で除外、`+path` は 1 つを戻し、`-path` は戻されても除外します。workspace skill に対する conversation のエントリがその conversation での状態を決め、なければ global のエントリが適用されます。
+`skills` の対象は各 `skills/` からの相対パスです。`!pattern` は glob で除外し、`+path` は完全一致で復帰、`-path` は復帰したパスも完全一致で除外します。ローカルスキルには会話の設定だけが適用されます。共有スキルには会話で最後に一致したルールを使い、一致しなければ全体設定を使います。
 
 ```json
 { "skills": ["!acme-skills/vendors/**", "+acme-skills/vendors/google-genai"] }

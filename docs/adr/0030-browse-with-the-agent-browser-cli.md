@@ -8,7 +8,7 @@ mikan no longer offers a browser tool. The model browses with the sandbox's `age
 
 ## Context
 
-[docs/research/browser-tool-vs-cli-2026-11.md](../research/browser-tool-vs-cli-2026-11.md) measured three arms on the same runtime and prompt: the tool without its goal loop, bash with the CLI, and bash with Playwright scripts.
+We measured three arms on the same runtime and prompt: the tool without its goal loop, bash with the CLI, and bash with Playwright scripts.
 
 - On a realistic intranet judged by server-side state, the tool succeeded in 27 of 42 runs, the CLI in 34, and Playwright scripts in 36. The tool also used the most tokens.
 - With the CLI, the model reads the CLI's own skill first and follows it: compact `snapshot -i` and a session it names itself, the per-thread isolation the tool existed to provide.
@@ -26,5 +26,5 @@ mikan no longer offers a browser tool. The model browses with the sandbox's `age
 
 - A browser the model starts with the CLI is headless, so it does not appear on the office desktop. Showing it there, and handing a step such as signing in to a person, are left until someone needs them.
 - Nothing in mikan limits how many browsers the model opens; the prompt asks it to reuse and close sessions, and the container's memory limit bounds the damage.
-- Jev is no longer used by any tool except `jev`; Slack auto-reply and DM task intent still use it.
+- Slack auto-reply can still use Jev.
 - A session that called `jev_browser` before the upgrade keeps that call in its history; a new call to the old name fails as an unknown tool.

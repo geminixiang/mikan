@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="540" viewBox="0 0 960 540" role="img" aria-labelledby="title description">
+  <title id="title">Mikan: one office per conversation</title>
+  <desc id="description">Verified events enter the host. The journal admits work and Pi Durable runs it. The outbox delivers to the original destination. Tools reach the office computer through Pi Env and authorized providers through the host. Managed credentials stay outside the computer.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0 L10 5 L0 10Z" fill="#236754"/></marker>
+    <style>
+      text{font:17px sans-serif;fill:#29443d} .head{font:bold 21px sans-serif;fill:#17382f} .tag{font:bold 15px monospace;letter-spacing:2px;fill:#99411b} .path{fill:none;stroke:#236754;stroke-width:3;marker-end:url(#arrow)} .box{fill:#fff;stroke:#c7d5ca;stroke-width:1.5}
+    </style>
+  </defs>
+  <rect width="960" height="540" rx="18" fill="#faf8f1"/>
+  <text x="30" y="40" class="tag">01 / CHAT</text>
+  <text x="30" y="78" class="head">Slack · Discord · Telegram · GitHub (experimental)</text>
+  <text x="930" y="78" text-anchor="end">Original conversation / thread</text>
+  <rect x="18" y="118" width="924" height="250" rx="14" fill="#e1eee6"/>
+  <text x="36" y="151" class="tag">02 / MIKAN HOST</text>
+  <text x="920" y="151" text-anchor="end">Per-office chat history and sessions</text>
+  <g class="box"><rect x="36" y="172" width="244" height="90" rx="10"/><rect x="319" y="172" width="322" height="90" rx="10"/><rect x="680" y="172" width="242" height="90" rx="10"/></g>
+  <g text-anchor="middle">
+    <text x="158" y="206" class="head">Intake + journal</text><text x="158" y="236">Verify sender and route</text>
+    <text x="480" y="206" class="head">Pi Durable</text><text x="480" y="236">Main · thread · periodic run</text>
+    <text x="801" y="206" class="head">Delivery outbox</text><text x="801" y="236">Track confirmation</text>
+    <text x="239" y="324" class="head">Pi Env</text><text x="239" y="349">Commands and files</text>
+    <text x="719" y="324" class="head">Vault + host relay</text><text x="719" y="349">Scoped access for admitted work</text>
+  </g>
+  <g class="path"><path d="M158 90V166"/><path d="M280 217H313"/><path d="M641 217H674"/><path d="M801 166V92"/><path d="M480 262V285H239V302"/><path d="M480 262V285H719V302"/><path d="M239 358V392"/><path d="M719 358V392"/></g>
+  <rect class="box" x="18" y="398" width="444" height="124" rx="12"/><rect class="box" x="498" y="398" width="444" height="124" rx="12"/>
+  <text class="tag" x="36" y="428">03 / OFFICE COMPUTER</text><text x="36" y="464" class="head">Persistent OCI sandbox</text><text x="36" y="495">Own workspace · shared guidance read-only</text>
+  <text class="tag" x="516" y="428">04 / OPTIONAL INTEGRATIONS</text><text x="516" y="464" class="head">OpenConnector → providers</text><text x="516" y="495">Personal DM access or bound team access</text>
+</svg>

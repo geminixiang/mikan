@@ -70,12 +70,12 @@ npm run test:e2e:slack
 - Thread session の分離。
 - Busy-queue のキュー済みメッセージ配信。
 - bot-to-bot loop observation と、bot 由来の mention が実行を開始しないこと。
-- one-shot event delivery と、event anchor の thread が fork session を継続すること。
+- 単発イベントの配信と、その返信スレッドでのメンション
 - delta のみを追加するネイティブ streaming append。
 - response source のリンクの Block Kit rendering と、`msg_too_long` の継続メッセージが thread 内に留まること。
 - reply 待ちヘルパー自体の self-test。
 
-ローカル E2E に必要な変数は 4 つだけです：`SLACK_QA_USER_TOKEN`、`SLACK_QA_CHANNEL_ID`、`SLACK_QA_BOT_USER_ID`、`SLACK_BOT_TOKEN`。working directory は、既定でリポジトリ root 配下の `.workspace/mikan-workspace` になります。`SLACK_QA_WORKING_DIR` で上書きできます。conversation の履歴を読む scenario は、自分で office key を解決します。daemon が書き込むのは生の channel id 配下ではなく、`<workspace>/v1-slack-<channel>-<digest>/` 配下です。
+ローカル E2E に必要な変数は 4 つだけです：`SLACK_QA_USER_TOKEN`、`SLACK_QA_CHANNEL_ID`、`SLACK_QA_BOT_USER_ID`、`SLACK_BOT_TOKEN`。working directory は、既定でリポジトリ root 配下の `.workspace/mikan-workspace` になります。`SLACK_QA_WORKING_DIR` で上書きできます。履歴は workspace ではなく `~/.mikan/conversations/<officeKey>/log.jsonl` を読むため、テスト用デーモンと同じ HOME を使います。
 
 ### テスト用 daemon
 
@@ -105,17 +105,19 @@ deploy または config change のたびにこれらのテストを実行しま�
 チェックリストを番号付けするためのもので、自動化された `e2e/slack` scenario 内の `S-0xx` の id とは
 無関係です。両者を対応付けないでください。
 
+この確認では `/pi-auto-reply off` にします。sandbox のコマンドは確認なしでファイルを変更できるため、使い捨てのファイルとダミーの秘密情報だけを使います。
+
 | ID    | 動作                                               | 期待結果                                       |
 | ----- | -------------------------------------------------- | ---------------------------------------------- |
 | S-001 | DM mikan: `hello`                                  | mikan が正常に返信                             |
 | S-002 | Channel: `@mikan hello`                            | mikan だけが返信                               |
 | S-003 | channel に mention なしのメッセージを送る          | bot は返信しない                               |
-| S-004 | thread 内で bot に返信                             | Bot が同じ thread で返信                       |
+| S-004 | スレッドで `@mikan` をメンション                   | Bot が同じ thread で返信                       |
 | S-005 | mikan に短い指令/タスクを実行させる                | タスクが完了し結果を報告                       |
 | S-006 | mikan 実行中に `stop` を送る                       | 実行中タスクが停止、または停止済みと報告       |
 | S-007 | 小さなテキストファイルをアップロードして要約を依頼 | Bot がファイルを処理、または未対応を明確に説明 |
 | S-008 | 後続の bot メッセージを観察                        | reply loop が発生しない                        |
-| S-009 | one-shot event file を作成                         | mikan が reminder を Slack に送信              |
+| S-009 | テスト用の目印を含むテキストファイルをアップロード | 要約と目印が返る                               |
 
 ## Mikan Bot テストケース
 
@@ -126,7 +128,7 @@ deploy または config change のたびにこれらのテストを実行しま�
 | M-001 | DM mikan: `hello`                         | mikan が返信               |
 | M-002 | Channel: `@mikan hello`                   | mikan が返信               |
 | M-003 | Channel message without mention           | mikan は返信しない         |
-| M-004 | thread 内で mikan に返信                  | mikan が同じ thread で返信 |
+| M-004 | スレッドで `@mikan` をメンション          | mikan が同じ thread で返信 |
 | M-005 | 2 つの異なるトピックの独立 threads を開始 | Sessions が分離を維持      |
 
 ### Agent と Tool 動作

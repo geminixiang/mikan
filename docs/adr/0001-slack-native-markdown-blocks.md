@@ -10,4 +10,4 @@ The Slack adapter renders response-source prose as native `{type: "markdown"}` B
 
 ## Consequences
 
-Markdown pipe tables are not rendered by the markdown block, so they are extracted and rendered as native `table` blocks; prose over 12k characters is split at paragraph boundaries. The model is instructed to write standard GFM only (see the Response source term in CONTEXT.md); legacy `<url|label>` links are converted to `[label](url)` by a compatibility pass that can be deleted once no producer emits them.
+Markdown pipe tables are not rendered by the markdown block, so they are extracted and rendered as native `table` blocks; prose over 12k characters is split at paragraph boundaries. The model is instructed to write standard GFM only; legacy `<url|label>` links are converted to standard Markdown links by a compatibility pass that can be deleted once no producer emits them.

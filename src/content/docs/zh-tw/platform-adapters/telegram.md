@@ -41,7 +41,7 @@ Adapter 處理：
 
 回應使用 Telegram HTML mode。支援的格式包括 `<b>`、`<i>`、`<code>`、`<pre>` 與 `<a href="...">`。若 Telegram 拒絕產生的 markup，mikan 會使用 escaped HTML 重試。Responder 也支援 typing status、message edits、reply targets 與檔案上傳。
 
-收到的 photos 與 documents 會透過 Telegram file API，以其他 adapter 共用的同一個 helper，用 `<timestamp>_<sanitized-name>` 下載到該對話 office 的 `attachments/` 目錄。Voice、audio、video、stickers 與 polls 等其他 media types 不會當成同等的 inbound attachments 處理。
+收到的 photos 與 documents 會透過 Telegram file API，以其他 adapter 共用的同一個 helper，用 `attachment-<uuid>-<index>-<sanitized-name>` 下載到該對話 office 的 `/workspace` 目錄。Voice、audio、video、stickers 與 polls 等其他 media types 不會當成同等的 inbound attachments 處理。
 
 ## Stop 行為
 

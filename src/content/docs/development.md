@@ -74,7 +74,7 @@ HOME="$HOME/mikan-dev" ./dist/main.js --sandbox=oci /path/to/workspace
 
 At least one complete platform credential set is still required for normal bot mode.
 
-Conversation directories in that workspace are named by office key, not by raw platform id. `HOME="$HOME/mikan-dev" ./dist/main.js office list` prints the registry — which platform and raw conversation id each office belongs to — plus any migration still pending.
+Conversation directories in that workspace are named by office key, not by raw platform id. `HOME="$HOME/mikan-dev" ./dist/main.js office list` prints the registry — which platform and raw conversation id each office belongs to.
 
 ## End-to-end tests
 
@@ -85,4 +85,4 @@ npm run test:e2e          # all configured platforms
 npm run test:e2e:slack    # Slack only
 ```
 
-Slack E2E requires `SLACK_QA_USER_TOKEN`, `SLACK_QA_CHANNEL_ID`, and `SLACK_QA_BOT_USER_ID` in a dedicated test workspace. `SLACK_QA_WORKING_DIR` and `SLACK_QA_EVENTS_DIR` override the workspace and events directory the suite watches; both default under `.workspace/` in the repo. See the [Slack QA test plan](/slack-qa-test-plan/) for setup and safety guidance.
+Use an approved, dedicated Slack test workspace and the same test HOME as the daemon. See the [Slack QA](/slack-qa-test-plan/).

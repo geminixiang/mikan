@@ -4,13 +4,13 @@ status: accepted
 
 # Suggested replies
 
-A reply may end with one or two lines starting with `↳`: what the person would most likely send next, in their words. mikan takes those lines off the final answer and hands them to the platform adapter as `suggestions`. Slack shows them as buttons under the reply; a tap sends the line as the tapping person's message. Other adapters show the reply without the lines.
+A reply may end with one or two lines starting with `↳`: what the person would most likely send next, in their words. mikan takes those lines off the final answer and hands them to the platform adapter as `suggestions`. Slack and Telegram show them as buttons under the reply; a tap sends the line as the tapping person's message. Other adapters show the reply without the lines.
 
 ## Context
 
 The owner wanted the agent to offer, after a reply, the one or two things a person would most likely say next, so they tap instead of typing. `slack_blockkit` could do that and never did: with the tool available and the prompt as it was, no model offered a suggestion in sixty runs.
 
-[docs/research/reply-suggestions-2026-11.md](../research/reply-suggestions-2026-11.md) has the reference design, the candidates, the measurements, and the acceptance eval. What they established:
+The comparison of a separate tool call with a reply convention showed:
 
 - A prompt section that tells the model to call the tool gets suggestions from the strongest model always and from the others on under half the replies, and costs a second model request and a second message per reply.
 - A convention in the reply text is used more often on every model that does not already always use the tool, in one request.
@@ -21,11 +21,11 @@ The owner wanted the agent to offer, after a reply, the one or two things a pers
 
 - **Convention.** `src/harness/suggestions.ts` owns the mark, the limit of two, the prompt section, and `splitSuggestions`. The parser removes the trailing run of lines that start with the mark, drops empty ones, and keeps the first two. A marked line anywhere else stays text. A reply that is only marked lines is left as the model wrote it, so a reply is never blanked.
 - **No judgement in the core.** The core does not decide whether suggestions fit a reply. It never drops them because the reply ends in a question or for any other reason about content.
-- **Prompt.** The section is the last wording in the research doc's table, appended at the end of the system prompt, where it was measured. It is included only when the adapter reports `showsSuggestedReplies` in its `MessagingInfo`. Slack reports it. The prompt of every other platform is unchanged to the byte.
+- **Prompt.** The section is included only when the adapter reports `showsSuggestedReplies` in its `MessagingInfo`. Slack and Telegram report it.
 - **Seam.** `publishFinalResponse` splits the final text before the trigger signature is appended and passes `suggestions` in `ReplaceResponseOptions`. This happens on every platform, so a model that writes the lines anyway never shows them as text in a final reply.
 - **Renderer.** The progressive renderer gives the suggestions to the write of the last message of a final answer through an optional `withSuggestions` writer the platform supplies. A platform without it is written exactly as before. A final answer that carries suggestions is always written with a message update, also when it only extends a native stream, and is not drawn again when the work ends.
 - **Slack.** `src/adapters/slack/suggested-replies.ts` owns the block ID, the action ID prefix, and Slack's limits. It appends one `actions` block after the blocks `renderSlackBlocks` returns, which stay untouched. A label longer than 75 characters ends in an ellipsis while the button's value holds the whole line; a line longer than a value may be (2,000 characters) gets no button. When the message has no room for another block, or Slack rejects the message with the buttons, the reply is sent without them.
-- **Tap.** A `block_actions` click whose action ID has the prefix becomes a message from the person who clicked: the line is the text the model receives and the text in `log.jsonl`, in the session an ordinary message at that place would reach. Every other click still arrives as `[Slack action] <action_id>: <value>`. After the tap mikan updates the message with the blocks from the click's payload, the suggestions block replaced by a line of context naming the person and the line. A failed update is logged and does not stop the run.
+- **Tap.** A `block_actions` click whose action ID has the prefix becomes a message from the person who clicked: the line is the text the model receives and the text in `log.jsonl`, in the session an ordinary message at that place would reach. After the tap mikan updates the message with the blocks from the click's payload, the suggestions block replaced by a line of context naming the person and the line. A failed update is logged and does not stop the run.
 - **Counting.** The Slack entry for a final reply in `log.jsonl` carries the `suggestions` handed to Slack with it, and the entry for a tap keeps `slackInteraction.actionId`.
 
 ## Options considered
@@ -53,7 +53,6 @@ The owner wanted the agent to offer, after a reply, the one or two things a pers
 - A tap gets no acknowledging reaction: its message has no Slack timestamp to react to.
 - A long reply is continued in a thread under its first message, and the buttons are on the last continuation. A tap there is a message in that thread, so it reaches the thread's session, as a typed reply there would.
 - Two paths send the reply without buttons: Slack's `msg_too_long` fallback, which shortens the first message and continues in the thread, and replies to slash commands, which do not go through the progressive renderer.
-- A subagent inherits its parent's system prompt, section included, and its answer is a tool result, which the core does not parse. Its parent may read `↳` lines there.
 - Telegram shows them as an inline keyboard under the final message, one row per line; a tap becomes the tapping person's message in the session of the run that wrote the reply, and the keyboard is replaced by one button naming who tapped what. A reply keyboard was not used: an edit cannot set one, and its tap is not addressed to the bot in a group. A line over 128 characters gets no button, and a reply whose session name does not fit in a button's 64 bytes of data, such as a scheduled event's, gets none. Telegram's log entries do not record `suggestions`, so the removal count below is Slack's.
 - Discord and GitHub ignore `suggestions`.
 - About 200 lines of production code, 820 characters in every Slack system prompt, and no new tool schema.

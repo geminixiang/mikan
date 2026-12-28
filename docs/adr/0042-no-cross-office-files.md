@@ -4,9 +4,9 @@ status: accepted
 
 # Conversations do not read each other's files
 
-2026-12-24. Supersedes the cross-office read access and the visibility switch in [ADR 0008](0008-office-visibility-replaces-door-policy.md). Every run in a Slack conversation received read-only copies of every public channel's working files. That had three costs:
+2026-12-24. Before this decision, every run in a Slack conversation received read-only copies of every public channel's working files. That had three costs:
 
-- It disabled personal Git in any DM of an installation with one active public channel ([ADR 0040](0040-snapshot-history.md)), although a DM is where a person's own GitHub identity belongs.
+- It disabled personal Git in any DM of an installation with one active public channel, although a DM is where a person's own GitHub identity belongs.
 - Each run mounted a new copy path. The engine treats a changed mount as drift, so the computer was replaced on every turn and installed software was lost.
 - Text written by anyone in a public channel was placed in front of an agent holding someone else's authority, without that person asking for it.
 
