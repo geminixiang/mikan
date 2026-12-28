@@ -49,6 +49,14 @@ const scopeSpies = {
 };
 
 describe("Sentry initialization", () => {
+  test("only an enabled Sentry trace provider may install its ESM loader", () => {
+    const dsn = "https://public@example.invalid/1";
+    expect(createSentryInitOptions().registerEsmLoaderHooks).toBe(false);
+    expect(createSentryInitOptions(undefined, true).registerEsmLoaderHooks).toBe(false);
+    expect(createSentryInitOptions(dsn, true).registerEsmLoaderHooks).toBe(false);
+    expect(createSentryInitOptions(dsn).registerEsmLoaderHooks).toBeUndefined();
+  });
+
   test("keeps gen_ai inputs and outputs off by never declaring dataCollection", () => {
     const options = createSentryInitOptions("https://public@example.invalid/1");
 

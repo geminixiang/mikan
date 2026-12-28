@@ -82,7 +82,7 @@ export function createSentryInitOptions(dsn?: string, customOpenTelemetry = fals
     sendDefaultPii: false,
     tracesSampleRate: customOpenTelemetry ? undefined : readTracesSampleRate(),
     skipOpenTelemetrySetup: customOpenTelemetry,
-    registerEsmLoaderHooks: customOpenTelemetry ? false : undefined,
+    registerEsmLoaderHooks: !dsn || customOpenTelemetry ? false : undefined,
     includeLocalVariables: false,
     enableLogs: true,
     integrations(defaultIntegrations: ReturnType<typeof Sentry.getDefaultIntegrations>) {
