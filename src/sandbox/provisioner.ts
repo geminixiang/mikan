@@ -73,6 +73,7 @@ export class DockerContainerManager {
   ) {
     this.bridges = new SandboxBridges({
       run: this.run,
+      engine: () => this.engine,
       pool: options.networkPool,
       workspaceRoot: options.workspaceRoot,
     });
@@ -142,6 +143,7 @@ export class DockerContainerManager {
     const token = randomUUID();
     const key = `installer-${token}`;
     const network = await this.bridges.ensure(key);
+    const removeBridge = () => this.bridges.removeInstance(key, network);
     try {
       const started = await startInstaller({
         ...options,
@@ -153,15 +155,13 @@ export class DockerContainerManager {
         owner: this.bridges.workspaceOwner,
         isolation: oci.isolation(this.limits),
       });
+      let removal: Promise<void> | undefined;
       return {
         ...started,
-        remove: async () => {
-          await started.remove();
-          await this.bridges.remove(key);
-        },
+        remove: () => (removal ??= started.remove().then(removeBridge)),
       };
     } catch (error) {
-      await this.bridges.remove(key).catch(() => undefined);
+      await removeBridge().catch(() => undefined);
       throw error;
     }
   }

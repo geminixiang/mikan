@@ -230,33 +230,36 @@ class FakeEngine {
           plugins: [{ type: this.cniDriver }],
         });
       }
-      if (!this.networks.has(name)) throw Error("network not found");
-      const key = name.replace(/^mikan-sandbox-net-/, "");
-      const labels = this.bridgeLabels.get(name) ?? {
+      const network = [...this.networks].find((n) => this.networkId(n) === name) ?? name;
+      if (!this.networks.has(network)) throw Error("network not found");
+      const key = network.replace(/^mikan-sandbox-net-/, "");
+      const labels = this.bridgeLabels.get(network) ?? {
         "mikan.managed": "true",
         "mikan.sandbox": "image",
         "mikan.vault-id": key,
       };
       return JSON.stringify({
-        Id: this.networkId(name),
-        Name: name,
+        Id: this.networkId(network),
+        Name: network,
         Driver: this.cniDriver ? undefined : "bridge",
         Labels: labels,
-        Containers: this.foreignEndpoints.has(name) ? { foreign: {} } : {},
-        IPAM: { Config: [{ Subnet: this.subnets.get(name) }] },
+        Containers: this.foreignEndpoints.has(network) ? { foreign: {} } : {},
+        IPAM: { Config: [{ Subnet: this.subnets.get(network) }] },
       });
     }
     if (args[1] === "ls") {
       if (!args.some((a) => a.startsWith("name=^")))
         return lines(
-          [...this.networks].filter((n) =>
-            args
-              .filter((a) => a.startsWith("label="))
-              .every((a) => {
-                const [k, v] = a.slice(6).split("=");
-                return this.bridgeLabels.get(n)?.[k!] === v;
-              }),
-          ),
+          [...this.networks]
+            .filter((n) =>
+              args
+                .filter((a) => a.startsWith("label="))
+                .every((a) => {
+                  const [k, v] = a.slice(6).split("=");
+                  return this.bridgeLabels.get(n)?.[k!] === v;
+                }),
+            )
+            .map((n) => (name === "{{.Name}}\t{{.ID}}" ? `${n}\t${this.networkId(n)}` : n)),
         );
       const wanted = (args.find((arg) => arg.startsWith("name=^")) ?? "").slice(6, -1);
       return lines(this.networks.has(wanted) ? [wanted] : []);

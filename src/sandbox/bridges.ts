@@ -1,13 +1,25 @@
 import { createHash } from "node:crypto";
-import { resolve } from "node:path";
+import { basename, resolve } from "node:path";
 import { bridgeSubnets } from "./bridge-subnets.js";
 import { isRecord } from "../unknown-values.js";
 import * as oci from "./oci.js";
 const prefix = "mikan-sandbox-net-";
 const ownerOf = (root: string) => createHash("sha256").update(resolve(root)).digest("hex");
 const lines = (s: string) => s.trim().split(/\s+/).filter(Boolean);
+function ignoreMissingDockerNetwork(id: string, command: "inspect" | "rm") {
+  const missing = `Error response from daemon: network ${id} not found`;
+  return (error: unknown) => {
+    if (isRecord(error) && error.code === 1 && typeof error.stderr === "string") {
+      const stderr = error.stderr.trim();
+      if (stderr === missing || (command === "rm" && stderr === `${missing}\nexit status 1`))
+        return;
+    }
+    throw error;
+  };
+}
 interface Options {
   run(args: string[]): Promise<{ stdout: string }>;
+  engine(): string;
   pool?: string;
   workspaceRoot?: string;
 }
@@ -74,8 +86,13 @@ export class SandboxBridges {
   async find(key: string) {
     const name = SandboxBridges.networkName(key);
     if (!(await this.list(...oci.nameFilter(name), "--format", "{{.Name}}")).includes(name)) return;
+    return this.inspect(key);
+  }
+  private async inspect(key: string, expectedId?: string) {
+    const name = SandboxBridges.networkName(key);
     const raw: unknown = JSON.parse(
-      (await this.options.run(["network", "inspect", "--format", "{{json .}}", name])).stdout,
+      (await this.options.run(["network", "inspect", "--format", "{{json .}}", expectedId ?? name]))
+        .stdout,
     );
     if (!isRecord(raw)) throw Error("Cannot verify sandbox bridge");
     const labels = raw.Labels ?? raw.labels,
@@ -90,6 +107,7 @@ export class SandboxBridges {
     if (
       (raw.Name ?? raw.name) !== name ||
       !validId ||
+      (expectedId !== undefined && id !== expectedId) ||
       (driver === undefined ? !(await this.nativeBridge(name, id)) : driver !== "bridge")
     )
       throw unverified("bridge metadata");
@@ -156,6 +174,22 @@ export class SandboxBridges {
     const bridge = await this.find(key);
     if (bridge) await this.options.run(["network", "rm", bridge.id]);
   }
+  private get isDocker() {
+    return basename(this.options.engine()) === "docker";
+  }
+  async removeInstance(key: string, id: string) {
+    const bridge = this.isDocker ? await this.inspectDockerInstance(key, id) : await this.find(key);
+    if (bridge?.id === id) await this.removeVerified(id);
+  }
+  private async inspectDockerInstance(key: string, id: string | undefined) {
+    if (!oci.isInstanceId(id)) throw Error("Cannot verify listed sandbox bridge ID");
+    return this.inspect(key, id).catch(ignoreMissingDockerNetwork(id, "inspect"));
+  }
+  private async removeVerified(id: string) {
+    const args = ["network", "rm", id];
+    if (this.isDocker) await this.options.run(args).catch(ignoreMissingDockerNetwork(id, "rm"));
+    else await this.options.run(args);
+  }
   bindWorkspace(root: string) {
     const path = resolve(root);
     if (this.root && this.root !== path) throw Error("Sandbox workspace changed");
@@ -163,14 +197,20 @@ export class SandboxBridges {
   }
   async reconcile(hasContainer: (key: string) => Promise<boolean>) {
     const owner = this.workspaceOwner;
-    const names = await this.list(...oci.managedFilters(owner), "--format", "{{.Name}}");
-    for (const name of names) {
+    const docker = this.isDocker;
+    const { stdout } = await this.options.run([
+      "network",
+      "ls",
+      ...oci.managedFilters(owner),
+      ...(docker ? ["--no-trunc", "--format", "{{.Name}}\t{{.ID}}"] : ["--format", "{{.Name}}"]),
+    ]);
+    for (const entry of docker ? stdout.trim().split("\n") : lines(stdout)) {
+      const [name = "", id] = entry.trim().split("\t");
       if (!name.startsWith(prefix)) continue;
       const key = name.slice(prefix.length);
       if (!/^[\w.-]+$/.test(key) || (await hasContainer(key))) continue;
-      const bridge = await this.find(key);
-      if (bridge?.owner === owner && bridge.empty)
-        await this.options.run(["network", "rm", bridge.id]);
+      const bridge = docker ? await this.inspectDockerInstance(key, id) : await this.find(key);
+      if (bridge?.owner === owner && bridge.empty) await this.removeVerified(bridge.id);
     }
   }
 }
