@@ -378,7 +378,8 @@ async function handleSessionMessageRequest(
     },
   );
 
-  json(res, 202, { ok: true, accepted: true, revision });
+  res.setHeader("Mikan-Submission-Revision", revision);
+  json(res, 202, { ok: true, accepted: true });
 }
 
 function reportSessionError(

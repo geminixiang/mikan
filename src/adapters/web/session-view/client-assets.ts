@@ -135,10 +135,10 @@ export const sessionViewScript = `
           textarea.value = '';
           textarea.style.height = 'auto';
         }
-        if (payload.revision > revision) {
-          if (staleFailure && composerStatus) composerStatus.textContent = '';
-        staleFailure = false;
-        revision = payload.revision;
+        const accepted = Number(response.headers.get('Mikan-Submission-Revision'));
+        if (accepted > revision) {
+          staleFailure = false;
+          revision = accepted;
           composerStatus.textContent = 'Thinking…';
           setRunning(true);
         }

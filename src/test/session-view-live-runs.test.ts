@@ -256,9 +256,11 @@ test("a reconnect sees the accepted submission until dispatch settles, even with
   try {
     const first = await send(submissionId);
     expect(first.status).toBe(202);
-    expect(await first.json()).toMatchObject({ revision: 1 });
+    expect(first.headers.get("Mikan-Submission-Revision")).toBe("1");
+    expect(await first.json()).toEqual({ ok: true, accepted: true });
     const retry = await send(submissionId);
-    expect(await retry.json()).toMatchObject({ revision: 1 });
+    expect(retry.headers.get("Mikan-Submission-Revision")).toBe("1");
+    expect(await retry.json()).toEqual({ ok: true, accepted: true });
     await expect.poll(() => dispatched.length).toBe(1);
     const stream = await readSessionStream(base, token, true);
     try {
@@ -310,7 +312,8 @@ test("a failed submission notifies another live link without sharing the sender'
   try {
     await stream.readUntil((seen) => seen.some((frame) => frame.type === "snapshot"));
     const receipt = await send("ab".repeat(16));
-    expect(await receipt.json()).toMatchObject({ revision: 1 });
+    expect(receipt.headers.get("Mikan-Submission-Revision")).toBe("1");
+    expect(await receipt.json()).toEqual({ ok: true, accepted: true });
     await expect.poll(() => dispatched.length).toBe(1);
     reject(new Error("internal failure detail"));
     const frames = await stream.readUntil((seen) => seen.some((frame) => frame.type === "error"));

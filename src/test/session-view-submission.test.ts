@@ -2,6 +2,13 @@ import { runInNewContext } from "node:vm";
 import { expect, test, vi } from "vitest";
 import { sessionViewScript } from "../adapters/web/session-view/client-assets.js";
 
+function accepted(revision: number) {
+  return Response.json(
+    { ok: true, accepted: true },
+    { status: 202, headers: { "Mikan-Submission-Revision": String(revision) } },
+  );
+}
+
 function openComposer() {
   const text = "Send this once";
   const textarea = Object.assign(new EventTarget(), { value: text, style: {} });
@@ -55,7 +62,7 @@ test("a second submit while the first POST is pending cannot send another occurr
   composer.submit();
   const disabledWhilePending = composer.button.disabled;
   composer.submit();
-  composer.completePost(Response.json({ ok: true, revision: 1 }, { status: 202 }));
+  composer.completePost(accepted(1));
 
   expect(composer.fetch).toHaveBeenCalledTimes(1);
   expect(disabledWhilePending).toBe(true);
@@ -75,7 +82,7 @@ test.each([
     composer.submit();
     composer.textarea.value = "second";
     composer.textarea.dispatchEvent(new Event("input"));
-    composer.completePost(Response.json({ ok, error: message, revision: 1 }, { status }));
+    composer.completePost(ok ? accepted(1) : Response.json({ ok, error: message }, { status }));
 
     await vi.waitFor(() => expect(composer.status.textContent).toBe(message));
     expect(composer.textarea.value).toBe("second");
@@ -103,7 +110,7 @@ test("acknowledging a submission keeps an identical draft retyped while pending"
     composer.textarea.value = next;
     composer.textarea.dispatchEvent(new Event("input"));
   }
-  composer.completePost(Response.json({ ok: true, revision: 1 }, { status: 202 }));
+  composer.completePost(accepted(1));
   await vi.waitFor(() => expect(composer.status.textContent).toBe("Thinking…"));
   expect(composer.textarea.value).toBe("ping");
   expect(composer.fetch).toHaveBeenCalledTimes(1);
@@ -117,7 +124,7 @@ test.each([
   composer.submit();
   composer.send({ type: "status", running: true, revision: 1 });
   composer.send({ ...event, revision: 1 });
-  composer.completePost(Response.json({ ok: true, revision: 1 }, { status: 202 }));
+  composer.completePost(accepted(1));
   await vi.waitFor(() => expect(composer.textarea.value).toBe(""));
   composer.textarea.value = "next";
   composer.textarea.dispatchEvent(new Event("input"));
@@ -138,9 +145,7 @@ test.each([false, true])(
       composer.textarea.value = "updated";
       composer.textarea.dispatchEvent(new Event("input"));
     }
-    composer.fetch.mockResolvedValueOnce(
-      Response.json({ ok: true, revision: edited ? 2 : 1 }, { status: 202 }),
-    );
+    composer.fetch.mockResolvedValueOnce(accepted(edited ? 2 : 1));
     composer.submit();
     await vi.waitFor(() => expect(composer.textarea.value).toBe(""));
     const ids = composer.fetch.mock.calls.map(
@@ -167,7 +172,7 @@ test("after an offline submission the first successful retry stays busy until th
   composer.completePost(Promise.reject(new Error("offline")));
   await vi.waitFor(() => expect(composer.status.textContent).toBe("offline"));
   composer.send({ type: "snapshot", running: false, revision: 0 });
-  composer.fetch.mockResolvedValueOnce(Response.json({ ok: true, revision: 1 }, { status: 202 }));
+  composer.fetch.mockResolvedValueOnce(accepted(1));
   composer.submit();
   await vi.waitFor(() => expect(composer.textarea.value).toBe(""));
   composer.send({ type: "status", running: false, revision: 0 });
@@ -191,7 +196,7 @@ test.each([true, false])(
       entryCount: 2,
     };
     if (!early) composer.send(snapshot);
-    composer.completePost(Response.json({ ok: true, revision: 1 }, { status: 202 }));
+    composer.completePost(accepted(1));
     await vi.waitFor(() => expect(composer.textarea.value).toBe(""));
     if (early) composer.send(snapshot);
     composer.textarea.value = "next";
@@ -216,7 +221,7 @@ test.each([true, false])(
       composer.send(snapshot);
       expect(composer.status.textContent).toBe("Sending…");
     }
-    composer.completePost(Response.json({ ok: true, revision: 1 }, { status: 202 }));
+    composer.completePost(accepted(1));
     await vi.waitFor(() => expect(composer.textarea.value).toBe(""));
     if (early) composer.send(snapshot);
     composer.textarea.value = "next";
@@ -234,7 +239,7 @@ test.each([true, false])(
 test("a queued failure from another link is visible without unlocking the newer submission", async () => {
   const composer = openComposer();
   composer.submit();
-  composer.completePost(Response.json({ ok: true, revision: 1 }, { status: 202 }));
+  composer.completePost(accepted(1));
   await vi.waitFor(() => expect(composer.textarea.value).toBe(""));
   composer.textarea.value = "next";
   composer.textarea.dispatchEvent(new Event("input"));
