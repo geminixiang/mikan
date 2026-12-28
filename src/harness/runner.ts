@@ -171,11 +171,12 @@ function freezeToolMetadata<T extends object>(value: T): T {
 function bindSubmissionTools(registrations: readonly ToolRegistration[], current: () => boolean) {
   return Object.freeze(
     registrations.map((tool) => {
-      const { execute, prepareArguments, cancel, ...metadata } = tool;
+      const { execute, prepareArguments, cancel, subject, ...metadata } = tool;
       return Object.freeze({
         ...freezeToolMetadata(structuredClone(metadata)),
         prepareArguments,
         cancel,
+        subject,
         execute: async (...args: Parameters<typeof execute>) => {
           if (!current()) throw new Error("Turn tool registration retired");
           return execute.apply(tool, args);

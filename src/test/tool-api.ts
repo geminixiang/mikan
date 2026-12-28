@@ -39,6 +39,7 @@ function createTestToolApi(options: TestToolOptions = {}): TestToolApi {
   const diagnostics: ToolDiagnostic[] = [];
   const decoder = new TextDecoder();
   const api: ToolExecutionApi = {
+    caller: "model",
     taskId: (options.taskId ?? 1) as TaskId,
     now: () => Date.now(),
     conversationId: ROOT_CONVERSATION_ID,

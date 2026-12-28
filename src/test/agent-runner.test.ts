@@ -298,6 +298,8 @@ describe("PiAgentWrapper.run", () => {
       const tools = prompt.mock.calls[0]![1]?.tools;
       expect(tools?.length).toBeGreaterThan(0);
       expect(Object.isFrozen(tools)).toBe(true);
+      const write = tools?.find((tool) => tool.name === "write");
+      expect(write?.subject?.({ path: "notes.md", content: "body" })).toEqual({ path: "notes.md" });
       const retained = tools!.find((t) => t.name === "react")!;
       let refusal: unknown;
       faux.setResponses([

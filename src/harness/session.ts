@@ -29,6 +29,7 @@ import {
   wrapTool,
   type CompactionStatus,
   type Conversation,
+  type ConversationAbortResult,
   type ConversationId,
   type ConversationView,
   type ConversationWatch,
@@ -180,7 +181,7 @@ export class MikanAgentSession {
   private runActive = false;
   private runAborted = false;
   private runningConversation: Conversation | undefined;
-  private cancellation: Promise<void> | undefined;
+  private cancellation: Promise<ConversationAbortResult | void> | undefined;
   private cancellationError: unknown;
   private deadlineTimer: ReturnType<typeof setTimeout> | undefined;
   private deadlineNotification: Promise<void> | undefined;

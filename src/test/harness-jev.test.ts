@@ -116,14 +116,14 @@ describe("evaluateWithJev", () => {
     expect(result.usage).toEqual({
       inputTokens: 1000,
       outputTokens: 0,
-      cost: expect.closeTo(0.000042, 12),
+      cost: expect.closeTo(0.000021, 12),
     });
     expect(recordJevOutcomeMock).toHaveBeenCalledWith({
       caller: "jev_tool",
       status: "ok",
       inputTokens: 1000,
       outputTokens: 0,
-      costUsd: expect.closeTo(0.000042, 12),
+      costUsd: expect.closeTo(0.000021, 12),
       durationMs: expect.any(Number),
     });
   });

@@ -13,11 +13,15 @@ change in a minor release.
 
 ### Changed
 
+- Updated the Pi and Chord runtime packages to 1.12.0. Keep the host and its bundled Linux sandbox helper together. The minimum Node.js version remains 24.15.0.
+
 - Team tools are selected per admitted turn rather than carried on chat messages. Scheduled and private work keep independent tool policies.
 
 - Platform registration, personal account startup and CLI file handling now live with the modules that own their resources. No new configuration or data migration is required.
 
 ### Fixed
+
+- Code Mode uses the redacted output stream for nested shell results when secret masking is active. File tool subjects mask configured secret values as well.
 
 - A cancelled attachment or image tool no longer starts delivery if the Pi deadline expires during file I/O. A transfer already started is not retried or recalled.
 

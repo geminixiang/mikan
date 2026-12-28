@@ -80,6 +80,7 @@ function redactingApi(
   return {
     api: {
       ...api,
+      outputWindow: undefined,
       retainedOutput: () => {
         flush();
         return api.retainedOutput();
@@ -103,6 +104,20 @@ function redactingApi(
 }
 
 export function withSecretRedaction(tool: ToolRegistration): ToolRegistration {
+  const subject = tool.subject?.bind(tool);
+  if (subject) {
+    tool.subject = (...args) => {
+      const data = subject(...args);
+      const secrets = collectSecretEntries();
+      if (!secrets.length) return data;
+      return Object.fromEntries(
+        Object.entries(data).map(([key, value]) => [
+          redactSecrets(key, secrets),
+          redactValue(value, secrets),
+        ]),
+      );
+    };
+  }
   const original = tool.execute.bind(tool);
   tool.execute = async (args, api, context) => {
     const secrets = collectSecretEntries();
