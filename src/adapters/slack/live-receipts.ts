@@ -644,7 +644,7 @@ function installReceiptListeners(options: ReceiptListeners) {
       {
         thread,
         text,
-        offerInstall:
+        prepareInstallOffer:
           fromOwner && files?.length === 0
             ? approvals?.offer({
                 installation,

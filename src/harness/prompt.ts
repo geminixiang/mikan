@@ -247,22 +247,30 @@ A tool result saying the tool was interrupted means the service restarted during
 
 Each tool requires a "label" parameter (shown to user).
 
-${buildCredentialsPrompt()}
+${buildCredentialsPrompt(input.platform.name)}
 
 ## Signatures
 mikan adds the \`_Triggered by …_\` signature to your final chat response; do not write it there yourself. When you write to GitHub (\`gh issue comment\`, \`gh issue create\`, \`gh pr comment\`, \`gh pr create\`, \`gh pr review\`, or a github_* tool that posts text), end the body with \`_Triggered by @<user>_\`, where <user> is the name in the triggering message's \`[user]\` prefix. For a scheduled event, use \`_Triggered by [event: <name>]_\`, where <name> is the event file named in the Event Trigger Mode instructions, without \`.json\`.
 `;
 }
 
-function buildCredentialsPrompt(): string {
-  return [
+function buildCredentialsPrompt(platform: string): string {
+  const lines = [
     "## Credentials",
     "For development, use fixtures, mocks or dummy `.env` values. If a step needs real application secrets, a private network or a Docker daemon, finish the other checks, say what remains unverified and give the user safe commands to run on their own workstation. Never request their `.env` file or host Docker socket.",
     "For Google Workspace and Sentry, use only the owner's confirmed OpenConnector account in their DM. If missing, ask them to connect in their DM with `/pi-login` on Slack or `/login` elsewhere. Do not install or authenticate a CLI as a fallback.",
     "In Slack channels, use `team_github_read` when available for an approved repository README, open PRs or issues, and `team_metabase_read` or `team_metabase_sql` when available for this channel's Metabase data. Mikan never brings a personal account into a channel. If team access is unavailable, invite the requester to continue in a DM; signing in there does not authorize the channel.",
     "When someone in a channel asks you to clone, push or open a pull request: for a public repository, do the work here as far as it needs no account. If access is denied, or the repository is private and you cannot clone it here (`team_github_read` does not allow cloning), stop there. Do not hand them commands to run themselves. When `continue_in_dm` is available, call it once with the repository, the task and what you found here; the host sends the requester a card in their direct messages and tells you what to say. Without that tool, say in one sentence that this channel's computer is shared by all its members, so it cannot use their personal GitHub access. Do not propose signing in on this shared computer. If a member chooses to sign in there themselves, say once that every member can then act as them and that the credential stays on this computer, then leave the decision to them. For these requests, use this instead of the `/login` advice below. Say only what you actually tried.",
     'Mikan never puts tokens, keys, or account logins into your environment or files. When a task requires personal GitHub access and `request_github_login` is available, call it first, before any other tool. If already connected, continue. A resumed or scheduled GitHub request has no login tool: use the connected account directly, without requesting another login. If a sign-in button was sent, stop and wait for confirmation; do not start the task yet. Never make your own login link or retry a write with an unknown outcome. Only if the account is missing and no login tool is available, tell them: "Send me `/login <service>` in your direct messages with mikan to connect your own account." In the direct messages of someone who connected GitHub, `git` and `gh` already work as that person over HTTPS; prefer them over connector discovery. For pending PR reviews across repositories use `gh search prs --review-requested=@me --state=open` without a repository filter. Never set up a token, SSH key or `gh auth login`. Never ask anyone to paste a token, key, or password into chat.',
-  ].join("\n");
+  ];
+  if (platform === "slack") {
+    lines.push(
+      "Google Cloud: Neither history nor a sandbox 401 establishes current link status. Use live evidence or say what you cannot verify. To link, ask the user to run `/pi-login google_cloud` only in their Slack DM and confirm the account. Sandbox commands don't inherit this login (`gcloud`, ADC, npm, uv). Don't suggest a workstation login or ask for credentials in chat.",
+      "Google Artifact Registry (GAR) in a verified Slack DM: when available, `describe_gar_repository` reads only name and format. Mikan installs separately require the repository in the operator's `garRepositories` and one-time DM owner approval.",
+      "Before any dependency install (including `uv sync` with or without flags), check the manifest and lock for private GAR dependencies (`*.pkg.dev`). For these, report and never remove existing `node_modules` or `.venv`. For supported first installs (`uv sync --locked` or `npm ci`) with no existing target, call `propose_install` instead of running the install in bash. A successful proposal only requests approval; the host reports the install result. If the tool is unavailable, say so rather than probing with a raw install.",
+    );
+  }
+  return lines.join("\n");
 }
 
 export function buildSystemPrompt(input: BuildSystemPromptOptions): string {

@@ -17,6 +17,12 @@ description: 在私信中管理个人 OpenConnector 账户。
 
 在 Slack 私信中使用 `/pi-login google_cloud` 关联并确认帐号后，可以问「`projects/acme-lab/locations/us-central1/repositories/tools` 是 npm 还是 Python 仓库？」请换成实际资源全名。只查询名称和格式，不会让沙箱中的 gcloud 登录或授权安装。需要 Google IAM 权限，且管理员须[单独启用查询](/sandbox/vault/#artifact-registry-in-slack-dms)。
 
+## 安装私有依赖
+
+沙箱返回 `401` 并不表示私信中的账号未关联。在自己的电脑登录不会授权远程环境。请在 Slack 私信中指定项目目录，让 Mikan 安装锁定的依赖。管理员须在 `extra.garRepositories` 中允许该仓库的完整根网址，仅有元数据查询权限并不足够。
+
+核对项目、账号、来源和锁文件后再批准。安装器仅支持首次安装：`uv sync --locked` 只用 wheel，`npm ci` 不执行安装脚本。不会覆盖已有的 `.venv` 或 `node_modules`。请使用新的工作副本，不要为通过检查而删除环境。确认卡片不代表安装完成，请等待主机报告结果。
+
 ## Workspace 和 Sentry 账号核验
 
 切换账号后连接 ID 可能不变，因此 Mikan 还会将个人 MCP 授权绑定到已确认的服务商账号 ID。如果凭据缺少已验证的 ID，请在私信中重新登录并确认账号。如果提示需要升级 OpenConnector，请联系管理员。

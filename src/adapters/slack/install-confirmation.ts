@@ -98,9 +98,9 @@ export function installConfirmation<Reviewed extends InstallReview>(
     if (!current()) return;
     await chat.postMessage(reviewMessage(target, text));
   };
-  function offer(route: InstallRoute): NativeDelivery["offerInstall"] {
+  function offer(route: InstallRoute): NativeDelivery["prepareInstallOffer"] {
     if (!host.available()) return;
-    return async (intent, active, originOpen) => {
+    return (intent, active, originOpen) => {
       const target = Object.freeze({ ...route, ...intent });
       const review = host.review(target);
       if (typeof review === "string") throw Error(review);
@@ -109,23 +109,27 @@ export function installConfirmation<Reviewed extends InstallReview>(
       const expected = Object.freeze({ account, generation, label, digest, manifestDigest });
       const summary = reviewText(target, expected);
       const value = randomUUID();
-      const expires = Date.now() + validMs;
-      const sent = await chat.postMessage({
+      const card = {
         ...reviewMessage(target, summary),
         blocks: [
           plainSection(summary),
           actionsBlock(plainButton(confirmLabel, installAction, { value })),
         ],
-      });
-      if (
-        !active() ||
-        !current() ||
-        !confirmedThreadPost(sent, target.channel, target.thread) ||
-        Date.now() >= expires
-      )
-        throw Error("Unconfirmed install review");
-      pending.set(value, { target, expected, message: sent.ts, expires, summary, originOpen });
-      setTimeout(() => pending.delete(value), expires - Date.now()).unref();
+      };
+      return async () => {
+        if (!active() || !current()) throw Error("Inactive install proposal");
+        const expires = Date.now() + validMs;
+        const sent = await chat.postMessage(card);
+        if (
+          !active() ||
+          !current() ||
+          !confirmedThreadPost(sent, target.channel, target.thread) ||
+          Date.now() >= expires
+        )
+          throw Error("Unconfirmed install review");
+        pending.set(value, { target, expected, message: sent.ts, expires, summary, originOpen });
+        setTimeout(() => pending.delete(value), expires - Date.now()).unref();
+      };
     };
   }
   function confirm(

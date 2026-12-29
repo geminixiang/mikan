@@ -11,6 +11,10 @@ change in a minor release.
 
 ## [Unreleased]
 
+### Fixed
+
+- A private install refused before Slack receives a confirmation request no longer hides the DM answer behind an unknown-outcome warning. The agent can correct the proposal without posting a second card.
+
 ## [2.0.0-beta.12]
 
 Prerelease for testing only. Do not deploy to production.

@@ -291,9 +291,9 @@ function installProposal(
   receipt: ActiveReceipt,
   engine: PersonalInvocation,
 ): ToolRegistration[] {
-  const { offerInstall, computer } = receipt;
+  const { prepareInstallOffer, computer } = receipt;
   if (
-    !offerInstall ||
+    !prepareInstallOffer ||
     !computer ||
     !receipt.liveOffice ||
     run.platform !== "slack" ||
@@ -323,19 +323,24 @@ function installProposal(
           directory: args.directory,
           source: args.source,
         });
-        if (!(await computer.verify()) || !active() || receipt.offerInstall !== offerInstall)
+        if (
+          !(await computer.verify()) ||
+          !active() ||
+          receipt.prepareInstallOffer !== prepareInstallOffer
+        )
           throw Error("Inactive proposal");
-        receipt.offerInstall = undefined;
+        const post = prepareInstallOffer(
+          intent,
+          active,
+          receipt.journal.ownsPrivateWork.bind(receipt.journal, run.workId),
+        );
+        receipt.prepareInstallOffer = undefined;
         const text = await registerOnce(
           run,
           task,
           JSON.stringify(["propose_install", intent]),
           async () => {
-            await offerInstall(
-              intent,
-              active,
-              receipt.journal.ownsPrivateWork.bind(receipt.journal, run.workId),
-            );
+            await post();
             return "Confirmation requested; not installed.";
           },
         );
@@ -456,7 +461,7 @@ interface AdmittedReceipt extends ReceiptContext {
   unconfirmed?: string;
   failureFallback?: string;
   githubOrigin?: string;
-  offerInstall?: LiveDelivery["offerInstall"];
+  prepareInstallOffer?: LiveDelivery["prepareInstallOffer"];
   directMessage?: boolean;
   authorized?: () => boolean;
   offerGitHubLogin?: LiveDelivery["offerGitHubLogin"];
@@ -696,7 +701,7 @@ function activeReceipt(
     computer,
     retired,
     reportOrigin: receipt.directMessage ? work.anchor.occurrenceId : receipt.githubOrigin,
-    offerInstall: receipt.directMessage ? receipt.offerInstall : undefined,
+    prepareInstallOffer: receipt.directMessage ? receipt.prepareInstallOffer : undefined,
     liveOffice: receipt.directMessage ? work.anchor.privateOfficeId : undefined,
     reconnect: reconnectSender(receipt, current),
     offerGitHubLogin: receipt.offerGitHubLogin,
@@ -894,7 +899,8 @@ async function admitDmInput(
   return {
     work,
     input,
-    offerInstall: hasAttachments || input.attachments.length ? undefined : delivery.offerInstall,
+    prepareInstallOffer:
+      hasAttachments || input.attachments.length ? undefined : delivery.prepareInstallOffer,
   };
 }
 export function mountLiveReceipts<H, C>(options: LiveReceiptOptions<H, C>) {

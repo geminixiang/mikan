@@ -271,7 +271,7 @@ export type InstallRoute = Readonly<{
   occurrence: string;
 }>;
 export type InstallTarget = InstallRoute &
-  Parameters<NonNullable<NativeDelivery["offerInstall"]>>[0];
+  Parameters<NonNullable<NativeDelivery["prepareInstallOffer"]>>[0];
 export interface InstallReview {
   account: string;
   generation: string;

@@ -7,6 +7,7 @@ import { privateReceiptFixture } from "./fixtures/vault-private-receipt.js";
 import { admittedWorkTools } from "../runtime/live-receipts.js";
 import { personalToolInvocations } from "../sessions/session-store.js";
 import { runTestTool } from "./tool-api.js";
+import { installConfirmation } from "../adapters/slack/install-confirmation.js";
 import { isRecord } from "../unknown-values.js";
 
 const source = "https://us-central1-python.pkg.dev/acme-lab-1234/internal";
@@ -91,7 +92,7 @@ async function fixture(available = true) {
     changeOwner() {
       owner = "two";
     },
-    refuse(text: string) {
+    refuse(text: string | undefined) {
       refusal = text;
     },
     tools: () => tools,
@@ -148,13 +149,45 @@ test("the tool is absent while the host cannot install", async () => {
   const t = await fixture(false);
   expect(t.tools().map((tool) => tool.name)).not.toContain("propose_install");
 });
-test("a refused review reaches the model as a fixed sentence and posts nothing", async () => {
+const existingTarget =
+  ".venv already exists there. Only a first install into a missing directory is supported.";
+test.each(["No confirmed Google Cloud account in this DM.", existingTarget])(
+  "a refused review reaches the model without posting a card or overriding the DM reply: %s",
+  async (reason) => {
+    const t = await fixture();
+    t.refuse(reason);
+    await expect(t.invoke("propose_install", request)).rejects.toThrow(reason);
+    expect(t.f.messages).toEqual([]);
+    await t.f.close("No install was requested.");
+    expect(t.f.messages).toEqual([{ channel: "D1", text: "No install was requested." }]);
+  },
+);
+test("after refusal a corrected proposal can post exactly one card in the same DM turn", async () => {
   const t = await fixture();
-  t.refuse("No confirmed Google Cloud account in this DM.");
-  await expect(t.invoke("propose_install", request)).rejects.toThrow(
-    "No confirmed Google Cloud account in this DM.",
+  t.refuse(existingTarget);
+  await expect(t.invoke("propose_install", request)).rejects.toThrow(existingTarget);
+  t.refuse(undefined);
+  const attempts = await Promise.allSettled(
+    [2, 3].map((task) =>
+      t.invoke("propose_install", { ...request, directory: `apps/other-${task}` }, task),
+    ),
   );
-  expect(t.f.prompts).toHaveLength(0);
+  expect(attempts.filter((attempt) => attempt.status === "fulfilled")).toHaveLength(1);
+  await t.f.close("Please review.");
+  expect(t.f.prompts).toHaveLength(1);
+  expect(t.tap().message.text).toContain("apps/other-");
+  expect(t.f.messages.at(-1)?.text).toBe("Please review.");
+});
+test("a lost install card acknowledgement keeps the unknown outcome and blocks another proposal", async () => {
+  const t = await fixture();
+  t.f.github.loseConfirmation();
+  await expect(t.invoke("propose_install", request)).rejects.toThrow();
+  await expect(
+    t.invoke("propose_install", { ...request, directory: "apps/other" }, 2),
+  ).rejects.toThrow();
+  await t.f.close("Please review.");
+  expect(t.f.prompts).toHaveLength(1);
+  expect(t.f.messages.at(-1)?.text).toContain("I couldn't confirm the outcome.");
 });
 test("the installer receives the review read at the click and reports once in the same thread", async () => {
   const t = await fixture();
@@ -269,4 +302,31 @@ test("a retained Slack listener cannot dispatch after the SQLite journal restart
   await t.f.restart();
   await t.click(original);
   expect(t.dispatch).not.toHaveBeenCalled();
+});
+
+test("a prepared offer cannot post after its receipt retires", async () => {
+  const t = await fixture();
+  const postMessage = vi.fn(async () => ({ ok: true, channel: "D1", ts: "500.000001" }));
+  let active = true;
+  const prepare = installConfirmation(
+    { available: () => true, review: () => t.state, dispatch: t.dispatch },
+    { postMessage },
+    () => true,
+  ).offer({
+    channel: "D1",
+    thread: null,
+    owner: "one",
+    installation: "acme",
+    occurrence: "100.001",
+  });
+  if (!prepare) throw Error("missing offer");
+  const post = prepare(
+    { ...request, manager: "uv" },
+    () => active,
+    () => true,
+  );
+  active = false;
+  await expect(post()).rejects.toThrow();
+  expect(postMessage).not.toHaveBeenCalled();
+  await t.f.close();
 });

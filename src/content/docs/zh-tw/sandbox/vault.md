@@ -17,6 +17,12 @@ description: 在 DM 管理個人的 OpenConnector 帳號。
 
 在 Slack 私訊用 `/pi-login google_cloud` 連結並確認帳號後，可問「`projects/acme-lab/locations/us-central1/repositories/tools` 是 npm 還是 Python 套件庫？」請換成實際資源全名。只會查名稱與格式，不會登入 sandbox 的 gcloud 或授權安裝。須有 Google IAM 權限，並由管理員[另行開放查詢](/sandbox/vault/#artifact-registry-in-slack-dms)。
 
+## 安裝私人依賴
+
+Sandbox 回傳 `401` 不代表私訊帳號未連結，在自己電腦登入也不會讓遠端環境取得授權。請在 Slack 私訊中指定專案目錄，請 Mikan 安裝鎖定的依賴。管理員必須在 `extra.garRepositories` 允許該套件庫的完整根網址，只有中繼資料查詢權限並不足夠。
+
+核對專案、帳號、來源和鎖定檔後再批准。安裝器僅支援首次安裝：`uv sync --locked` 只用 wheel，`npm ci` 不執行安裝腳本。不會覆蓋既有的 `.venv` 或 `node_modules`。請使用全新的工作副本，不要為通過檢查而刪除環境。收到確認卡片不代表已安裝，請等待主機回報結果。
+
 ## Workspace 和 Sentry 帳號驗證
 
 切換帳號後連線 ID 可能不變，因此 Mikan 也會將個人 MCP 授權綁定到已確認的服務供應商帳號 ID。若憑證缺少已驗證的 ID，請在私訊重新登入並確認帳號。若提示需要升級 OpenConnector，請聯絡管理員。

@@ -85,6 +85,12 @@ In your Slack DM, run `/pi-login google_cloud`, check the account and confirm it
 
 Operators: use an authenticated OpenConnector build with verified Google Cloud identities and the scoped read route. On the dedicated `google_cloud` OAuth client, set `extra.garReadRepositories` to one exact HTTPS root per line, without a trailing slash, for example `https://us-central1-npm.pkg.dev/acme-lab/tools`. Leave the list empty to deny all lookups. This is separate from `garRepositories` for downloads. The user needs `artifactregistry.repositories.get` on the resource. Restart Mikan after upgrading the connector.
 
+### Installing private dependencies
+
+A sandbox `401` does not tell you whether your DM account is linked. Signing in on your laptop does not sign in the remote computer. Ask Mikan in your Slack DM to install the locked dependencies in the project directory. The operator must allow the exact repository root in `extra.garRepositories`; metadata access alone is not enough.
+
+Review the project, account, source and lock before approving. The installer supports a first install with `uv sync --locked` (wheels only) or `npm ci` (no install scripts). It cannot replace an existing `.venv` or `node_modules`. Use a fresh checkout rather than deleting an environment to get past the check. A confirmation card is not an installation result. Wait for the host's reply.
+
 ## Link or disconnect in your DM
 
 In your DM, use `/pi-login` on Slack or `/login` on Discord and Telegram. Add `<service>` to connect. Use `/pi-login forget <service>` on Slack or `/login forget <service>` on Discord and Telegram to stop Mikan using that service for you. The connection stays in your team’s OpenConnector; ask the operator if you want it removed. The enrollment link is personal, short-lived, and single-use. Never open someone else’s link. Never paste credentials or login links into chat.
