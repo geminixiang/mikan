@@ -7,6 +7,7 @@ registerHooks({
   },
 });
 
+export { GrammyError } from "grammy";
 export const InputFile = Blob;
 export class Api {
   config = { use() {} };
