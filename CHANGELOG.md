@@ -11,50 +11,47 @@ change in a minor release.
 
 ## [Unreleased]
 
+## [2.0.0-beta.12]
+
+Prerelease for testing only. Do not deploy to production.
+
+### Upgrade and rollback
+
+- **From 1.8:** Before downtime, tell Slack users to resend mentions and DMs sent during the outage once 2.0 starts. Version 1.8 could run the newest mention from the last hour on restart; 2.0 will not. Drain Slack work before stopping 1.8: 2.0 cannot resume it from 1.8 receipts.
+- Drain work, stop writers and verify a matched backup of state, workspace, configuration and OpenConnector (OC). From beta.11, Mikan updates the turn journal automatically. No Mikan account conversion is needed.
+- **From 1.8:** Follow the [manual upgrade guide](https://geminixiang.github.io/upgrade-2.0.0/). Run `mikan migrate` only on 1.8.x. If interrupted, restore the matched backup rather than rerunning in place. Web admin no longer edits installation-wide settings, skills, models or MCP configuration. Edit them on the host; `/admin` manages only the current DM.
+- **From beta.5:** Run the new binary’s `mikan office preflight <workspace-root>` on a matched copy of state and workspace. For `legacy-chat`, follow the [host history cutover](https://geminixiang.github.io/upgrade-2.0.0/#host-history-cutover), then repeat preflight before startup.
+- Workspace and Sentry require the [OC fork](https://github.com/geminixiang/open-connector/commit/a626598983a4a2e32f18be6ae2801e0f91f60c49). Apply migrations through `0029_expected_accounts.sql` and upgrade **every OC worker before starting Mikan**. Older workers can ignore account restrictions. [Verify enforcement](https://geminixiang.github.io/sandbox/vault/#workspace-and-sentry-account-checks), then start Mikan. Sign in again in your DM if the account lacks a verified ID.
+- To roll back, stop writers, preserve new work, reconcile and revoke affected grants, then restore matching backups and binaries together. Leave personal access disabled on older workers.
+
+### Added
+
+- Ask for an approved Artifact Registry repository’s name and format in a verified Slack DM. Use `/pi-login google_cloud` and confirm the account. Operators must configure `extra.garReadRepositories` on a compatible OC build. This grants neither downloads nor a sandbox Cloud login.
+
 ### Changed
 
-- Updated the Pi and Chord runtime packages to 1.12.0. Keep the host and its bundled Linux sandbox helper together. The minimum Node.js version remains 24.15.0.
-
-- Team tools are selected per admitted turn rather than carried on chat messages. Scheduled and private work keep independent tool policies.
-
-- Platform registration, personal account startup and CLI file handling now live with the modules that own their resources. No new configuration or data migration is required.
-
-### Fixed
-
-- Session View warns when an accepted request has no confirmed Pi submission, including after a restart. Retrying the same unresolved submission on the same link returns a conflict instead of silently accepting it again. Check the outcome before sending a new request.
-- Keep Discord replies and edits in their thread and Telegram answers and files in their forum topic. A reconnect can resume unsent private reply parts without resending unconfirmed messages.
-- Slack no longer appends a persistent `...` to drafts. A confirmed stream refusal can fall back to a normal reply, but a lost acknowledgement does not trigger a replacement post.
-
-- Slack messages posted after a Session View turn enters the queue no longer appear early in that turn. Newly recorded DM turns are not imported again when Slack fills in history.
-- Continuing a Slack request in a DM no longer sends duplicate cards on concurrent calls. Pull request reports verify the original account and thread and avoid reposting after an uncertain Slack response.
-- Upgrade preflight now flags a possible missing Git worktree pointer when a surviving administrative record points to a nonempty checkout. Verify the matched backup before repairing it.
-- Manual npm publication now checks release files before publishing, just like the GitHub release workflow.
-
-- Opening Session View or inspecting an office after a restart no longer cancels pending Pi work before recovery can check it. Keeping a viewer open does not suppress cleanup by the next ordinary writer.
-
-- Code Mode uses the redacted output stream for nested shell results when secret masking is active. File tool subjects mask configured secret values as well.
-
-- A cancelled attachment or image tool no longer starts delivery if the Pi deadline expires during file I/O. A transfer already started is not retried or recalled.
-
-- First-time history import registers a session and its messages together. Competing opens no longer replace the winning session, duplicate history or leave orphaned threads. A queued subagent retains its place when a slot is released.
-- Session View preserves drafts edited while submitting, reuses the submission ID for an unchanged manual retry and syncs the timeline on reconnect. Admin points people to their own DM for account setup instead of a retired setup link.
-- Attachment downloads no longer remove an existing file when exclusive creation fails. Slack discards superseded draft overflow and waits for confirmation before recording a complete reply.
-- Startup reports whether a proxy is configured without printing its URL.
-- Stopping during Slack startup no longer resumes intake, starts backfill or leaves a late socket open. Shutdown stops new personal account enrollment before draining accepted work.
-- Failed session opens no longer leave a writer claim behind while another session in the same office is active.
-- File checks release descriptors on failure. Failed vault startup closes partially initialized stores and clears their signing-key copies.
-- Per-run usage now counts one-hour cache writes without carrying earlier activity forward. Unchanged optional reasoning and cache counters no longer appear as new usage.
-
-- A duplicate request now keeps its original result instead of waiting for the conversation to go idle. A later task’s answer no longer goes to the earlier request, and a failed or cancelled submission is not reported as successful.
+- Scope personal Git over HTTPS to one repository and operation on compatible upstream OC. Migration `0028` grants no Git access to existing tokens. Restart Mikan after upgrading OC. Use canonical remotes: redirects are rejected. Channels do not inherit DM accounts or gain private cloning.
+- Update Pi and Chord to 1.12.0. Keep the host and bundled Linux helper together. Node.js 24.15.0 remains the minimum.
 
 ### Security
 
-- Bind Workspace and Sentry access to the provider account confirmed in the DM. [Upgrade OpenConnector first](src/content/docs/sandbox/vault.md#workspace-and-sentry-account-checks). If the issuer cannot confirm the binding, ordinary conversation can continue without personal MCP tools once cleanup is confirmed.
+- Bind Workspace and Sentry grants to the account confirmed in the DM. If verification fails and cleanup is confirmed, ordinary chat can continue without personal MCP tools. Discard unverifiable replies; check the provider before retrying because the action may have succeeded.
+- Select team tools per turn. Queued Metabase reports cannot inherit approval for an edited schedule. Older runs without a recorded definition run without Metabase access.
+- Reject chat commands in Session View. Use the original chat app instead. Keep viewer links private: a link does not verify the sender’s identity.
+- Mask configured secrets in nested Code Mode shell results and file tool subjects. Omit proxy URLs from startup diagnostics.
 
-- Session View rejects chat commands before submission. Send them in the original chat app so they cannot launch a desktop or send a private reply on behalf of the person who created the link.
-- Discard Workspace and Sentry replies when the linked account no longer matches. A discarded reply does not undo a provider action. Check the provider before retrying.
+### Fixed
 
-- Queued Metabase reports cannot inherit approval from a later edit to their schedule. Older queued runs without a recorded definition still run, but without Metabase access.
+- Match each request to its own Pi result. Opening a viewer or inspecting an office no longer cancels pending work before restart recovery. Prevent duplicate history imports on competing session opens.
+- Preserve edits made while submitting in Session View. Flag unknown outcomes even after restart. Retrying the same unresolved submission on the same link returns `409`. Check the outcome before sending a new request.
+- Keep Slack history in turn order, avoid duplicate DM handoff cards and verify the original account and thread before reporting a pull request. Fall back to a normal reply after a confirmed stream refusal, not a lost acknowledgement.
+- Keep Discord replies and edits in their thread and Telegram messages and files in their topic. Resume unsent private reply parts after reconnect without resending unconfirmed parts.
+- Prevent cancelled attachment tools from starting delivery after a timeout during file access. Preserve existing files on download collisions.
+- Flag possible missing Git worktree pointers during preflight. Check the paired backup before repair.
+
+### Known limitations
+
+- Live multi-account access, Slack, Discord and Telegram delivery, and production-scale restore remain unverified on this beta. Restoring files does not undo external actions. Never repeat a write while its outcome is unknown.
 
 ## [2.0.0-beta.11]
 
