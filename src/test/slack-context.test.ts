@@ -199,6 +199,22 @@ describe("respond() — non-threaded", () => {
     expect(bot.updateMessage).toHaveBeenCalledExactlyOnceWith("C001", "T001", "Done...", ["More"]);
   });
 
+  test("appending a closing fence retires buttons even when the visible text stays the same", async () => {
+    const finish = vi.fn();
+    const bot = makeSlackMessagingBot();
+    const responder = createSlackResponder(makeEvent(), bot, {
+      history: { post: (send) => send(), finish },
+    });
+    const source = "```js\nx";
+    const closed = source + "\n```";
+    await responder.replaceResponse(source, { final: true, suggestions: ["More"] });
+    await responder.respond("```");
+    await responder.replaceResponse(closed, { final: true });
+    expect(bot.postMessage).toHaveBeenCalledExactlyOnceWith("C001", closed, undefined, ["More"]);
+    expect(bot.updateMessage).toHaveBeenCalledExactlyOnceWith("C001", "T001", closed);
+    expect(finish).toHaveBeenLastCalledWith(closed, "T001", undefined);
+  });
+
   test("an unchanged final without suggestions removes the visible buttons before logging", async () => {
     const finish = vi.fn();
     const bot = makeSlackMessagingBot();

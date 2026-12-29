@@ -244,7 +244,7 @@ class ProgressiveRenderer {
       async (state) => {
         const sanitized = this.sanitize(text);
         state.source = state.source ? `${state.source}\n${sanitized}` : sanitized;
-        state.suggestions = undefined;
+        this.setSuggestions();
         state.cancelFlush();
         await this.renderView();
         if (state.responseId !== null && this.platform.logIntermediateResponses) {
@@ -264,9 +264,7 @@ class ProgressiveRenderer {
       options?.final ? "finalResponse" : "replaceResponse",
       async (state) => {
         state.source = this.sanitize(text);
-        if (this.showsSuggestions() && !options?.suggestions?.length) state.shown = null;
-        state.suggestions =
-          options?.final && options.suggestions?.length ? options.suggestions : undefined;
+        this.setSuggestions(options?.final ? options.suggestions : undefined);
         if (options?.final) await this.finish(options);
         else await this.show(options);
       },
@@ -293,6 +291,11 @@ class ProgressiveRenderer {
       );
     }, wait);
     this.state.flushTimer.unref?.();
+  }
+
+  private setSuggestions(next?: readonly string[]) {
+    if (this.showsSuggestions() && !next?.length) this.state.shown = null;
+    this.state.suggestions = next?.length ? next : undefined;
   }
 
   private showsSuggestions(): boolean {
