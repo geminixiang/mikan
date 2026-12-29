@@ -72,6 +72,15 @@ export async function enrollmentFlow(root: string, seeds: Seed[]) {
       requireWitness(req.headers.get("authorization") === `Bearer ${admin}`, "host provider setup");
       return oc.fetch(req);
     }
+    if (path === "/openapi.json") {
+      requireWitness(req.headers.get("authorization") === `Bearer ${admin}`, "issuer schema");
+      const schema = { properties: { expectedAccounts: { type: "array" } } };
+      return Response.json({
+        components: {
+          schemas: { RuntimeTokenCreateRequest: schema, RuntimeTokenSummary: schema },
+        },
+      });
+    }
     if (path === "/v1/apps") {
       requireWitness(
         !!bearer && req.headers.get("authorization") === `Bearer ${bearer}`,

@@ -1,3 +1,4 @@
+import { AccountPinRefused } from "./startup-diagnostic.js";
 import type { VerifiedInteraction } from "../identity/types.js";
 import { createHmac, randomUUID } from "node:crypto";
 import { githubComputerBindings, type ComputerAdmission } from "./github-computer-bindings.js";
@@ -463,7 +464,12 @@ async function usage(kernel: Kernel, receipt: Receipt, scope: string) {
   const hint = services?.length
     ? await reconnectHint(kernel, receipt, scope, services, login).catch(() => "")
     : "";
-  return `${status}${hint}\nSend \`${login} <service>\` here to connect your account. Use \`${login} forget <service>\` to stop Mikan using it for you. The connection stays in your team’s OpenConnector unless you ask the operator to remove it.`;
+  const compatibility =
+    !kernel.deployment.accountBindings &&
+    services?.some((service) => requiresPersonalLogin.has(service))
+      ? "\nCannot verify Workspace and Sentry account binding. Ask the operator to check OpenAPI access and the OpenConnector upgrade before linking them."
+      : "";
+  return `${status}${compatibility}${hint}\nSend \`${login} <service>\` here to connect your account. Use \`${login} forget <service>\` to stop Mikan using it for you. The connection stays in your team’s OpenConnector unless you ask the operator to remove it.`;
 }
 function enrollmentCurrent(kernel: Kernel) {
   return !kernel.signal.aborted && kernel.store.current();
@@ -819,7 +825,7 @@ function mountOwnerMcp(kernel: Kernel) {
       store.scopes.existing(owner) === scope;
     const confirmed: Parameters<typeof bindOwnerMcp>[4] = async (apps, checkSignal, check) => {
       if (store.consents.pendingFor(owner)) return;
-      const ids = new Map<string, string | undefined>();
+      const ids = new Map<string, { service: string; accountId: string } | undefined>();
       const managed = new Set(requiresPersonalLogin);
       const deadline = AbortSignal.any([checkSignal, AbortSignal.timeout(10_000)]);
       for (const r of ownerRows()) {
@@ -845,20 +851,27 @@ function mountOwnerMcp(kernel: Kernel) {
             continue;
         } else if (detail.alias !== alias || detail.principal !== principal) continue;
         if (store.row(r.scope, r.family, "confirmed")?.version !== record.version) return;
-        ids.set(id, r.family);
+        ids.set(id, { service: r.family, accountId: principal });
       }
-      return apps
-        .filter(
-          (app) =>
-            app.service !== googleCloudService &&
-            ((!managed.has(app.service) && !ids.has(app.id)) || ids.get(app.id) === app.service),
-        )
-        .map((app) => app.id);
+      return apps.flatMap(({ id, service }) => {
+        if (service === googleCloudService) return [];
+        const binding = ids.get(id);
+        if ((managed.has(service) || ids.has(id)) && binding?.service !== service) return [];
+        const accountId = requiresPersonalLogin.has(service) ? binding?.accountId : undefined;
+        return [accountId === undefined ? id : { connectionId: id, accountId }];
+      });
     };
     if (!current()) return;
     const key = JSON.stringify(["owner-mcp", owner.platform, owner.installation, owner.user]);
     const track = reserveLease(leases, key);
-    const mint = bindOwnerMcp(deployment, scope, current, stop, confirmed);
+    let refusal: AccountPinRefused | undefined;
+    const mint = bindOwnerMcp(deployment, scope, current, stop, confirmed).catch(
+      (error: unknown) => {
+        if (!(error instanceof AccountPinRefused)) throw error;
+        refusal = error;
+        return undefined;
+      },
+    );
     let closing: Promise<void> | undefined;
     const revoke = () => {
       controller.abort();
@@ -869,6 +882,7 @@ function mountOwnerMcp(kernel: Kernel) {
     const handle = await mint;
     if (!handle || !current()) {
       await revoke();
+      if (refusal) throw refusal;
       return;
     }
     return {

@@ -69,6 +69,16 @@ These scopes let `git` and `gh` work on the private repositories each person can
 2. Send `/pi-login github` or `/login github`. Open your personal link, choose **Connect my account**, check the GitHub account and permissions, then authorize. If GitHub rejects the callback, compare the registered callback with the saved redirect URI.
 3. Return to the same DM and thread. Check the provider-verified account identifier. Send the exact confirmation command shown there only if it matches. Otherwise use the forget command below. After confirmation, ask “Which GitHub account am I signed in as?”
 
+## Workspace and Sentry account checks
+
+A connection ID can survive an account change. For Workspace and Sentry, Mikan binds each personal MCP grant to the confirmed provider account ID as well. If the credential lacks a verified ID, sign in again in your DM and confirm the account. If Mikan reports an OpenConnector upgrade is needed, contact the operator instead.
+
+**Operators: upgrade OpenConnector first.** Drain work, back up both systems and apply OC migration `0029_expected_accounts.sql`. Upgrade **every** OC worker before starting the new Mikan. Older workers can ignore restrictions even on tokens issued by a newer worker. Protect OC's token database, admin inventory and backups: account IDs may be email addresses.
+
+Check that `/openapi.json` lists `expectedAccounts` on both `RuntimeTokenCreateRequest` and `RuntimeTokenSummary`. In rehearsal, verify an exact mint echo and a denied action after switching the account under the same ID. Other explicitly granted credential connections remain usable. Tokens with account bindings cannot use virtual `no_auth` connections.
+
+If Mikan cannot verify both schemas at startup (including when OpenAPI is unavailable), it skips the personal execution grant. Restart Mikan after restoring access. If verification fails before minting, or a refused grant is safely retired, ordinary chat continues without personal MCP for that turn. Mikan logs a warning and does not retry without the account check. An uncertain revocation still stops the turn. Before rollback, drain work, reconcile and revoke the affected tokens, then restore matched versions and backups. Keep these accounts disconnected on any version that cannot enforce the check.
+
 ## Artifact Registry in Slack DMs
 
 In your Slack DM, run `/pi-login google_cloud`, check the account and confirm it. Then ask “Is `projects/acme-lab/locations/us-central1/repositories/tools` an npm or Python repository?” Replace the example with the full resource name using a standard project ID, not a project number or domain-scoped ID. Mikan can return only that repository's name and format. This doesn't sign the sandbox into gcloud, enable ADC, or authorize an install.

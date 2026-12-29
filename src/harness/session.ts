@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { TaskFence } from "../sessions/types.js";
+import { AccountPinRefused } from "../vault/startup-diagnostic.js";
 import type { Context } from "@earendil-works/chord/context";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type {
@@ -367,10 +368,11 @@ export class MikanAgentSession {
       });
       const bound = tools.map((tool) => bind(tool, fence));
       for (const tool of fence?.personalTools ?? []) bound.push(bind(tool, undefined));
-      const owner = await this.ownerServer(options, bound);
+      const access = await this.ownerServer(options, bound);
+      const owner = access?.server;
       retireOwner = owner?.close;
       if (owner) bound.push(...owner.tools.map((tool) => bind(tool, fence, true)));
-      await this.installRunTools(attached, bound, owner);
+      await this.installRunTools(attached, bound, owner, access?.warning);
       if (!(await this.checkCallBudget())) return;
       watch = await attached.conversation.watch(context);
       this.followed = followFrom(watch.value);
@@ -403,16 +405,24 @@ export class MikanAgentSession {
       (options?.requestId !== fence.workId && !(options?.continueInterrupted && fence.resume))
     )
       return;
-    const owner = await fence.openOwnerMcp();
-    if (!owner) return;
+    let server;
+    let warning: string | undefined;
+    try {
+      server = await fence.openOwnerMcp();
+      if (!server) return;
+    } catch (error) {
+      if (!(error instanceof AccountPinRefused)) throw error;
+      warning = `Personal MCP is unavailable this turn. ${error.message}`;
+      log.logWarning(warning);
+    }
     if (
       bound.some((t) => t.name.startsWith("mcp__owner__")) ||
       this.sessionStore.mcpServers().some((s) => s.name === "owner")
     ) {
-      await owner.close();
+      await server?.close();
       throw Error("Conflicting owner MCP registration");
     }
-    return owner;
+    return { server, warning };
   }
 
   private async drive(
@@ -559,6 +569,7 @@ export class MikanAgentSession {
     attached: AttachedSessionHarness,
     registered: ToolRegistration[],
     owner?: { instructions?: string },
+    warning?: string,
   ): Promise<void> {
     const servers = this.sessionStore
       .mcpServers()
@@ -587,9 +598,16 @@ export class MikanAgentSession {
       name: extensionName,
       tools: ownTools,
       sections: [
-        section("mikan", (input) => (own(input.conversationId) ? this.systemPrompt : undefined), {
-          tag: false,
-        }),
+        section(
+          "mikan",
+          (input) => {
+            if (!own(input.conversationId)) return;
+            return warning
+              ? `${this.systemPrompt}\n\n${warning} Mention this only if relevant.`
+              : this.systemPrompt;
+          },
+          { tag: false },
+        ),
       ],
       hooks: this.extensionHooks(own),
       wraps: addedTools.map((tool) => wrapTool(tool, withRequiredLabel)),

@@ -49,6 +49,8 @@ change in a minor release.
 
 ### Security
 
+- Bind Workspace and Sentry access to the provider account confirmed in the DM. [Upgrade OpenConnector first](src/content/docs/sandbox/vault.md#workspace-and-sentry-account-checks). If the issuer cannot confirm the binding, ordinary conversation can continue without personal MCP tools once cleanup is confirmed.
+
 - Session View rejects chat commands before submission. Send them in the original chat app so they cannot launch a desktop or send a private reply on behalf of the person who created the link.
 - Discard Workspace and Sentry replies when the linked account no longer matches. A discarded reply does not undo a provider action. Check the provider before retrying.
 

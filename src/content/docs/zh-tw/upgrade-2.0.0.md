@@ -6,6 +6,8 @@ description: 辨認正確的舊版遷移、主機歷史切換與回復流程。
 
 請先以配對的狀態與工作區副本演練測試版。這份文件不授權正式環境切換或穩定版發布。 [2.0 release gates](https://github.com/geminixiang/mikan/blob/main/docs/2.0.md)
 
+使用 Workspace 或 Sentry 時，請[先升級所有 OpenConnector 工作程序](/zh-tw/sandbox/vault/)，驗證帳號限制生效後再啟用個人存取。
+
 請以[完整升級手冊（英文）](/upgrade-2.0.0/)為準。先確認原始版本，再選擇操作順序：
 
 - **1.8.x**：先用原本的 1.8.x 執行檔完成 [State 遷移](/upgrade-2.0.0/#0-finish-state-migrations-on-18x)。2.0 沒有 `mikan migrate`。

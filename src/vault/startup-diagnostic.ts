@@ -22,3 +22,13 @@ export function personalStartupWarning(error: unknown): string {
   }
   return "Personal accounts are unavailable. Check the OpenConnector /mcp endpoint, admin access, LINK_URL and private vault permissions.";
 }
+
+export class AccountPinRefused extends Error {
+  constructor(reason: "limits" | "issuer") {
+    super(
+      reason === "limits"
+        ? "This grant exceeds OpenConnector expectedAccounts limits. Ask the operator to check the linked accounts."
+        : "Ask the operator to verify OpenConnector expectedAccounts support before using personal MCP.",
+    );
+  }
+}

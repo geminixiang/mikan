@@ -1,3 +1,4 @@
+import { isRecord } from "../unknown-values.js";
 import { connectOwnerMcp } from "../harness/mcp.js";
 import { runTestTool } from "./tool-api.js";
 import { admittedWorkTools, admittedOwnerWork } from "../runtime/live-receipts.js";
@@ -92,6 +93,10 @@ async function fixture(
   family = "sentry",
   question?: string,
   mode?: "interactive",
+  schemas: object | null = {
+    RuntimeTokenCreateRequest: { properties: { expectedAccounts: { type: "array" } } },
+    RuntimeTokenSummary: { properties: { expectedAccounts: { type: "array" } } },
+  },
 ) {
   const { mountPersonalVault } = await import("../vault/personal-kernel.js");
   const {
@@ -122,6 +127,9 @@ async function fixture(
   let driftSelfSchema = false;
   const writes: string[] = [];
   const actionFailure = vi.fn<() => string | undefined>();
+  const mintAccounts: unknown[] = [];
+  const changeEcho = vi.fn<(echo: unknown, record: Record<string, unknown>) => unknown>();
+  let mcpSinceMint = 0;
   let loseAck = false;
   let present = true;
   let disabled: "provider" | "client" | undefined;
@@ -160,8 +168,9 @@ async function fixture(
           oauthSource: { mode: "local" },
         },
       ]);
+    if (path === "/openapi.json" && schemas === null) return new Response(null, { status: 404 });
     if (path === "/openapi.json")
-      return Response.json({ paths: { ...githubGitSpec, ...cloudSpec } });
+      return Response.json({ paths: { ...githubGitSpec, ...cloudSpec }, components: { schemas } });
     if (path.startsWith("/v1/read/google_cloud/") && init?.method === "GET") {
       const expected = new Headers(init.headers).get("X-OO-Connector-Expected-Account");
       reads.push(expected);
@@ -243,6 +252,7 @@ async function fixture(
       return r ? data(r) : new Response(null, { status: 404 });
     }
     if (path === "/mcp" && init?.body) {
+      mcpSinceMint++;
       const rpc = JSON.parse(String(init.body));
       const code = rpc.method === "tools/call" && actionFailure();
       if (code)
@@ -257,7 +267,18 @@ async function fixture(
         });
     }
     const before = oc.dispatches.length;
-    const reply = await oc.fetch(input, init);
+    let reply = await oc.fetch(input, init);
+    if (path === "/api/runtime-tokens" && init?.method === "POST") {
+      const policy = JSON.parse(String(init.body));
+      mcpSinceMint = 0;
+      mintAccounts.push(policy.expectedAccounts);
+      if (policy.expectedAccounts && changeEcho.getMockImplementation()) {
+        const issued = await reply.json();
+        if (!isRecord(issued) || !isRecord(issued.record)) throw Error("Missing mint record");
+        issued.record.expectedAccounts = changeEcho(issued.record.expectedAccounts, issued.record);
+        reply = Response.json(issued, { status: reply.status });
+      }
+    }
     if (driftSelfSchema && path === "/v1/actions/github.get_current_user") {
       const wire = (await reply.text()).replace('"type":"integer"', '"type":"string"');
       return new Response(wire, { headers: reply.headers });
@@ -481,6 +502,9 @@ async function fixture(
     },
     writes,
     actionFailure,
+    mintAccounts,
+    changeEcho,
+    mcpSinceMint: () => mcpSinceMint,
     oc,
     download,
     reads,
@@ -683,6 +707,7 @@ test("forget during Cloud resolution retires only that DM, even after same-accou
   await f.enroll();
   expect(await read(f.work)).toEqual({ name: repository, format: "NPM" });
   expect(f.reads).toEqual(["bob", "alice"]);
+  expect(f.mintAccounts).toEqual([undefined, undefined]);
   expect(await f.tokenIds()).toEqual([]);
 });
 
@@ -699,6 +724,7 @@ test("Cloud download requires DM confirmation and a host-registered install gran
   await f.read();
   expect(f.bytes).toEqual([1, 2]);
   expect(f.download).toHaveBeenCalledTimes(1);
+  expect(f.mintAccounts).toEqual([undefined]);
   expect(await f.tokenIds()).toEqual([]);
 });
 
@@ -996,6 +1022,160 @@ test.each([
   expect(await f.openMcp()).toBeUndefined();
 });
 
+test.each([
+  null,
+  {},
+  { RuntimeTokenSummary: { properties: { expectedAccounts: { type: "array" } } } },
+])(
+  "without a complete account contract no owner execution mint is attempted (%#)",
+  async (schemas) => {
+    const f = await fixture(
+      undefined,
+      undefined,
+      undefined,
+      "gmail",
+      undefined,
+      undefined,
+      schemas,
+    );
+    await f.enroll();
+    await expect(f.openMcp()).rejects.toThrow(/expectedAccounts/);
+    expect(f.mintAccounts).toEqual([undefined]);
+    expect(await f.tokenIds()).toEqual([]);
+    await f.closeWork();
+  },
+);
+
+test("an issuer advertising only ID grants warns at login and does not mint a pinned execution grant", async () => {
+  const legacy = { properties: { allowedConnections: { type: "array" } } };
+  const f = await fixture(undefined, undefined, undefined, "sentry", undefined, undefined, {
+    RuntimeTokenCreateRequest: legacy,
+    RuntimeTokenSummary: legacy,
+  });
+  await f.enroll();
+  await expect(f.openMcp()).rejects.toThrow(/expectedAccounts/);
+  expect(f.mintAccounts).toEqual([undefined]);
+  expect(await f.tokenIds()).toEqual([]);
+  expect(await f.usage()).toContain("OpenConnector upgrade");
+  await f.forget();
+  f.useFamily("github");
+  await f.enroll();
+  expect(await f.openMcp()).toBeDefined();
+});
+
+test("a mixed owner mint pins only signed Workspace and Sentry subjects, not app listing identities", async () => {
+  const f = await fixture();
+  await f.enroll();
+  for (const service of ["gmail", "github", "google_cloud", "custom_oauth"]) {
+    f.useFamily(service);
+    await f.enroll();
+  }
+  const first = f.accounts.get("account-a")!;
+  f.accounts.set("external", {
+    ...first,
+    id: "external",
+    service: "metabase",
+    authType: "api_key",
+  });
+  f.oc.settings.apps = (scope) =>
+    [...f.accounts.values()]
+      .filter((a) => a.scope === scope)
+      .map(({ id, alias, service, status, authType }) => ({
+        id,
+        alias,
+        scope,
+        service,
+        status,
+        authType,
+        providerAccountId: "listing-only",
+      }));
+  const lease = await f.openMcp();
+  if (!lease) throw Error("Missing mixed owner grant");
+  expect(f.mintAccounts).toEqual([
+    undefined,
+    [
+      { connectionId: "account-a", accountId: "alice@example.com" },
+      { connectionId: "gmail-account-a", accountId: "alice@example.com" },
+    ],
+  ]);
+  for (const id of ["github-account-a", "custom_oauth-account-a"]) {
+    const result = await lease.post(actionBody(id, "example.read"));
+    expect(await result.json()).toMatchObject({ result: { structuredContent: { ok: true } } });
+  }
+  await lease.revoke();
+});
+
+test.each([
+  ["omitted", undefined],
+  ["empty", []],
+  ["null", null],
+  [
+    "duplicate",
+    Array.from({ length: 2 }, () => ({
+      connectionId: "account-a",
+      accountId: "alice@example.com",
+    })),
+  ],
+  ["wrong subject", [{ connectionId: "account-a", accountId: "other@example.com" }]],
+  ["wrong connection", [{ connectionId: "account-b", accountId: "alice@example.com" }]],
+  ["extra fields", [{ connectionId: "account-a", accountId: "alice@example.com", extra: true }]],
+] as const)(
+  "expectedAccounts echo %s revokes before any MCP post and never retries",
+  async (_case, echo) => {
+    const f = await fixture();
+    await f.enroll();
+    f.changeEcho.mockReturnValue(echo);
+    await expect(f.openMcp()).rejects.toThrow(/expectedAccounts/);
+    expect(f.changeEcho).toHaveBeenCalledOnce();
+    expect(f.mintAccounts).toHaveLength(2);
+    expect(f.mcpSinceMint()).toBe(0);
+    expect(f.tokenDeletes).toHaveLength(2);
+    expect(await f.tokenIds()).toEqual([]);
+    expect(f.oc.dispatches).toEqual([]);
+  },
+);
+
+test.each([" leading space", "界".repeat(90)])(
+  "invalid pin #%# cannot create an uncertain owner mint",
+  async (principal) => {
+    const f = await fixture();
+    f.oc.accounts[0] = { ...f.oc.accounts[0]!, principal };
+    await f.enroll();
+    await expect(f.openMcp()).rejects.toThrow(/expectedAccounts/);
+    expect(f.mintAccounts).toEqual([undefined]);
+    expect(await f.tokenIds()).toEqual([]);
+  },
+);
+
+test("a missing pin echo cannot mask an issuer scope mismatch", async () => {
+  const f = await fixture();
+  await f.enroll();
+  f.changeEcho.mockImplementation((_echo, record) => {
+    record.scope = "other";
+    return undefined;
+  });
+  await expect(f.openMcp()).rejects.toThrow("did not issue the requested scoped token");
+  expect(f.mcpSinceMint()).toBe(0);
+  expect(await f.tokenIds()).toEqual([]);
+  await expect(f.closeWork()).rejects.toThrow("did not issue the requested scoped token");
+});
+
+test("failed cleanup of a refused account pin stays uncertain until reconciliation", async () => {
+  const f = await fixture();
+  await f.enroll();
+  f.changeEcho.mockImplementation(() => {
+    f.rejectRevoke();
+    return undefined;
+  });
+  await expect(f.openMcp()).rejects.toThrow(/revocation is unconfirmed/);
+  expect(f.mcpSinceMint()).toBe(0);
+  expect(f.mintAccounts).toHaveLength(2);
+  expect(await f.tokenIds()).toHaveLength(1);
+  await expect(f.closeWork()).rejects.toThrow(/revocation is unconfirmed/);
+  await f.reopenIssuer();
+  expect(await f.tokenIds()).toEqual([]);
+});
+
 test.each(["gmail", "sentry", "google_cloud"])(
   "a stale app listing cannot turn a confirmed %s ID into an unmanaged grant",
   async (service) => {
@@ -1285,6 +1465,12 @@ test.each([
     const second = await f.anotherOwner();
     const [a, b] = await Promise.all([f.openMcp(), f.openMcp(second)]);
     if (!a || !b) throw Error("Missing owner client");
+    expect(f.mintAccounts.filter(Boolean)).toEqual(
+      expect.arrayContaining([
+        [{ connectionId: "account-a", accountId: "alice@example.com" }],
+        [{ connectionId: "account-b", accountId: "bob@example.com" }],
+      ]),
+    );
     const body = actionBody("shared", "example.write");
     f.asOwner("one");
     const forget = change === "forget during resolution";
@@ -1498,6 +1684,7 @@ test("a DM owner cannot link a Metabase API key, but one an operator placed in t
   expect(scheduled).toBeDefined();
   expect(await grants()).toEqual(unrestricted);
   await scheduled!.revoke();
+  expect(f.mintAccounts.every((pins) => pins === undefined)).toBe(true);
   expect(await f.tokenIds()).toEqual([]);
 });
 
@@ -2389,6 +2576,7 @@ test("owner GitHub calls select the only enrolled alias without overriding expli
   });
   expect(f.oc.dispatches).toEqual([]);
   await call("execute_action", "github.get_current_user");
+  expect(f.mintAccounts).toEqual([undefined, undefined]);
   expect(f.oc.dispatches).toEqual(["alice"]);
   await lease.revoke();
   expect(await f.tokenIds()).toEqual([]);

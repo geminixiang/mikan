@@ -10,7 +10,7 @@ import { teamMetabasePlan } from "./team-metabase.js";
 import { randomUUID } from "node:crypto";
 import { isRecord } from "../../unknown-values.js";
 import { validatedIssuer } from "../private-database.js";
-import { MintJournalFailure } from "../startup-diagnostic.js";
+import { AccountPinRefused, MintJournalFailure } from "../startup-diagnostic.js";
 import { isTokenId, mintJournal } from "./journal.js";
 
 export interface ConnectorEndpoint {
@@ -148,7 +148,9 @@ async function detectContracts(endpoint: Endpoint) {
     }
     const document: unknown = JSON.parse(await boundedReply(res));
     const paths = schemaField(document, "paths");
-    const git = githubContract(paths, schemaField(document, "components"));
+    const components = schemaField(document, "components");
+    const git = githubContract(paths, components);
+    const accountBindings = tokenArray(components, "expectedAccounts");
     const downloads = advertisesBinary(
       paths,
       "/v1/download/{service}/{connection}/{path}",
@@ -161,21 +163,21 @@ async function detectContracts(endpoint: Endpoint) {
       "get",
       "application/json",
     );
-    return { git, downloads, reads: schemaField(readSchema, "type") === "object" };
+    return { git, downloads, accountBindings, reads: schemaField(readSchema, "type") === "object" };
   } catch {
     return;
   }
 }
+function tokenArray(components: unknown, field: string) {
+  return ["RuntimeTokenCreateRequest", "RuntimeTokenSummary"].every(
+    (token) =>
+      ["schemas", token, "properties", field, "type"].reduce<unknown>(schemaField, components) ===
+      "array",
+  );
+}
 function githubContract(paths: unknown, components: unknown) {
   if (advertisesGithubGit(paths, "{service}/{connectionId}/{repository}")) {
-    const supported = ["RuntimeTokenCreateRequest", "RuntimeTokenSummary"].every(
-      (token) =>
-        ["schemas", token, "properties", "allowedGit", "type"].reduce<unknown>(
-          schemaField,
-          components,
-        ) === "array",
-    );
-    return supported ? "repository" : undefined;
+    return tokenArray(components, "allowedGit") ? "repository" : undefined;
   }
   if (advertisesGithubGit(paths, "{service}/{connection}/{owner}/{repo}")) return "provider";
   if (advertisesGithubGit(paths, "github/{connection}/{owner}/{repo}")) return "legacy";
@@ -363,13 +365,21 @@ interface CloudGetOptions {
   signal: AbortSignal;
   principal?: string;
 }
+interface ExpectedAccount {
+  connectionId: string;
+  accountId: string;
+}
+type OwnerConnection = string | ExpectedAccount;
+function connectionId(connection: OwnerConnection) {
+  return typeof connection === "string" ? connection : connection.connectionId;
+}
 type MintAction =
   | { kind: "git"; connection: string; repository: string; access: "read" | "write" }
   | { kind: CloudGrantKind; connection: string }
   | { kind: "team"; connection: string; action: string }
   | { kind: "github"; connection: string; access: "api" | "git" | "git-push" }
   | { kind: "discover" }
-  | { kind: "owner"; connections: readonly string[] };
+  | { kind: "owner"; connections: readonly OwnerConnection[] };
 function mintPolicy(action: MintAction, scope: string, name: string) {
   const owner = action.kind === "owner";
   const team = action.kind === "team";
@@ -377,8 +387,20 @@ function mintPolicy(action: MintAction, scope: string, name: string) {
   if (owner || action.kind === "discover") {
     if (!/^p2:[a-f0-9]{64}$/.test(scope) || (owner && !action.connections.length))
       throw Error("Invalid owner MCP scope");
-    allowedConnections = owner ? action.connections : [];
+    allowedConnections = owner ? action.connections.map(connectionId) : [];
   } else allowedConnections = [action.connection];
+  const expectedAccounts = owner
+    ? action.connections.filter((entry) => typeof entry !== "string")
+    : [];
+  if (
+    expectedAccounts.length &&
+    (allowedConnections.length > 128 ||
+      expectedAccounts.some(
+        ({ accountId }) =>
+          !accountId || accountId !== accountId.trim() || Buffer.byteLength(accountId) > 256,
+      ))
+  )
+    throw new AccountPinRefused("limits");
   const allowedProxies: string[] = [];
   if (action.kind === "download" || action.kind === "read")
     allowedProxies.push(`${action.kind}:${googleCloudService}`);
@@ -392,6 +414,7 @@ function mintPolicy(action: MintAction, scope: string, name: string) {
     scope,
     allowConnect: false,
     allowedConnections,
+    expectedAccounts: expectedAccounts.length ? expectedAccounts : undefined,
     allowedActions: team ? [action.action] : [],
     blockedActions: team ? [] : [owner ? `${googleCloudService}.*` : "*"],
     allowedProxies,
@@ -512,6 +535,15 @@ async function mintScopedToken(
       !sameStrings(record.allowedTriggers, [])
     ) {
       throw new Error("OpenConnector did not issue the requested scoped token");
+    }
+    if (
+      !isDeepStrictEqual(
+        record.expectedAccounts === undefined ? [] : record.expectedAccounts,
+        policy.expectedAccounts ?? [],
+      )
+    ) {
+      if (!policy.expectedAccounts) throw Error("Unexpected account restrictions on issuer grant");
+      throw new AccountPinRefused("issuer");
     }
     const probeSignal = deadline(signal);
     const probe = await json(
@@ -678,6 +710,7 @@ function publicDeployment(
     githubSmartHttp: contracts?.git !== undefined,
     cloudDownloads: contracts?.downloads === true,
     cloudReads: contracts?.reads === true,
+    accountBindings: contracts?.accountBindings === true,
     readTeamGitHub(request: TeamGitHubRead) {
       return runTeamAction(request, "GitHub", 30000, (app) => teamAction(request, app));
     },
@@ -720,8 +753,8 @@ async function startDeployment(options: PrepareOpenConnectorOptions) {
     },
     mintCloudGrant: (kind: CloudGrantKind, id: string, scope: string) =>
       mint({ kind, connection: id }, scope),
-    mintOwner: (ids: readonly string[], scope: string) =>
-      mint({ kind: "owner", connections: ids }, scope),
+    mintOwner: (connections: readonly OwnerConnection[], scope: string) =>
+      mint({ kind: "owner", connections }, scope),
   };
 }
 
@@ -829,16 +862,19 @@ export async function bindOwnerMcp(
     apps: readonly { id: string; service: string }[],
     signal: AbortSignal,
     check?: OwnerReplyCheck,
-  ) => readonly string[] | undefined | Promise<readonly string[] | undefined>,
+  ) => readonly OwnerConnection[] | undefined | Promise<readonly OwnerConnection[] | undefined>,
 ) {
   const runtime = deployments.get(deployment);
   if (!runtime || !current()) return;
   const apps = await runtime.ownerApps(scope);
   const ownerConnections = current() && (await eligible(apps, stop));
   if (!ownerConnections || !ownerConnections.length || !current()) return;
-  const bound = apps.filter((app) => ownerConnections.includes(app.id));
+  const selected = new Set(ownerConnections.map(connectionId));
+  const bound = apps.filter((app) => selected.has(app.id));
   const github = bound.filter((app) => app.service === "github");
   const alias = github.length === 1 ? github[0]?.alias : undefined;
+  if (!deployment.accountBindings && ownerConnections.some((entry) => typeof entry !== "string"))
+    throw new AccountPinRefused("issuer");
   const token = await runtime.mintOwner(ownerConnections, scope);
   if (!current()) {
     await token.revoke();
@@ -851,7 +887,7 @@ export async function bindOwnerMcp(
       const authorized = async (check?: OwnerReplyCheck) => {
         signal.throwIfAborted();
         const allowed = current() && (await eligible(bound, signal, check));
-        return allowed && ownerConnections.every((id) => allowed.includes(id));
+        return isDeepStrictEqual(allowed, ownerConnections);
       };
       if (!(await authorized()) || !current()) throw Error("Owner MCP work retired");
       const request = selectGitHubConnection(body, alias);

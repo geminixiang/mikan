@@ -6,6 +6,8 @@ description: Prepare 1.8.x state, retire old sandboxes and shared credentials, a
 
 Rehearse on a separate, matched copy of state and workspace. This guide does not authorize production cutover or a stable release. [2.0 release gates](https://github.com/geminixiang/mikan/blob/main/docs/2.0.md)
 
+Using Workspace or Sentry? [Upgrade all OpenConnector workers first](/sandbox/vault/#workspace-and-sentry-account-checks) and verify account enforcement before enabling personal access.
+
 Schedule downtime. This is a manual cutover, not a rolling upgrade. Do not install or start 2.0 until the steps below say to do so.
 
 ## If you used the unreleased computer-linking preview

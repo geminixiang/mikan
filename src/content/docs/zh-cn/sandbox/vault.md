@@ -17,4 +17,14 @@ description: 在私信中管理个人 OpenConnector 账户。
 
 在 Slack 私信中使用 `/pi-login google_cloud` 关联并确认帐号后，可以问「`projects/acme-lab/locations/us-central1/repositories/tools` 是 npm 还是 Python 仓库？」请换成实际资源全名。只查询名称和格式，不会让沙箱中的 gcloud 登录或授权安装。需要 Google IAM 权限，且管理员须[单独启用查询](/sandbox/vault/#artifact-registry-in-slack-dms)。
 
+## Workspace 和 Sentry 账号核验
+
+切换账号后连接 ID 可能不变，因此 Mikan 还会将个人 MCP 授权绑定到已确认的服务商账号 ID。如果凭据缺少已验证的 ID，请在私信中重新登录并确认账号。如果提示需要升级 OpenConnector，请联系管理员。
+
+**管理员应先升级 OpenConnector。** 等待任务结束，备份两个系统，应用 OC 迁移 `0029_expected_accounts.sql`。旧版工作进程可能忽略新版签发的令牌限制，因此须先升级所有 OC 工作进程，再启动新版 Mikan。账号 ID 可能是邮箱地址，请保护 OC 令牌数据库、管理清单及备份。
+
+检查 `/openapi.json` 中的 `RuntimeTokenCreateRequest` 和 `RuntimeTokenSummary` 是否都有 `expectedAccounts`。演练时确认签发响应与请求完全一致，并验证在同一连接 ID 下换账号后操作会被拒绝。其他明确授权的凭据连接仍可用，但绑定账号的令牌不能使用虚拟 `no_auth` 连接。
+
+启动时如果无法读取 OpenAPI 或确认两项结构，Mikan 不会申请个人执行令牌。恢复访问后请重启 Mikan。如果未通过签发前验证，或已确认被拒绝的令牌失效，本轮聊天可继续，但不使用个人 MCP。Mikan 会记录警告，不会去掉账号核验再试。若无法确认令牌已撤销，本轮会停止。回滚前等待任务结束，核对并撤销相关令牌，再恢复配套版本和备份。无法执行核验的版本应保持这些账号断开。
+
 参阅[配置](/zh-cn/configuration/#mcp-servers)和 [2.0 升级指南](/upgrade-2.0.0/)。

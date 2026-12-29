@@ -19,7 +19,8 @@ import {
   type Model,
   type MutableModels,
 } from "@earendil-works/pi-ai";
-import { getCurrentTools } from "@earendil-works/pi-ai/utils/transcript";
+import { AccountPinRefused } from "../vault/startup-diagnostic.js";
+import { getCurrentSystemPrompt, getCurrentTools } from "@earendil-works/pi-ai/utils/transcript";
 import { connectOwnerMcp } from "../harness/mcp.js";
 import { MikanAgentSession } from "../harness/session.js";
 import { MikanModels } from "../harness/models.js";
@@ -421,6 +422,56 @@ function mcpTool(name: string, description: string) {
   );
   return { tool, execute };
 }
+
+test("a confirmed pin refusal keeps ordinary DM work available for this turn only", async () => {
+  const { faux, file, wrap, models } = setup();
+  const probe = await openSessionAt(file);
+  const { conversation } = await probe.bindHarness({ models: models.models });
+  await probe.close();
+  const store = await openSessionAt(file);
+  const session = wrap(store);
+  const prompts: string[] = [];
+  const refusal = new AccountPinRefused("issuer");
+  const run = (error?: Error) => {
+    const workId = randomUUID();
+    return session.prompt("Hello", {
+      requestId: workId,
+      taskFence: {
+        workId,
+        instance: store.getSessionId(),
+        conversation: conversation.id,
+        resume: false,
+        current: () => true,
+        async openOwnerMcp() {
+          if (error) throw error;
+          return undefined;
+        },
+        claim: () => "refused",
+        acknowledge: () => false,
+      },
+    });
+  };
+  for (const error of [refusal, undefined]) {
+    faux.setResponses([
+      (ctx) => {
+        prompts.push(getCurrentSystemPrompt(ctx.messages));
+        return fauxAssistantMessage("Hello back");
+      },
+    ]);
+    await run(error);
+  }
+  expect(prompts[0]).toContain("Personal MCP is unavailable");
+  expect(prompts[0]).not.toContain("mcp__owner");
+  expect(prompts[1]).not.toContain("Personal MCP is unavailable");
+  for (const failure of [
+    new Error("unconfirmed revocation", { cause: refusal }),
+    new Error(refusal.message),
+  ])
+    await expect(run(failure)).rejects.toThrow(failure.message);
+  expect(prompts).toHaveLength(2);
+  vi.spyOn(store, "mcpServers").mockReturnValue([{ name: "owner" }]);
+  await expect(run(refusal)).rejects.toThrow("Conflicting owner MCP registration");
+});
 
 test("api exposes the owner namespace and schema only while its lease is available", async () => {
   const { faux, file, wrap, models } = setup();

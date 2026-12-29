@@ -6,6 +6,8 @@ description: 旧バージョンの移行、ホストへの履歴移動と復元�
 
 状態とワークスペースのコピーを一組としてベータ版でリハーサルします。本番切り替えや安定版の公開を許可するものではありません。 [2.0 release gates](https://github.com/geminixiang/mikan/blob/main/docs/2.0.md)
 
+Workspace または Sentry を使う場合は、[OpenConnector の全ワーカーを先に更新](/ja/sandbox/vault/)し、アカウントの確認が機能することを検証してください。
+
 [完全な手順書（英語）](/upgrade-2.0.0/)に従ってください。最初に現在のバージョンを確認します。
 
 - **1.8.x** では元の 1.8.x バイナリで[状態の移行](/upgrade-2.0.0/#0-finish-state-migrations-on-18x)を完了します。2.0 に `mikan migrate` はありません。
