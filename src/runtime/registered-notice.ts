@@ -173,6 +173,7 @@ async function executeAdmitted(
               kind: target.kind,
               installation: target.installation,
               occurrence,
+              scheduleDefinitionHash: facts.scheduleDefinitionHash,
               current: () => live,
               sessionStorage: () => scope.sessionStorage(),
             })

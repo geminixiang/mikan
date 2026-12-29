@@ -21,7 +21,11 @@ export function openIntakeChat(workspace: Workspace, address: OfficeAddress) {
   return { office, file, target: { workspace, address, identity: file.identity } };
 }
 
-export function pinOfficeChat(workspace: Workspace, address: OfficeAddress) {
+export function pinOfficeChat(
+  workspace: Workspace,
+  address: OfficeAddress,
+  view: "live" | "at-admission" = "live",
+) {
   const root = pinSessionRoot(workspace.stateDir, address);
   let fd: number | undefined;
   const close = () => {
@@ -48,7 +52,9 @@ export function pinOfficeChat(workspace: Workspace, address: OfficeAddress) {
         throw new Error("Unsafe office chat");
     };
     check();
-    const identity = disk.inodeId(fstatSync(log, { bigint: true }));
+    const pinned = fstatSync(log, { bigint: true });
+    const end = view === "at-admission" ? Number(pinned.size) : undefined;
+    const identity = disk.inodeId(pinned);
     return {
       close,
       check,
@@ -56,9 +62,11 @@ export function pinOfficeChat(workspace: Workspace, address: OfficeAddress) {
       read() {
         check();
         return disk.withReader(leaf, (reader) => {
-          if (!disk.sameInode(fstatSync(reader), fstatSync(log)))
-            throw new Error("Office chat changed");
-          return readFileSync(reader, "utf8");
+          const stat = fstatSync(reader);
+          if (!disk.sameInode(stat, fstatSync(log))) throw new Error("Office chat changed");
+          if (end === undefined) return readFileSync(reader, "utf8");
+          if (stat.size < end) throw new Error("Office history truncated");
+          return disk.readExact(reader, end, "Office history truncated").toString("utf8");
         });
       },
       append(line: string) {

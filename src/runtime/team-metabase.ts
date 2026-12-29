@@ -126,7 +126,7 @@ export function teamMetabaseTools(ports: Ports) {
       });
     },
     scheduled(run: ScheduledTurn & TeamWork) {
-      const { address, installation, occurrence, sessionKey, text } = run;
+      const { address, installation, occurrence, sessionKey, text, scheduleDefinitionHash } = run;
       if (address.platform !== "slack" || run.kind !== "shared" || !installation) return undefined;
       const channel = address.conversationId;
       const evaluate = () => {
@@ -135,6 +135,7 @@ export function teamMetabaseTools(ports: Ports) {
         if (!definition) return {};
         const listed = live.schedules?.filter((entry) => entry.file === definition.file) ?? [];
         const approved =
+          definition.sha256 === scheduleDefinitionHash &&
           definition.prompt === text &&
           listed.length === 1 &&
           listed[0]?.sha256 === definition.sha256;
@@ -144,7 +145,7 @@ export function teamMetabaseTools(ports: Ports) {
       if (!binding) {
         if (definition)
           logInfo(
-            `Schedule ${definition.file} in ${channel} runs without Metabase: definition sha256 ${definition.sha256} is not the one listed in slack.metabase`,
+            `Schedule ${definition.file} in ${channel} runs without Metabase: tick, file and slack.metabase approval must match the current definition sha256 ${definition.sha256}`,
           );
         return undefined;
       }

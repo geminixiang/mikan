@@ -245,8 +245,8 @@ export class DockerContainerManager {
     }
   }
 
-  githubPullTitle(containerKey: string, repository: string, number: string) {
-    return this.github?.pullTitle(containerKey, repository, number) ?? Promise.resolve(undefined);
+  githubPullTitle(...args: Parameters<GithubComputerProvisioning["pullTitle"]>) {
+    return this.github?.pullTitle(...args) ?? Promise.resolve(undefined);
   }
 
   bindGithubEnv(containerKey: string) {

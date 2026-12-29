@@ -10,6 +10,7 @@ Decided by the owner on 2026-12-24 and confirmed on 2026-12-27. Build on it; do 
 - **Channel: a shared computer and shared reading.** By default a channel uses only the team access an operator bound to it, such as a read-only GitHub App.
 - **Channel work that needs a personal account continues in the requester's DM.** They confirm there, and they choose whether to post the result back.
 - **Mikan is a framework.** These are defaults, not prohibitions. The sandbox is an ordinary computer: do not intercept or rewrite native tools, and do not stop someone who chooses to sign in there. Fixed boundaries are few: never act as another person, never expose credentials the host keeps, never repeat a write whose outcome is unknown.
+- **Before adding a feature, check its fit.** Trace the existing flow, identify who owns the state and which behavior must stay intact, then extend that path where possible. If the request conflicts with a decision, explain the original rationale, new evidence and recommendation first.
 - Before adding a restriction, name whom it protects and what breaks without it. If you cannot, leave it out.
 
 ## Safety rules

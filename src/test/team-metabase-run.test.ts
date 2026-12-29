@@ -44,21 +44,27 @@ const address = { platform: "slack", conversationId: "C123" } as const;
 const weekly = { text: "WEEKLY-REVENUE", cron: "* * * * * *", timezone: "UTC" };
 const approved = scheduleDefinitionHash({ channel: "C123", ...weekly });
 
-function installation(schedules: { file: string; sha256: string }[]) {
+function installation(initialApproval: { file: string; sha256: string }[]) {
   const dir = mkdtempSync(join(tmpdir(), "team-metabase-run-"));
   onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
   const stateDir = join(dir, "state");
   mkdirSync(stateDir, { recursive: true });
-  writeFileSync(
-    join(stateDir, "settings.json"),
-    JSON.stringify({
-      llm: { provider: "faux", model: "faux-1", thinkingLevel: "off" },
-      slack: {
-        metabase: [{ team: "T1", channel: "C123", connection: "mb123", sql: true, schedules }],
-        githubApp: [{ team: "T1", channel: "C123", connection: "app123", repos: ["acme/demo"] }],
-      },
-    }),
-  );
+  function setApproval(
+    schedules: { file: string; sha256: string }[],
+    { channel = "C123", sql = true } = {},
+  ) {
+    writeFileSync(
+      join(stateDir, "settings.json"),
+      JSON.stringify({
+        llm: { provider: "faux", model: "faux-1", thinkingLevel: "off" },
+        slack: {
+          metabase: [{ team: "T1", channel, connection: "mb123", sql, schedules }],
+          githubApp: [{ team: "T1", channel: "C123", connection: "app123", repos: ["acme/demo"] }],
+        },
+      }),
+    );
+  }
+  setApproval(initialApproval);
   const store = settingsStore(stateDir);
   const workspace = createWorkspace({ root: join(dir, "workspace"), stateDir });
   const office = workspace.office(address);
@@ -96,6 +102,7 @@ function installation(schedules: { file: string; sha256: string }[]) {
     verifyChannel,
     metabase,
     github,
+    setApproval,
   };
 }
 
@@ -135,8 +142,7 @@ function askMetabase(seen: unknown[]) {
   ];
 }
 
-function scheduledRuns(schedules: { file: string; sha256: string }[]) {
-  const fixture = installation(schedules);
+function scheduledRuns(fixture: ReturnType<typeof installation>) {
   const { stateDir, workspace, models, metabase } = fixture;
   const records = storedOfficeRecords(stateDir, installSessionStorage, workspace);
   const journal = startTurnJournal(join(stateDir, "journal.sqlite"), records);
@@ -183,11 +189,15 @@ function scheduledRuns(schedules: { file: string; sha256: string }[]) {
     bindScheduleRecovery(workspace, readOfficeSchedules),
     connect,
   );
-  onTestFinished(async () => {
+  let closed = false;
+  async function close() {
+    if (closed) return;
+    closed = true;
     scheduler.stop();
     await runtime.shutdown(0);
     journal.close();
-  });
+  }
+  onTestFinished(close);
   const events = new OfficeEventStore(fixture.office.eventFiles(), scheduler);
   async function tick(seen: unknown[]) {
     posts.length = 0;
@@ -197,7 +207,14 @@ function scheduledRuns(schedules: { file: string; sha256: string }[]) {
     scheduler.stop();
     return posts[0]!;
   }
-  return { ...fixture, events, tick };
+  return {
+    ...fixture,
+    events,
+    tick,
+    close,
+    loadSchedules: () => scheduler.start(),
+    pending: () => journal.pendingNotices("slack"),
+  };
 }
 const periodic = (text = weekly.text) =>
   ({
@@ -210,9 +227,9 @@ const periodic = (text = weekly.text) =>
   }) as const;
 
 test("an approved periodic schedule reads Metabase and receives no other team capability", async () => {
-  const { events, tick, call, verify, verifyChannel } = scheduledRuns([
-    { file: "weekly-revenue.json", sha256: approved },
-  ]);
+  const { events, tick, call, verify, verifyChannel, setApproval, loadSchedules } = scheduledRuns(
+    installation([{ file: "weekly-revenue.json", sha256: approved }]),
+  );
   const seen: unknown[] = [];
   await events.create("weekly-revenue.json", periodic());
   expect(await tick(seen)).toContain("ROWS-FROM-METABASE");
@@ -229,10 +246,20 @@ test("an approved periodic schedule reads Metabase and receives no other team ca
   });
   expect(verifyChannel).toHaveBeenCalledWith("T1", "C123");
   expect(verify).not.toHaveBeenCalled();
+
+  setApproval([]);
+  loadSchedules();
+  const afterRevocation: unknown[] = [];
+  expect(await tick(afterRevocation)).not.toContain("ROWS-FROM-METABASE");
+  expect(offered(afterRevocation[0], "team_metabase_read")).toBe(false);
+  expect(offered(afterRevocation[0], "team_metabase_sql")).toBe(false);
+  expect(call).toHaveBeenCalledOnce();
 });
 
 test("a schedule the agent edits with the event tool loses Metabase at once", async () => {
-  const { events, tick, call } = scheduledRuns([{ file: "weekly-revenue.json", sha256: approved }]);
+  const { events, tick, call } = scheduledRuns(
+    installation([{ file: "weekly-revenue.json", sha256: approved }]),
+  );
   const seen: unknown[] = [];
   await events.create("weekly-revenue.json", periodic());
   await events.update(
@@ -250,7 +277,7 @@ test.each([
   ["another file with the approved text", [{ file: "weekly-revenue.json", sha256: approved }]],
 ] as const)("%s has no Metabase tool", async (_label, schedules, listed?: string) => {
   const file = listed ?? "copy.json";
-  const { events, tick, call } = scheduledRuns([...schedules]);
+  const { events, tick, call } = scheduledRuns(installation([...schedules]));
   const seen: unknown[] = [];
   await events.create(file, periodic());
   expect(await tick(seen)).not.toContain("ROWS-FROM-METABASE");
@@ -260,7 +287,9 @@ test.each([
 });
 
 test("a one-shot reminder in the bound channel has no Metabase tool", async () => {
-  const { events, tick, call } = scheduledRuns([{ file: "weekly-revenue.json", sha256: approved }]);
+  const { events, tick, call } = scheduledRuns(
+    installation([{ file: "weekly-revenue.json", sha256: approved }]),
+  );
   const seen: unknown[] = [];
   await events.create("weekly-revenue.json", {
     type: "one-shot",
@@ -273,6 +302,48 @@ test("a one-shot reminder in the bound channel has no Metabase tool", async () =
   expect(offered(seen[0], "team_metabase_read")).toBe(false);
   expect(call).not.toHaveBeenCalled();
 });
+
+test.each([
+  "unchanged",
+  "edited and reapproved",
+  "approval removed",
+  "binding moved",
+  "SQL disabled",
+])(
+  "a pending periodic tick uses only its own still-approved definition after restart: %s",
+  async (change) => {
+    const file = "weekly-revenue.json";
+    const fixture = installation([{ file, sha256: approved }]);
+    const before = scheduledRuns(fixture);
+    await before.events.create(file, periodic());
+    await vi.waitFor(() => expect(before.pending()).toHaveLength(1), { timeout: 4000 });
+    await before.close();
+
+    if (change === "edited and reapproved") {
+      const cron = "0 9 * * 1";
+      await new OfficeEventStore(fixture.office.eventFiles()).update(file, {
+        ...periodic(),
+        schedule: cron,
+      });
+      fixture.setApproval([
+        { file, sha256: scheduleDefinitionHash({ ...weekly, channel: "C123", cron }) },
+      ]);
+    } else if (change === "approval removed") fixture.setApproval([]);
+    else if (change === "binding moved")
+      fixture.setApproval([{ file, sha256: approved }], { channel: "C456" });
+    else if (change === "SQL disabled")
+      fixture.setApproval([{ file, sha256: approved }], { sql: false });
+
+    const after = scheduledRuns(fixture);
+    const seen: unknown[] = [];
+    const allowed = change === "unchanged" || change === "SQL disabled";
+    expect((await after.tick(seen)).includes("ROWS-FROM-METABASE")).toBe(allowed);
+    expect(offered(seen[0], "team_metabase_read")).toBe(allowed);
+    expect(offered(seen[0], "team_metabase_sql")).toBe(change === "unchanged");
+    expect(after.call).toHaveBeenCalledTimes(allowed ? 1 : 0);
+    expect(after.pending()).toEqual([]);
+  },
+);
 
 test("a live member's turn reads Metabase in the bound channel only, never a viewer or a sibling", async () => {
   const fixture = installation([]);
@@ -328,6 +399,14 @@ test("a live member's turn reads Metabase in the bound channel only, never a vie
     expect(verify).toHaveBeenCalledTimes(2);
     expect(verify).toHaveBeenCalledWith("T1", "C123", "peer");
     expect(verifyChannel).not.toHaveBeenCalled();
+
+    fixture.setApproval([], { channel: "C456" });
+    const seen: unknown[] = [];
+    faux.setResponses(askMetabase(seen));
+    await channelCommit("C123", undefined, "Revenue after the binding moved?", "message")();
+    expect(offered(seen[0], "team_metabase_read")).toBe(false);
+    expect(offered(seen[0], "team_metabase_sql")).toBe(false);
+    expect(call).toHaveBeenCalledOnce();
   } finally {
     await runtime.shutdown();
   }

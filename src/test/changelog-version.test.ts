@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "vitest";
+import { isMap, isSeq, parseDocument } from "yaml";
 import { isRecord } from "../unknown-values.js";
 import { readRepositoryFile } from "./source-scan.js";
 import { repositoryRoot } from "./doc-targets.js";
@@ -22,6 +23,17 @@ test("has a section for the package.json version, so no release ships without it
   );
 });
 
+test("manual npm publication runs the same artifact preflight as a GitHub release", () => {
+  const workflow = parseDocument(readRepositoryFile(".github/workflows/publish.yml"));
+  const steps = workflow.getIn(["jobs", "publish", "steps"]);
+  expect.assert(isSeq(steps));
+  const preflight = steps.items.find(
+    (step) => isMap(step) && String(step.get("run")).includes("node scripts/check-release.mjs"),
+  );
+  expect.assert(isMap(preflight));
+  expect(preflight.has("if")).toBe(false);
+});
+
 test("the release preflight rejects mismatched artifacts before they can be published", () => {
   const cwd = mkdtempSync(join(tmpdir(), "mikan-release-"));
   try {
@@ -33,6 +45,7 @@ test("the release preflight rejects mismatched artifacts before they can be publ
     const event = { release: { tag_name: version, name: version, prerelease: true } };
     const eventFile = join(cwd, "event.json");
     writeFileSync(eventFile, JSON.stringify(event));
+    expect(check(cwd, "").status).toBe(0);
     expect(check(cwd, eventFile).status).toBe(0);
     for (const change of [{ tag_name: "v1" }, { name: "wrong" }, { prerelease: false }]) {
       writeFileSync(eventFile, JSON.stringify({ release: { ...event.release, ...change } }));
@@ -43,6 +56,7 @@ test("the release preflight rejects mismatched artifacts before they can be publ
     writeFileSync(join(cwd, "package-lock.json"), JSON.stringify(lock));
     writeFileSync(join(cwd, "CHANGELOG.md"), `## [Unreleased]\n\nold notes\n\n## [${version}]\n`);
     expect(check(cwd).stderr).toContain("CHANGELOG.md");
+    expect(check(cwd, "").stderr).toContain("CHANGELOG.md");
   } finally {
     rmSync(cwd, { recursive: true, force: true });
   }

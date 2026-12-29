@@ -43,6 +43,7 @@ import {
 import { defaultCommandHandlers, dispatchCommand } from "../adapters/commands/registry.js";
 import type { CommandHandler, CommandServices } from "../adapters/commands/types.js";
 import { isPrivateConversation } from "../adapters/commands/utils.js";
+import { isSlackMessageTs } from "../adapters/slack/session.js";
 import * as log from "../log.js";
 import {
   addLifecycleEvent,
@@ -116,6 +117,13 @@ function reportRunError(
       attachmentCount: message.attachments?.length ?? 0,
     },
   });
+}
+
+function slackHistoryTimestamp({ platform, conversationId, occurrence }: ReceiptRun) {
+  const prefix = `slack:${conversationId}:`;
+  if (platform !== "slack" || !occurrence.startsWith(prefix)) return;
+  const ts = occurrence.slice(prefix.length);
+  return isSlackMessageTs(ts) ? ts : undefined;
 }
 
 function bindReceiptEngine(
@@ -457,8 +465,14 @@ class ConversationRuntimeImpl implements ConversationRuntime {
       }
       const point = actual.forkPoint();
       if (point) await SessionStore.forkRegistered(storage, sessionKey, point);
+      const messageId = slackHistoryTimestamp(actual);
       const lease = await this.acquireState(
-        { address, sessionKey, trustModel: "membership", currentMessageId: actual.occurrence },
+        {
+          address,
+          sessionKey,
+          trustModel: "membership",
+          currentMessageId: messageId ?? actual.occurrence,
+        },
         actual,
       );
       try {
@@ -478,6 +492,10 @@ class ConversationRuntimeImpl implements ConversationRuntime {
           chat: { read: actual.chat.read },
           projection,
           id: actual.occurrence,
+          turnEntry:
+            messageId && !actual.recovered
+              ? { type: RUN_CAUSE_CUSTOM_TYPE, data: { messageId, userId } }
+              : undefined,
           requestId: workId,
           address,
           sessionKey,

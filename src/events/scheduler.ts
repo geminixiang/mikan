@@ -11,6 +11,7 @@ import {
   eventRunName,
   parseStoredEvent,
   periodicDefinition,
+  scheduleDefinitionHash,
 } from "./index.js";
 import { makeScheduledRunSessionKey, scheduledRunEventOf } from "../sessions/session-key.js";
 import type {
@@ -237,6 +238,15 @@ export class EventScheduler implements EventScheduleSink {
       thread: undefined,
       kind: "scheduled",
       occurrence,
+      scheduleDefinitionHash:
+        event.type === "periodic" && address.platform === "slack"
+          ? scheduleDefinitionHash({
+              channel: address.conversationId,
+              text: event.text,
+              cron: event.schedule,
+              timezone: event.timezone,
+            })
+          : undefined,
       fireId: JSON.stringify([
         entry.registrationId,
         tick ??

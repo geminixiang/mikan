@@ -1,7 +1,7 @@
 import { isInstanceId } from "./oci.js";
 import { SandboxBridges } from "./bridges.js";
 import { materializeWorkspace } from "../office/projection.js";
-import { openGithubComputer } from "./github-computer.js";
+import { openGithubComputer, type GithubPrincipal } from "./github-computer.js";
 import { githubGuestAccount, githubGuestEnv, githubGuestInstall } from "./github-guest.js";
 import { isRecord } from "../unknown-values.js";
 import type { ProvisionOptions, GithubEgressInstallation } from "./types.js";
@@ -74,20 +74,27 @@ export class GithubComputerProvisioning {
     if (!entry.owner.current() || !entry.owner.linked()) return undefined;
     return entry.generation === entry.owner.generation?.() ? entry : undefined;
   }
-  private read({ computer }: Registration, path: string) {
-    return computer.dispatch({
-      connect: "api.github.com:443",
-      sni: "api.github.com",
-      authority: "api.github.com",
-      method: "GET",
-      path,
-      body: Buffer.alloc(0),
-    });
+  private read({ computer }: Registration, path: string, current?: () => boolean) {
+    return computer.dispatch(
+      {
+        connect: "api.github.com:443",
+        sni: "api.github.com",
+        authority: "api.github.com",
+        method: "GET",
+        path,
+        body: Buffer.alloc(0),
+      },
+      current,
+    );
   }
-  async pullTitle(key: string, repository: string, number: string) {
+  async pullTitle(key: string, repository: string, number: string, person: GithubPrincipal) {
     const entry = this.linked(key);
-    const reply = await (entry && this.read(entry, `/repos/${repository}/pulls/${number}`));
-    return reply && githubPullTitle(reply.status, reply.body, repository);
+    if (!entry?.generation) return;
+    const current = () => entry.owner.matches?.(person) === true && this.linked(key) === entry;
+    if (!current()) return;
+    const reply = await this.read(entry, `/repos/${repository}/pulls/${number}`, current);
+    if (!current()) return;
+    return githubPullTitle(reply.status, reply.body, repository);
   }
   bindGuestEnv(key: string) {
     const initial = this.registrations.get(key);

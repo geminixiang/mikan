@@ -23,7 +23,9 @@ mikan migrate --workspace /srv/acme/mikan/workspace
 mikan migrate --workspace /srv/acme/mikan/workspace --dry-run
 ```
 
-Both commands must succeed, and the dry run must report `No pending migrations.` Check both paths again before starting 2.0. Fresh 2.0 onboarding writes the same installation ID to state and workspace. A migrated 1.8 state has no installation ID, so it must use an existing, unmarked workspace. A missing workspace, a 2.0 workspace paired with 1.8 state, a directory holding none of the conversation directories registered in the state, or a replaced workspace directory stops startup. Two legacy directories that each hold one of those conversation directories cannot be distinguished by this check. Verify the original paths and files before starting. Do not delete a baseline marker or create an empty directory to bypass a refusal.
+Both commands must succeed, and the dry run must report `No pending migrations.` If the migration stops partway through, preserve the failed copy separately and restore the paired pre-migration backup. Reconcile external effects before any retry; restoring files does not undo those effects. In released step `0015-host-owned-office-state`, if both `auto-reply.jev` and `auto-reply` exist, an interruption after removal of `auto-reply.jev` can make a retry silently change the saved Slack auto-reply mode from `jev` to `on`.
+
+Check both paths again before starting 2.0. Fresh 2.0 onboarding writes the same installation ID to state and workspace. A migrated 1.8 state has no installation ID, so it must use an existing, unmarked workspace. A missing workspace, a 2.0 workspace paired with 1.8 state, a directory holding none of the conversation directories registered in the state, or a replaced workspace directory stops startup. Two legacy directories that each hold one of those conversation directories cannot be distinguished by this check. Verify the original paths and files before starting. Do not delete a baseline marker or create an empty directory to bypass a refusal.
 
 Remove group and other write permission from the state directory, the workspace root, and every parent of either path that the daemon user owns. Substitute the actual paths; repeat the second command for each such parent. Do not run this recursively. Startup errors name the offending path. A writable ancestor without the sticky bit, including a root-owned ancestor, can also block startup; use a trusted path rather than changing unrelated system directories.
 
@@ -85,11 +87,19 @@ mikan office preflight /srv/acme/mikan/workspace
 
 Treat the output as private: it lists relative paths and reasons, not file contents. Exit 1 means review required or the scan failed. A rejected root (including a different owner) must be investigated; do not apply recursive permission changes. Two unmarked legacy roots still require independent verification.
 
-- `old-link`: a first-level `scratch` checkout points to another first-level checkout under the old guest path. Its backlink matches and `HEAD` and `index` exist. That is not proof of repository health. `incomplete-link` and `other-link` require individual investigation. Never guess a parent, prune or batch-rewrite pointers.
+- `old-link`: a first-level `scratch` checkout points to another first-level checkout under the old guest path. Its backlink matches and `HEAD` and `index` exist. That is not proof of repository health. `incomplete-link` can also mean a surviving backlink points to a nonempty checkout directory that has lost its `.git` pointer. Investigate `incomplete-link` and `other-link` individually. Never guess a parent, recreate a missing pointer from the finding alone, prune or batch-rewrite pointers.
 - `shared-path` or `office-path`: review literal references in global and local `MEMORY.md`, direct skill Markdown files and `skills/<name>/SKILL.md`. `shadowed-path` means a local directory or file could take the place of the old office or public path. Do not blindly replace strings.
 - `legacy-chat`: follow the cutover below. `unavailable`, `missing-office` and `unregistered` require checking paths, access and ownership. A symlink or inspected text file larger than 1 MiB is not followed or read as ordinary input. The per-file scan bound is not a limit on the user's files.
 
-Exit 0 only covers these checks. Inspect nested checkouts, other scripts, virtual environments, scheduled actions, hooks, credentials and old session references separately. Verify that local commits, staged and unstaged changes, ignored files and pending deliverables survive on a disposable copy. For a confirmed old link, test Git's own `worktree repair` from the correct main checkout **inside an isolated new-layout guest** on the copy, not against host paths or the original. Do not run untrusted code or enable credentials. Verify each linked checkout independently. Rehearse restoring the unchanged pair in the old layout before switching.
+Exit 0 only covers these checks. Inspect nested checkouts, other scripts, virtual environments, scheduled actions, hooks, credentials and old session references separately. Verify that local commits, staged and unstaged changes, ignored files and pending deliverables survive on a disposable copy.
+
+For a confirmed old link, test Git's own `worktree repair` **inside an isolated new-layout guest** on the copy, not against host paths or the original. When both checkouts moved, name the verified linked checkout explicitly; running `worktree repair` with no path can leave it broken. Substitute the two verified guest paths:
+
+```bash
+git -C /workspace/scratch/main worktree repair /workspace/scratch/task
+```
+
+If the linked checkout's `.git` pointer is missing, stop and compare against the matched backup before attempting repair. Do not run untrusted code or enable credentials. Verify each linked checkout independently. Rehearse restoring the unchanged pair in the old layout before switching.
 
 ## Host history cutover
 

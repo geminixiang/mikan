@@ -33,6 +33,7 @@ export interface OfficeScope {
 }
 
 interface OfficeFacts extends AdmittedFacts {
+  chatView?: "at-admission";
   instruction?: SettingsInstruction;
   forkPoint?: () => Readonly<{ parentInstance: string; entryId: string }> | undefined;
   kind?: ConversationKind;
@@ -111,7 +112,7 @@ export function connectOfficeRecords<RecordHandle extends object>(
       if (storage?.workspace) {
         const pinned = pinWorkspaceMounts(storage.workspace, { address, kind });
         mounts = pinned;
-        chatFile = pinOfficeChat(storage.workspace, address);
+        chatFile = pinOfficeChat(storage.workspace, address, initial.chatView);
         revoke = registerWorkspaceProjection(projection, () => {
           check(0);
           return pinned.materialize();

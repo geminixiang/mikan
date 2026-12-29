@@ -206,6 +206,7 @@ async function dispatchAdmitted(admission: DispatchAdmission) {
           kind,
           sessionKey,
           installation: viewer ? undefined : facts.installation,
+          chatView: viewer && address.platform === "slack" ? "at-admission" : undefined,
           threadId: thread,
           instruction,
         }

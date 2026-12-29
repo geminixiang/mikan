@@ -1,10 +1,11 @@
 import { actionsBlock, plainButton } from "./cards.js";
 import { randomUUID } from "node:crypto";
-import { WebAPIPlatformError, type WebClient } from "@slack/web-api";
+import type { ChatPostMessageArguments, WebClient } from "@slack/web-api";
 import type { KnownBlock } from "@slack/types";
 import type { HandoffRequest } from "../../runtime/dm-handoff.js";
 import { logWarning } from "../../log.js";
 import { errorMessage } from "../../unknown-values.js";
+import { confirmedThreadPost, rejectedWrite } from "./confirm-delivery.js";
 import { escapeSlackText } from "./input.js";
 import { codePointEnd } from "../shared.js";
 
@@ -19,12 +20,18 @@ interface Ports {
     conversations: Pick<WebClient["conversations"], "open" | "replies" | "members">;
   };
   name(user: string): string;
-  pull(dm: string, repository: string, number: string): Promise<string | undefined>;
+  pull(route: Route, repository: string, number: string): Promise<string | undefined>;
   verify(installation: string, channel: string, user: string): Promise<boolean>;
 }
 type Route = Record<"installation" | "channel" | "owner", string>;
 type Submit = (text: string, occurrence: string) => Promise<void>;
-type Act = (action: string, submit: Submit, occurrence: string) => Promise<string>;
+interface Tap {
+  action: string;
+  submit: Submit;
+  origin: string;
+  current(): boolean;
+}
+type Act = (tap: Tap) => Promise<string>;
 const clip = (text: string, limit: number) =>
   text.length > limit ? `${text.slice(0, codePointEnd(text, limit - 20))}… [shortened]` : text;
 const section = (type: "mrkdwn" | "plain_text", text: string): KnownBlock => ({
@@ -39,13 +46,19 @@ interface Pending extends Route {
   actions: Record<string, string>;
   act: Act;
   message: string | undefined;
+  expires: number;
   busy: boolean;
 }
 interface Started {
   channel: string;
   thread_ts: string;
   repository: string;
+  expires: number;
   busy: boolean;
+}
+function live<V extends { expires: number }>(map: Map<string, V>, key: string) {
+  const entry = map.get(key);
+  return entry && Date.now() < entry.expires ? entry : undefined;
 }
 function hold<V>(map: Map<string, V>, key: string, value: V) {
   map.set(key, value);
@@ -55,6 +68,17 @@ export class DmHandoffs {
   private readonly pending = new Map<string, Pending>();
   private readonly started = new Map<string, Started>();
   constructor(private readonly ports: Ports) {}
+  private async post(message: ChatPostMessageArguments) {
+    try {
+      const sent = await this.ports.web.chat.postMessage(message);
+      return confirmedThreadPost(sent, message.channel, message.thread_ts ?? null)
+        ? sent.ts
+        : undefined;
+    } catch (error) {
+      if (rejectedWrite(error, message.thread_ts ? "text-reply" : "dm-card")) throw error;
+      return undefined;
+    }
+  }
   private async offer(to: Route, blocks: KnownBlock[], actions: Record<string, string>, act: Act) {
     const value = randomUUID();
     const elements = Object.entries(actions).map(([id, label]) =>
@@ -62,18 +86,25 @@ export class DmHandoffs {
     );
     const text = actions[start] ? "Continue your channel request here?" : "Post to the channel?";
     const posted = [...blocks, actionsBlock(...elements)];
-    const entry: Pending = { ...to, blocks, actions, act, message: undefined, busy: false };
+    const entry: Pending = {
+      ...to,
+      blocks,
+      actions,
+      act,
+      message: undefined,
+      expires: Date.now() + lifetime,
+      busy: false,
+    };
     hold(this.pending, value, entry);
     try {
-      const ack = await this.ports.web.chat.postMessage({
+      const message = await this.post({
         channel: to.channel,
         text,
         blocks: posted,
       });
-      entry.message = ack.ts;
-      return true;
+      entry.message ??= message;
+      return !!message;
     } catch (error) {
-      if (!(error instanceof WebAPIPlatformError)) return false;
       this.pending.delete(value);
       throw error;
     }
@@ -97,6 +128,7 @@ export class DmHandoffs {
     const replies = thread
       ? ((await web.conversations.replies({ channel, ts: thread, limit: 50 })).messages ?? [])
       : [];
+    if (!request.current()) throw Error("Inactive handoff request");
     const quotes = replies
       .filter((m) => m.text && Number(m.ts) < Number(occurrence))
       .slice(-4)
@@ -123,10 +155,16 @@ export class DmHandoffs {
     ].join("\n\n");
     const to = { installation, channel: dm, owner: actor };
     const actions = { [start]: "Start", [cancel]: "Cancel" };
-    return this.offer(to, blocks, actions, async (action, submit, origin) => {
+    return this.offer(to, blocks, actions, async ({ action, submit, origin }) => {
       if (action !== start) return "Cancelled.";
       const key = startKey(to, origin);
-      const entry = { channel, thread_ts: thread ?? occurrence, repository, busy: false };
+      const entry = {
+        channel,
+        thread_ts: thread ?? occurrence,
+        repository,
+        expires: Date.now() + lifetime,
+        busy: false,
+      };
       hold(this.started, key, entry);
       await submit(prompt, origin).catch((error: unknown) => {
         if (this.started.get(key) !== entry || entry.busy) return;
@@ -143,7 +181,7 @@ export class DmHandoffs {
     );
   }
   async click(route: Route, message: string, action: string, value: string, submit: Submit) {
-    const entry = this.pending.get(value);
+    const entry = live(this.pending, value);
     const same = (["installation", "channel", "owner"] as const).every(
       (field) => entry?.[field] === route[field],
     );
@@ -152,7 +190,12 @@ export class DmHandoffs {
     entry.message = message;
     entry.busy = true;
     const text = await entry
-      .act(action, submit, `slack:${route.channel}:${message}`)
+      .act({
+        action,
+        submit,
+        origin: `slack:${route.channel}:${message}`,
+        current: () => live(this.pending, value) === entry,
+      })
       .catch(() => undefined);
     if (text === undefined) {
       entry.busy = false;
@@ -166,12 +209,13 @@ export class DmHandoffs {
   }
   reporter(source: Route & { occurrence: string }) {
     const key = startKey(source, source.occurrence);
-    const entry = this.started.get(key);
+    const entry = live(this.started, key);
     if (!entry || entry.busy) return;
     const { channel: dm, installation, owner } = source;
+    const to = { installation, channel: dm, owner };
     const { repository } = entry;
     return async (pullRequest: string) => {
-      if (this.started.get(key) !== entry || entry.busy)
+      if (live(this.started, key) !== entry || entry.busy)
         throw Error("This handoff is no longer available.");
       const number = Number(URL.parse(pullRequest)?.pathname.split("/")[4]);
       const url = `https://github.com/${repository}/pull/${number}`;
@@ -182,15 +226,10 @@ export class DmHandoffs {
         throw Error("Give the URL of a pull request in the repository handed over from a channel.");
       entry.busy = true;
       try {
-        const title = await this.ports.pull(dm, repository, String(number));
+        const title = await this.ports.pull(to, repository, String(number));
         if (!title) throw Error(`GitHub did not confirm pull request ${number} in ${repository}.`);
-        if (this.started.get(key) !== entry) throw Error("This handoff expired.");
-        const offered = await this.offerReport(
-          { installation, channel: dm, owner },
-          entry,
-          title,
-          url,
-        );
+        if (live(this.started, key) !== entry) throw Error("This handoff expired.");
+        const offered = await this.offerReport(to, entry, title, url);
         this.started.delete(key);
         if (!offered)
           return "The button may not have arrived. Ask the owner to check this DM first.";
@@ -204,16 +243,14 @@ export class DmHandoffs {
     const { installation, owner } = to;
     const link = `${escapeSlackText(title.replaceAll(/\s+/g, " "))}\n<${url}>`;
     const body = [section("mrkdwn", `Post this pull request to <#${channel}>?\n${link}`)];
-    return this.offer(to, body, { [report]: "Post to the channel" }, async () => {
+    return this.offer(to, body, { [report]: "Post to the channel" }, async ({ current }) => {
       if (!(await this.member(installation, channel, owner)))
         return "You are no longer a member of that channel, so nothing was posted.";
-      try {
-        await this.ports.web.chat.postMessage({ channel, thread_ts, text: link });
-      } catch (error) {
-        if (error instanceof WebAPIPlatformError) throw error;
-        return "I could not confirm the post. Check the channel before asking again.";
-      }
-      return "Posted.";
+      if (!current()) return "This handoff expired. Nothing was posted.";
+      const message = await this.post({ channel, thread_ts, text: link });
+      return message
+        ? "Posted."
+        : "I could not confirm the post. Check the channel before asking again.";
     });
   }
 }

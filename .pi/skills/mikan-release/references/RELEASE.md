@@ -96,7 +96,7 @@ If it already exists, use `gh release edit <version> ...` and keep prerelease/st
 
 ### 7. Watch the npm publish
 
-Publishing the GitHub release is what ships the package: `.github/workflows/publish.yml` runs on `release: published`. A red workflow means the release exists but nothing reached npm.
+Publishing the GitHub release triggers `.github/workflows/publish.yml`. Manual dispatch also publishes to npm. Both paths check the package, lockfile and changelog; only a release event supplies GitHub metadata to verify. If a run fails, confirm the version’s status on npm before considering an owner-approved retry. Never retry while publication is uncertain.
 
 ```bash
 gh run list --repo geminixiang/mikan --workflow publish.yml --limit 3

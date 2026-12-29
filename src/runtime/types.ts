@@ -130,6 +130,7 @@ export interface ScheduledTurn extends SessionIdentity, Pick<TeamWork, "requestI
   installation: string | undefined;
   occurrence: string;
   text: string;
+  scheduleDefinitionHash?: string;
 }
 
 export interface TeamRoute extends TeamWork {
@@ -370,6 +371,7 @@ export interface NoticeRegistration extends NoticeRoute {
   readonly fireId: string;
   readonly kind: Notice["kind"];
   readonly occurrence: string;
+  readonly scheduleDefinitionHash?: string;
 }
 export interface NoticeTarget {
   readonly installation?: string;

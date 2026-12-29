@@ -577,11 +577,12 @@ if (hasSlack) {
     ...native.platform("slack"),
     installHost: installs,
     handoff: {
-      pull: (dm, repository, number) =>
+      pull: ({ channel: dm, installation, owner }, repository, number) =>
         provisioner.githubPullTitle(
           workspace.office(createOfficeAddress("slack", dm)).key,
           repository,
           number,
+          { platform: "slack", installation, user: owner },
         ),
     },
     installIntake: (lookup) =>

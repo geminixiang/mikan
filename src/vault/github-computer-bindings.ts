@@ -50,7 +50,6 @@ function computer(
   let generation: ReturnType<typeof grantLifetime> | undefined;
   const current = () => !signal.aborted;
   return {
-    person: admission.person,
     refresh(next: ComputerAdmission) {
       admission = next;
     },
@@ -60,6 +59,10 @@ function computer(
       return generation?.revoke(waitForSiblings);
     },
     owner: {
+      matches: (person: Owner) =>
+        admission.person.platform === person.platform &&
+        admission.person.installation === person.installation &&
+        admission.person.user === person.user,
       signal,
       current,
       gitSupported: options.deployment.githubSmartHttp,
@@ -132,12 +135,7 @@ export function githubComputerBindings(options: BindingOptions) {
       const { person, office } = admission;
       const key = JSON.stringify([person.platform, office]);
       let bound = offices.get(key);
-      if (
-        !bound ||
-        bound.owner.signal.aborted ||
-        bound.person.user !== person.user ||
-        bound.person.installation !== person.installation
-      ) {
+      if (!bound || bound.owner.signal.aborted || !bound.owner.matches(person)) {
         void bound?.retire()?.catch(() => undefined);
         bound = computer(options, admission, () => stopped);
         offices.set(key, bound);

@@ -33,22 +33,23 @@ function regular(path: string) {
   const s = lstatSync(path, { throwIfNoEntry: false });
   return s?.isFile() && s.nlink === 1;
 }
-function worktree(scratch: PinnedDirectory, folder: string, key: string, raw: string) {
-  const current = raw.startsWith("gitdir: /workspace/scratch/");
+function scratchPath(path: string, key: string) {
+  const current = path.startsWith("/workspace/scratch/");
   const prefix = current ? "/workspace/scratch/" : `/workspace/${key}/scratch/`;
-  const marker = `gitdir: ${prefix}`;
-  if (!raw.startsWith(marker)) return "other-link";
-  const parts = raw
-    .slice(marker.length)
+  if (!path.startsWith(prefix)) return undefined;
+  const parts = path
+    .slice(prefix.length)
     .replace(/\r?\n$/, "")
     .split("/");
-  if (
-    parts.length !== 4 ||
-    parts[1] !== ".git" ||
-    parts[2] !== "worktrees" ||
-    parts.some((p) => !p || p === "." || p === ".." || /[\0\r\n]/.test(p))
-  )
+  if (parts.some((p) => !p || p === "." || p === ".." || /[\0\r\n]/.test(p))) return undefined;
+  return { current, prefix, parts };
+}
+function worktree(scratch: PinnedDirectory, folder: string, key: string, raw: string) {
+  const marker = "gitdir: ";
+  const path = raw.startsWith(marker) ? scratchPath(raw.slice(marker.length), key) : undefined;
+  if (!path || path.parts.length !== 4 || path.parts[1] !== ".git" || path.parts[2] !== "worktrees")
     return "other-link";
+  const { current, prefix, parts } = path;
   function descend(dir: PinnedDirectory, segments: string[]): boolean {
     const [part, ...rest] = segments;
     if (part) return inside(dir.pathOf(part), (child) => descend(child, rest));
@@ -152,6 +153,34 @@ function checks() {
       }
     });
   }
+  function inspectBacklinks(
+    scratch: PinnedDirectory,
+    git: PinnedDirectory,
+    base: string,
+    key: string,
+  ) {
+    inspectDirectory(git, base, "worktrees", (records, prefix) => {
+      for (const { name } of records.entries())
+        inspectDirectory(records, prefix, name, (record, label) =>
+          inspect(record, label, "gitdir", (backlink) => {
+            const parts = scratchPath(text(backlink), key)?.parts ?? [];
+            const [folder, leaf] = parts;
+            if (!folder || parts.length !== 2 || leaf !== ".git") return;
+            const target = scratch.pathOf(folder);
+            if (!lstatSync(target, { throwIfNoEntry: false })?.isDirectory()) return;
+            if (
+              inside(
+                target,
+                (dir) =>
+                  !lstatSync(dir.pathOf(".git"), { throwIfNoEntry: false }) &&
+                  dir.entries().length > 0,
+              )
+            )
+              note(prefix + name, "incomplete-link");
+          }),
+        );
+    });
+  }
   function scratchFolders(scratch: PinnedDirectory, key: string) {
     const prefix = key + "/scratch/";
     for (const e of scratch.entries()) {
@@ -159,8 +188,11 @@ function checks() {
       if (e.isSymbolicLink()) note(label, "unavailable");
       else if (e.isDirectory())
         inspectDirectory(scratch, prefix, e.name, (dir, base) =>
-          inspect(dir, base, ".git", (f) => {
-            if (lstatSync(f).isDirectory()) return;
+          inspect(dir, base, ".git", (f, gitPath) => {
+            if (lstatSync(f).isDirectory()) {
+              inside(f, (git) => inspectBacklinks(scratch, git, gitPath + "/", key));
+              return;
+            }
             const reason = worktree(scratch, e.name, key, text(f));
             if (reason) note(label, reason);
           }),

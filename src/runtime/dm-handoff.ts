@@ -35,16 +35,16 @@ export function continueInDmTool({ engine, available, verify, send }: Ports) {
       parameters,
       async execute(args, _api, context) {
         if (!Value.Check(parameters, args) || !turn.current()) throw Error("Invalid handoff");
-        if (offered) throw Error("A card was already sent for this message.");
         const result = await guardedTeamCall({
           engine,
           work: turn,
           signal: context.abortSignal ?? AbortSignal.timeout(30000),
           permitted: () => true,
           verify: () => verify(turn.installation, turn.channel, turn.actor),
-          async call() {
+          async call(current) {
+            if (offered) throw Error("A card was already sent for this message.");
             offered = true;
-            return replies[await send({ ...turn, ...args })];
+            return replies[await send({ ...turn, ...args, current })];
           },
         });
         return { output: [{ type: "text", text: result }], details: undefined };

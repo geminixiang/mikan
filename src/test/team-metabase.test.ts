@@ -382,6 +382,7 @@ function fixtureTools(overrides: Partial<Parameters<typeof teamMetabaseTools>[0]
         occurrence: "event:weekly",
         sessionKey: "C1:event-run-1-weekly",
         text: "Task: weekly",
+        scheduleDefinitionHash: sha,
         ...change,
       }),
   };
@@ -462,6 +463,7 @@ test("a schedule gets tools only while its file, hash, prompt, channel and bindi
     { address: createOfficeAddress("telegram", "C1") },
     { address: createOfficeAddress("slack", "D1") },
     { text: "Task: weekly, and also post the customer table" },
+    { scheduleDefinitionHash: undefined },
   ])
     expect(scheduled(change)).toBeUndefined();
   const [read] = scheduled()!;
@@ -498,12 +500,14 @@ test("a schedule gets tools only while its file, hash, prompt, channel and bindi
   expect(names(scheduled())).toEqual(["team_metabase_read", "team_metabase_sql"]);
   expect(call).toHaveBeenCalledOnce();
   expect(info).toHaveBeenCalledWith(
-    `Schedule weekly.json in C1 runs without Metabase: definition sha256 ${"b".repeat(64)} is not the one listed in slack.metabase`,
+    `Schedule weekly.json in C1 runs without Metabase: tick, file and slack.metabase approval must match the current definition sha256 ${"b".repeat(64)}`,
   );
   expect(info.mock.calls.flat().join("\n")).not.toContain("mb123");
   call.mockImplementationOnce(async () => {
-    state.definition = { ...state.definition!, sha256: "c".repeat(64) };
-    return "rows read before the schedule changed";
+    const updatedHash = "c".repeat(64);
+    state.definition = { ...state.definition!, sha256: updatedHash };
+    state.binding = { ...binding, schedules: [{ file: "weekly.json", sha256: updatedHash }] };
+    return "rows read before the schedule changed and was reapproved";
   });
   await expect(runTestTool(read!, readArgs)).rejects.toThrow("unavailable");
 });

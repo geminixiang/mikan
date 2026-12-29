@@ -17,12 +17,21 @@ import {
 import type { Context, MutableModels } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { connectNativeReceipts } from "../adapters/native-receipts.js";
+import { connectPublicListener } from "../adapters/public-occurrence.js";
 import type { ConnectNativeSource } from "../adapters/types.js";
 import { createIdentity } from "../identity/index.js";
 import type { Cause, VerifiedInteraction } from "../identity/types.js";
+import { officeInstallations } from "../office/installations.js";
 import { storedOfficeRecords } from "../office/scope.js";
 import type { OfficeAddress } from "../office/types.js";
-import { admittedWorkTools, admittedOwnerWork, cloudReadTools } from "../runtime/live-receipts.js";
+import {
+  InterruptedReceiptExecution,
+  admittedWorkTools,
+  admittedOwnerWork,
+  cloudReadTools,
+} from "../runtime/live-receipts.js";
+import { NativeIngress } from "../runtime/native-ingress.js";
+import { SessionLifecycle } from "../runtime/session-lifecycle.js";
 import { startTurnJournal } from "../runtime/turn-journal.js";
 import {
   installSessionStorage,
@@ -36,10 +45,13 @@ import { createGlobalSettingsFile } from "../settings/index.js";
 import type {
   ConversationContext,
   ConversationEvent,
+  ConversationMessage,
   ConversationResponder,
   MessagingBot,
   MessagingInfo,
 } from "../runtime/types.js";
+import { MikanAgentSession } from "../harness/session.js";
+import { RUN_CAUSE_CUSTOM_TYPE } from "../runtime/types.js";
 import { MikanModels } from "../harness/models.js";
 import { createOfficeAddress } from "../office/index.js";
 import { createConversationRuntime } from "../runtime/conversation-runtime.js";
@@ -282,6 +294,335 @@ async function sendNativeDm(
   await commits.shift()!();
   return replies;
 }
+
+test.each([
+  { conversation: "C123", thread: undefined },
+  { conversation: "C123", thread: "1000.00" },
+  { conversation: "D123", thread: undefined },
+  { conversation: "D123", thread: "1000.00" },
+])(
+  "Slack → queued web → Slack preserves history order in $conversation / $thread",
+  async ({ conversation, thread }) => {
+    const { models, faux } = createFauxModels();
+    const stateDir = join(workingDir, "state");
+    const workspace = createWorkspace({ root: workingDir, stateDir });
+    const address = createOfficeAddress("slack", conversation);
+    const office = workspace.office(address);
+    office.ensure();
+    const installations = officeInstallations(workspace, installSessionStorage);
+    const ingress = new NativeIngress();
+    const journal = startTurnJournal(
+      join(stateDir, "turns.sqlite"),
+      installations.officeRecords,
+      ingress.evidence,
+      SessionStore.settledAnswer,
+    );
+    const native = ingress.bind({ journal, installations, githubDecision: async () => undefined });
+    const kind = conversation.startsWith("D") ? "direct" : "shared";
+    const prompts: string[][] = [];
+    const viewerLogs: string[][] = [];
+    let viewerChat: ConversationMessage["chat"];
+    const create = localRunnerFactory(workspace, models);
+    const runtime = createConversationRuntime<VerifiedInteraction, Cause>(
+      {
+        ...runtimeServices(stateDir),
+        models,
+        runnerFactory: async (options) => {
+          const runner = await create(options);
+          const run = runner.run.bind(runner);
+          runner.run = async (message, ...args) => {
+            if (message.id.startsWith("viewer:")) {
+              viewerChat = message.chat;
+              const lines = await viewerChat?.read({ offset: 0, limit: Number.MAX_SAFE_INTEGER });
+              viewerLogs.push(lines?.map((line) => line.text) ?? []);
+            }
+            return run(message, ...args);
+          };
+          return runner;
+        },
+      },
+      native.mountLive,
+      native.mountPublic,
+    );
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const queue = vi.spyOn(SessionLifecycle.prototype, "enqueue");
+    try {
+      faux.setResponses(
+        Array.from({ length: 4 }, () => async (context: Context) => {
+          prompts.push(
+            userTextsOf(context)
+              .join("\n")
+              .match(/HISTORY-[A-Z]/g) ?? [],
+          );
+          if (prompts.length === 1) await gate;
+          return fauxAssistantMessage("done");
+        }),
+      );
+      const slack = native.platform("slack");
+      if (!slack.connectLive) throw Error("Missing Slack intake");
+      const submit = await connectNativeReceipts(slack.connectLive, {
+        platform: "slack",
+        installation: "fixture",
+        locate: async () => undefined,
+      });
+      const channel = connectPublicListener("slack", slack.connectPublic, () => "fixture");
+      const viewer = connectPublicListener("slack", native.connectViewer, () => "session-view");
+      function log(ts: string, text: string, threadTs = thread) {
+        appendFileSync(office.logPath, `${JSON.stringify({ ts, threadTs, user: "U1", text })}\n`);
+      }
+      const reply = vi.fn(async () => {});
+      function say(id: string, text: string) {
+        const web = id.startsWith("viewer:");
+        if (!web && kind === "direct")
+          return submit(
+            {
+              office: address,
+              user: "U1",
+              peer: "U1",
+              occurrence: `slack:${conversation}:${id}`,
+              installation: "fixture",
+              kind,
+              origin: "own_message",
+            },
+            { text, thread: thread ?? null, materialize: async () => [], reply },
+          );
+        return (web ? viewer : channel)({
+          conversation,
+          thread,
+          kind,
+          text,
+          occurrence: id,
+          nativeId: id,
+          actor: "U1",
+          nativeHumanInput: web ? undefined : true,
+          type: web ? "session_view" : "message",
+          materialize: async () => [],
+          bot: { ...bot, conversationKindOf: () => kind },
+          responder: makeResponder(),
+        })();
+      }
+      const root = thread ? ["HISTORY-R"] : [];
+      if (thread) log(thread, "HISTORY-R");
+      log("1000.01", "HISTORY-X", "another-thread");
+      log("1000.02", "HISTORY-A");
+      if (kind === "direct") log("1000.03", "HISTORY-P");
+      const a = say("1000.02", "HISTORY-A");
+      await vi.waitFor(() => expect(prompts).toHaveLength(1));
+      if (kind === "shared") log("1000.03", "HISTORY-P");
+      const w = say("viewer:fixture:submission", "HISTORY-W");
+      await vi.waitFor(() => expect(queue).toHaveBeenCalledTimes(2));
+      if (kind === "shared") log("1000.04", "HISTORY-B");
+      const b = say("1000.04", "HISTORY-B");
+      await vi.waitFor(() => expect(queue).toHaveBeenCalledTimes(3));
+      log("1000.05", "HISTORY-F");
+      release();
+      await Promise.all([a, w, b]);
+      if (kind === "direct") {
+        await vi.waitFor(() => expect(reply).toHaveBeenCalledTimes(2));
+        log("1000.04", "HISTORY-B");
+      }
+      log("1000.06", "HISTORY-B");
+      await say("viewer:fixture:later", "HISTORY-V");
+      const before = [...root, "HISTORY-A", "HISTORY-P", "HISTORY-W"];
+      expect(prompts).toEqual([
+        [...root, "HISTORY-A"],
+        before,
+        [...before, "HISTORY-B"],
+        [...before, "HISTORY-B", "HISTORY-F", "HISTORY-B", "HISTORY-V"],
+      ]);
+      expect(viewerLogs[0]).toEqual([...root, "HISTORY-X", "HISTORY-A", "HISTORY-P"]);
+      await expect(viewerChat?.read({ offset: 0, limit: 1 })).rejects.toThrow(/admitted work/);
+    } finally {
+      release();
+      queue.mockRestore();
+      native.stop();
+      await runtime.shutdown(0);
+      journal.close();
+    }
+  },
+);
+
+test.each(["before marker", "before prompt", "during tool"])(
+  "Slack DM interrupted %s: recovery after backfill represents the input once on the next web turn",
+  async (cut) => {
+    const stateDir = join(workingDir, "state");
+    const workspace = createWorkspace({ root: workingDir, stateDir });
+    const address = createOfficeAddress("slack", "D123");
+    const office = workspace.office(address);
+    office.ensure();
+    const installations = officeInstallations(workspace, installSessionStorage);
+    const entered = vi.fn();
+    const reply = vi.fn(async () => {});
+    const placed = cut === "during tool";
+    const prompt = vi.spyOn(MikanAgentSession.prototype, "prompt");
+    const resume = vi.spyOn(MikanAgentSession.prototype, "continueInterrupted");
+    const marker = vi.spyOn(SessionStore.prototype, "appendCustomEntry");
+    const interrupted = new InterruptedReceiptExecution("fixture interruption");
+    if (cut === "before marker") marker.mockRejectedValueOnce(interrupted);
+    if (cut === "before prompt") prompt.mockRejectedValueOnce(interrupted);
+    async function boot() {
+      const { models, faux } = createFauxModels();
+      const ingress = new NativeIngress();
+      const journal = startTurnJournal(
+        join(stateDir, "turns.sqlite"),
+        installations.officeRecords,
+        ingress.evidence,
+        SessionStore.settledAnswer,
+      );
+      const native = ingress.bind({
+        journal,
+        installations,
+        githubDecision: async () => undefined,
+      });
+      const commits: (() => Promise<void>)[] = [];
+      const runtime = createConversationRuntime<VerifiedInteraction, Cause>(
+        {
+          ...runtimeServices(stateDir),
+          models,
+          runnerFactory: localRunnerFactory(workspace, models, [
+            () => ({
+              tools: [
+                {
+                  name: "slow",
+                  description: "Wait until interrupted",
+                  parameters: Type.Object({}),
+                  execute: async (_params, _api, { abortSignal }) => {
+                    entered();
+                    return new Promise<never>((_, reject) =>
+                      abortSignal?.addEventListener("abort", () =>
+                        reject(new Error("interrupted")),
+                      ),
+                    );
+                  },
+                },
+              ],
+              bindRun() {},
+            }),
+          ]),
+        },
+        (install) =>
+          native.mountLive((options) =>
+            install({ ...options, queue: (commit) => commits.push(commit) }),
+          ),
+        native.mountPublic,
+      );
+      const slack = native.platform("slack");
+      if (!slack.connectLive) throw Error("Missing Slack intake");
+      const submit = await connectNativeReceipts(slack.connectLive, {
+        platform: "slack",
+        installation: "fixture",
+        locate: async () => ({ peer: "U1", reply }),
+      });
+      return {
+        submit,
+        commits,
+        native,
+        faux,
+        async close() {
+          native.stop();
+          await runtime.shutdown(0);
+          journal.close();
+        },
+      };
+    }
+    try {
+      const initial = await boot();
+      try {
+        const { submit, commits, faux } = initial;
+        faux.setResponses([
+          placed
+            ? fauxAssistantMessage(fauxToolCall("slow", {}), { stopReason: "toolUse" })
+            : fauxAssistantMessage("unexpected"),
+        ]);
+        const first = sendNativeDm(submit, commits, {
+          office: address,
+          user: "U1",
+          occurrence: "slack:D123:1000.02",
+          text: "HISTORY-A",
+        });
+        const failed = expect(first).rejects.toBeInstanceOf(InterruptedReceiptExecution);
+        if (placed) {
+          await vi.waitFor(() => expect(entered).toHaveBeenCalledOnce());
+          const session = prompt.mock.contexts[0];
+          if (!(session instanceof MikanAgentSession)) throw Error("No interrupted session");
+          await session.sessionStore.close();
+        }
+        await failed;
+      } finally {
+        await initial.close();
+      }
+      prompt.mockClear();
+      for (const [ts, text] of [
+        ["1000.02", "HISTORY-A"],
+        ["1000.03", "HISTORY-P"],
+      ])
+        appendFileSync(office.logPath, `${JSON.stringify({ ts, text, user: "U1" })}\n`);
+      const reopened = await boot();
+      try {
+        const { commits, faux, native } = reopened;
+        expect(commits).toHaveLength(1);
+        const seen: string[][] = [];
+        faux.setResponses(
+          Array.from({ length: 2 }, () => async (context: Context) => {
+            seen.push(
+              userTextsOf(context)
+                .join("\n")
+                .match(/HISTORY-[A-Z]/g) ?? [],
+            );
+            return fauxAssistantMessage("done");
+          }),
+        );
+        await commits[0]!();
+        expect(prompt).not.toHaveBeenCalled();
+        expect(resume).toHaveBeenCalledTimes(Number(placed));
+        expect(reply).toHaveBeenCalledTimes(Number(placed));
+        expect(seen).toEqual(placed ? [["HISTORY-A"]] : []);
+        const viewer = connectPublicListener("slack", native.connectViewer, () => "session-view");
+        await viewer({
+          conversation: "D123",
+          kind: "direct",
+          actor: "U1",
+          occurrence: "viewer:fixture:next",
+          nativeId: "viewer:fixture:next",
+          type: "session_view",
+          text: "HISTORY-W",
+          materialize: async () => [],
+          bot,
+          responder: makeResponder(),
+        })();
+        expect(seen.at(-1)).toEqual(["HISTORY-A", "HISTORY-P", "HISTORY-W"]);
+        const session = await SessionStore.inspect(office, "D123");
+        if (!session) throw Error("Missing recovered session");
+        const entries = await session.getEntries();
+        const cause = entries.filter(
+          (entry) =>
+            entry.type === "custom" &&
+            entry.customType === RUN_CAUSE_CUSTOM_TYPE &&
+            isRecord(entry.data) &&
+            entry.data.messageId === "1000.02",
+        );
+        expect(cause).toHaveLength(cut === "before marker" ? 0 : 1);
+        expect(
+          entries.filter(
+            (entry) => entry.type === "message" && entry.history?.messageId === "1000.02",
+          ),
+        ).toHaveLength(placed ? 0 : 1);
+        if (placed)
+          expect(entries[entries.indexOf(cause[0]!) + 1]).toMatchObject({
+            type: "message",
+            message: { role: "user" },
+          });
+      } finally {
+        await reopened.close();
+      }
+    } finally {
+      prompt.mockRestore();
+      resume.mockRestore();
+      marker.mockRestore();
+    }
+  },
+);
 
 test.each(["slack", "telegram"] as const)(
   "%s ordinary DM can look up its earlier tool result without running it again",

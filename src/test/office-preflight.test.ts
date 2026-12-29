@@ -104,3 +104,53 @@ test("a matched current link is clear but a wrong backlink or linked parent is n
   writeFileSync(pointer, "gitdir: /workspace/scratch/escape/.git/worktrees/task\n");
   expect(await run()).toBe(1);
 });
+
+test("a first-level checkout missing its .git pointer is reported from its surviving admin record", async () => {
+  const { office, run, output } = setup();
+  const scratch = join(office.dir, "scratch");
+  const record = join(scratch, "main/.git/worktrees/task");
+  mkdirSync(record, { recursive: true });
+  mkdirSync(join(scratch, "task"));
+  const prefix = `/workspace/${office.key}/scratch`;
+  const backlink = prefix + "/task/.git\n";
+  writeFileSync(join(record, "gitdir"), backlink);
+  for (const name of ["HEAD", "index"]) writeFileSync(join(record, name), "fixture");
+  writeFileSync(join(scratch, "task/result.txt"), "uncommitted\n");
+
+  expect(await run()).toBe(1);
+  expect(output()).toContain(
+    JSON.stringify({
+      path: `${office.key}/scratch/main/.git/worktrees/task`,
+      reason: "incomplete-link",
+    }),
+  );
+  expect(readFileSync(join(record, "gitdir"), "utf8")).toBe(backlink);
+  expect(readFileSync(join(scratch, "task/result.txt"), "utf8")).toBe("uncommitted\n");
+});
+
+test("ignores stale and external backlinks, without following a checkout symlink", async () => {
+  const { base, office, run, output } = setup();
+  const scratch = join(office.dir, "scratch");
+  const mounted = `/workspace/${office.key}/scratch`;
+  const outside = join(base, "outside");
+  mkdirSync(outside);
+  writeFileSync(join(outside, "private.txt"), "synthetic sentinel");
+  for (const [name, target] of Object.entries({
+    stale: `${mounted}/missing/.git`,
+    empty: `${mounted}/empty/.git`,
+    external: `${outside}/.git`,
+  })) {
+    const record = join(scratch, "main/.git/worktrees", name);
+    mkdirSync(record, { recursive: true });
+    writeFileSync(join(record, "gitdir"), `${target}\n`);
+  }
+  mkdirSync(join(scratch, "empty"));
+  expect(await run()).toBe(0);
+  symlinkSync(outside, join(scratch, "missing"));
+  expect(await run()).toBe(1);
+  expect(output()).toContain(
+    JSON.stringify({ path: `${office.key}/scratch/missing`, reason: "unavailable" }),
+  );
+  expect(output()).not.toContain("incomplete-link");
+  expect(output()).not.toContain(outside);
+});

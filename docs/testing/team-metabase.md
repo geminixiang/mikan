@@ -55,11 +55,11 @@ Each line gives `file`, `channel`, `sha256`, `cron`, `timezone` and `text`. Read
 }
 ```
 
-The hash covers the normalized text, cron expression and time zone, and the channel. A change that alters the hash removes access, whether made by a person or by the agent's `event` tool. Print and review the new definition before listing it again. A listed schedule gets these tools and no other credential.
+The hash covers the normalized text, cron expression and time zone, and the channel. A change that alters the hash removes access, whether made by a person or by the agent's `event` tool. Print and review the new definition before listing it again. Reapproval allows new ticks from the reviewed definition, not pending or running ticks from the old one. A tick queued by an older build without a recorded hash still runs without Metabase; let the next approved tick run rather than replaying the earlier report. A listed schedule gets these tools and no other credential.
 
 ## Acceptance
 
-With project owner and operator approval, ask a full member to mention Mikan in the bound channel and request a known saved question. Compare with Metabase. Repeat from an unbound channel. Verify the write tool is absent and SQL is unavailable without `sql: true`. Let a listed schedule run once, change its text, and verify that its next run does not get Metabase tools. Remove the binding and retry. Check OC runtime tokens and pending entries in the public mint journal after each step; the OC runtime grant has no server-side TTL, so a failed cleanup needs reconciliation.
+With project owner and operator approval, ask a full member to mention Mikan in the bound channel and request a known saved question. Compare with Metabase. Repeat from an unbound channel. Verify the write tool is absent and SQL is unavailable without `sql: true`. Let a listed schedule run once, change its text, and verify that its next run does not get Metabase tools. Also check that a pending tick cannot read after restart if you remove its approval or edit and reapprove its timing before it runs. Remove the binding and retry without replacing the channel's Computer. Check OC runtime tokens and pending entries in the public mint journal after each step; the OC runtime grant has no server-side TTL, so a failed cleanup needs reconciliation.
 
 For a local integration test with no real Metabase, install dependencies in a trusted OC checkout that has the two actions, then run:
 

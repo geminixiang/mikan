@@ -17,15 +17,16 @@ import { privateReceiptFixture } from "./fixtures/vault-private-receipt.js";
 import { localRunnerFactory } from "./local-execution.js";
 import { runtimeServices } from "./runtime-services.js";
 import { createWorkspace } from "./workspace-fixture.js";
-import { WebAPIPlatformError } from "@slack/web-api";
+import { WebAPIPlatformError, WebAPIRateLimitedError } from "@slack/web-api";
 import { DmHandoffs } from "../adapters/slack/dm-handoff.js";
 import * as log from "../log.js";
 import { listenSlackReceipts } from "../adapters/slack/live-receipts.js";
 import type { SlackSocketEventArgs } from "../adapters/slack/types.js";
 import type { VerifiedInteraction } from "../identity/types.js";
 import { liveTeamTools } from "../runtime/team-guard.js";
-import { continueInDmTool } from "../runtime/dm-handoff.js";
-import { githubPullTitle } from "../sandbox/github-provisioning.js";
+import { continueInDmTool, type HandoffRequest } from "../runtime/dm-handoff.js";
+import { SandboxBridges } from "../sandbox/bridges.js";
+import { GithubComputerProvisioning, githubPullTitle } from "../sandbox/github-provisioning.js";
 import { isRecord } from "../unknown-values.js";
 import { runTestTool } from "./tool-api.js";
 
@@ -53,7 +54,7 @@ function visible(message: { channel: string; text?: string; blocks?: unknown[] }
 }
 const refused = () => new WebAPIPlatformError({ ok: false, error: "channel_not_found" });
 function ledger(Ledger = DmHandoffs) {
-  const state = { member: true, title: "Fix flaky login" };
+  const state = { member: true, title: "Fix flaky login", missingAck: false };
   const posted: (Posted & { ts: string })[] = [];
   const updated: (Posted & { ts: string })[] = [];
   const fail: Partial<Record<"open" | "post" | "afterPost" | "submit" | "update", Error>> = {};
@@ -81,7 +82,13 @@ function ledger(Ledger = DmHandoffs) {
           const ts = `500.${posted.length + 1}`;
           posted.push({ ...visible(message), thread_ts: message.thread_ts, ts });
           if (fail.afterPost) throw fail.afterPost;
-          return { ok: true, channel: message.channel, ts };
+          if (state.missingAck) return { ok: true };
+          return {
+            ok: true,
+            channel: message.channel,
+            ts,
+            message: { thread_ts: message.thread_ts },
+          };
         },
         update: async (message) => {
           if (fail.update) throw fail.update;
@@ -101,7 +108,7 @@ function ledger(Ledger = DmHandoffs) {
         replies: async () => ({ ok: true, messages: thread }),
         members: async ({ cursor }) =>
           cursor
-            ? { ok: true, members: state.member ? ["U1"] : [], response_metadata: {} }
+            ? { ok: true, members: state.member ? ["U1", "one"] : [], response_metadata: {} }
             : { ok: true, members: ["U9"], response_metadata: { next_cursor: "next" } },
       },
     },
@@ -329,7 +336,11 @@ test("a report button appears only for a pull request GitHub confirms, and posts
   await expect(f.report(pr)).rejects.toThrow();
   f.fail.post = undefined;
   await f.report("https://github.com/Acme/Demo/pull/7");
-  expect(f.pull).toHaveBeenLastCalledWith("D-U1", "acme/demo", "7");
+  expect(f.pull).toHaveBeenLastCalledWith(
+    { installation: "T1", channel: "D-U1", owner: "U1" },
+    "acme/demo",
+    "7",
+  );
   expect(f.reporter()).toBeUndefined();
   const offer = f.card();
   expect(JSON.stringify(offer.blocks)).toContain(pr);
@@ -386,6 +397,86 @@ test("a refused post keeps the report button; an unconfirmed one retires it and 
   expect(f.posted.filter((message) => message.channel === "C1")).toHaveLength(1);
 });
 
+test.each([
+  "rate limit",
+  "ekm_access_denied",
+  "org_login_required",
+  "cannot_reply_to_message",
+  "app_access_restricted",
+  "message_limit_exceeded",
+  "restricted_action_read_only_channel",
+  "restricted_action_thread_locked",
+])("a Slack %s refusal leaves the report button usable", async (error) => {
+  const f = ledger();
+  await f.send();
+  await f.click();
+  await f.report(pr);
+  const button = f.card();
+  f.fail.post =
+    error === "rate limit"
+      ? new WebAPIRateLimitedError(1)
+      : new WebAPIPlatformError({ ok: false, error });
+  await f.click(button);
+  expect(f.posted).toHaveLength(2);
+  f.fail.post = undefined;
+  await f.click(button);
+  expect(f.posted.at(-1)).toMatchObject({ channel: "C1", thread_ts: "100.1" });
+});
+
+test.each([
+  "invalid_blocks",
+  "block_mismatch",
+  "thread_not_found",
+  "msg_too_long",
+  "restricted_action_thread_only_channel",
+])("a text report never retries an inapplicable %s response", async (error) => {
+  const f = ledger();
+  await f.send();
+  await f.click();
+  await f.report(pr);
+  const button = f.card();
+  f.fail.afterPost = new WebAPIPlatformError({ ok: false, error });
+  await f.click(button);
+  f.fail.afterPost = undefined;
+  await f.click(button);
+  expect(f.posted.filter((m) => m.channel === "C1")).toHaveLength(1);
+});
+
+test.each([
+  "block_mismatch",
+  "msg_too_long",
+  "thread_not_found",
+  "restricted_action_thread_locked",
+])("DM cards treat unexpected %s as uncertain", async (error) => {
+  const f = ledger();
+  f.fail.afterPost = new WebAPIPlatformError({ ok: false, error });
+  expect(await f.send()).toBe("unknown");
+  await f.click();
+  const report = f.reporter()!;
+  expect(await report(pr)).toContain("may not have arrived");
+  await expect(report(pr)).rejects.toThrow();
+  expect(f.posted).toHaveLength(2);
+});
+
+test.each(["fatal_error", "missing acknowledgement"])(
+  "%s confirms neither cards nor a report and allows no replay",
+  async (fault) => {
+    const f = ledger();
+    if (fault === "fatal_error")
+      f.fail.afterPost = new WebAPIPlatformError({ ok: false, error: fault });
+    else f.state.missingAck = true;
+    expect(await f.send()).toBe("unknown");
+    await f.click();
+    const report = f.reporter()!;
+    expect(await report(pr)).toContain("may not have arrived");
+    await expect(report(pr)).rejects.toThrow();
+    await f.click();
+    await f.click();
+    expect(f.updated.at(-1)?.text).toContain("Check the channel");
+    expect(f.posted).toHaveLength(3);
+  },
+);
+
 test("someone who left the channel cannot post the report", async () => {
   const f = ledger();
   await f.send({ thread: undefined });
@@ -402,7 +493,9 @@ function turn(
   available = true,
 ) {
   const occurrence = {};
-  const send = vi.fn(async (): Promise<"sent" | "unknown" | "failed"> => "sent");
+  const send = vi.fn(
+    async (_request: HandoffRequest): Promise<"sent" | "unknown" | "failed"> => "sent",
+  );
   const state = { member: true };
   const tool = continueInDmTool({
     engine: {
@@ -442,6 +535,27 @@ test("the channel tool hands the host this turn's requester and words, once per 
   expect(t.send).toHaveBeenCalledOnce();
 });
 
+test("cancellation while Slack loads the thread prevents a late Start card", async () => {
+  const f = ledger();
+  const t = turn();
+  const controller = new AbortController();
+  t.send.mockImplementation((handoff) => {
+    const sending = f.handoffs.send(handoff);
+    controller.abort();
+    return sending;
+  });
+  await expect(runTestTool(t.tool!, call, { signal: controller.signal })).rejects.toThrow();
+  expect(t.send).toHaveBeenCalledOnce();
+  expect(f.posted).toEqual([]);
+});
+
+test("simultaneous handoff calls for one message send only one Start card", async () => {
+  const t = turn();
+  const calls = await Promise.allSettled([runTestTool(t.tool!, call), runTestTool(t.tool!, call)]);
+  expect(t.send).toHaveBeenCalledOnce();
+  expect(calls.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+});
+
 test.each([
   ["failed", "Please ask me for this in a direct message."],
   ["unknown", "I may have sent this to your direct messages. Please check there first."],
@@ -476,6 +590,65 @@ test("GitHub's reply names the pull request only for the expected repository", (
   expect(githubPullTitle(200, Buffer.from("[]"), "acme/demo")).toBeUndefined();
   expect(githubPullTitle(200, Buffer.from("<html>"), "acme/demo")).toBeUndefined();
 });
+
+test.each(["peer", "installation", "opening", "grant", "response", "unchanged"])(
+  "PR verification uses the same linked DM owner through the entire read: %s",
+  async (change) => {
+    const id = "1".repeat(64);
+    const key = "dm-one";
+    const stamp = [
+      id,
+      "true",
+      "2026-01-01T00:00:00Z",
+      `${SandboxBridges.networkName(key)}=${"2".repeat(64)}/${"3".repeat(64)};`,
+    ].join("\t");
+    const person = { platform: "slack", installation: "acme", user: "one" };
+    let version = "first";
+    const api = vi.fn(async () => {
+      if (change === "response") version = "replacement";
+      return {
+        status: 200,
+        body: Buffer.from(
+          JSON.stringify({ title: "Fix", base: { repo: { full_name: request.repository } } }),
+        ),
+      };
+    });
+    const signal = new AbortController().signal;
+    const current = () => true;
+    const owner = {
+      signal,
+      current,
+      linked: current,
+      generation: () => version,
+      matches: (candidate: typeof person) =>
+        candidate.platform === person.platform &&
+        candidate.installation === person.installation &&
+        candidate.user === person.user,
+      grant: vi.fn(async () => {
+        if (change === "grant") version = "replacement";
+        return { signal, current, api };
+      }),
+    };
+    const broker = new GithubComputerProvisioning(
+      { ownerFor: () => owner, cert: Buffer.alloc(0), listen: async () => {} },
+      async () => stamp,
+      async () => ({ stdout: "/usr/bin" }),
+    );
+    await broker.ensure(key, id, owner);
+    onTestFinished(() => broker.reset());
+    const verifying = broker.pullTitle(key, request.repository, "7", {
+      ...person,
+      user: change === "peer" ? "two" : person.user,
+      installation: change === "installation" ? "other" : person.installation,
+    });
+    if (change === "opening") version = "replacement";
+    const result = await verifying;
+    if (["peer", "installation", "opening"].includes(change))
+      expect(owner.grant).not.toHaveBeenCalled();
+    expect(api).toHaveBeenCalledTimes(change === "response" || change === "unchanged" ? 1 : 0);
+    expect(result).toBe(change === "unchanged" ? "Fix" : undefined);
+  },
+);
 
 test("a verified Start tap enters the DM as the owner's own message; another person's tap does not", async () => {
   const f = ledger();
@@ -751,6 +924,51 @@ test("a Start the journal accepted but the host saw fail runs once when the kept
   ).toBeTypeOf("function");
 });
 
+test("overlapping Starts for the same repository post once to their own threads despite a Slack internal error", async () => {
+  const root = mkdtempSync(join(tmpdir(), "handoff-"));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  const f = ledger();
+  const r = await privateReceiptFixture(root, "earlier", { office: "D-one", handoffs: f.handoffs });
+  await r.close(async (text, run) => {
+    if (text === "earlier") return "done";
+    const tools = admittedWorkTools(r.journal, invocation(run), undefined, undefined, (source) =>
+      f.handoffs.reporter(source),
+    )(run);
+    const report = tools.find((tool) => tool.name === "report_to_channel");
+    await runTestTool(report!, { pull_request: text.includes("Fix search") ? pr + "1" : pr });
+    return "done";
+  });
+  await Promise.all([
+    f.send(dmOwner),
+    f.send({ ...dmOwner, thread: "200.1", occurrence: "200.5", text: "Fix search" }),
+  ]);
+  const [first, second] = f.posted;
+  await tapCard(f, r, first);
+  const start = r.github.queued();
+  await tapCard(f, r, second);
+  const later = r.github.queued();
+  await tapCard(f, r, first);
+  expect(r.github.queued()).toBe(later);
+  await start();
+  await later();
+  const route = { installation: "acme", channel: "D-one", owner: "one" };
+  expect(f.pull.mock.calls).toEqual([
+    [route, "acme/demo", "7"],
+    [route, "acme/demo", "71"],
+  ]);
+  expect(f.posted).toHaveLength(4);
+  const [, , a, b] = f.posted;
+  f.fail.afterPost = new WebAPIPlatformError({ ok: false, error: "internal_error" });
+  await tapCard(f, r, b);
+  f.fail.afterPost = undefined;
+  await tapCard(f, r, b);
+  await tapCard(f, r, a);
+  expect(f.posted.slice(4)).toMatchObject([
+    { channel: "C1", thread_ts: "200.1", text: expect.stringContaining(`<${pr}1>`) },
+    { channel: "C1", thread_ts: "100.1", text: expect.stringContaining(`<${pr}>`) },
+  ]);
+});
+
 test("a second handoff for the same repository does not redirect a running task's report", async () => {
   const f = ledger();
   await f.send();
@@ -915,6 +1133,33 @@ test("a Start value cannot bind a different message in the same DM", async () =>
   expect(f.started).toEqual([]);
   await f.click();
   expect(f.started).toHaveLength(1);
+});
+
+test("a delayed cleanup timer does not extend the lifetime of Start or its reporter", async () => {
+  vi.useFakeTimers();
+  const f = ledger();
+  await f.send();
+  await f.click();
+  const report = f.reporter()!;
+  await f.send();
+  vi.setSystemTime(Date.now() + 24 * 3_600_000);
+  await f.click();
+  expect(f.started).toHaveLength(1);
+  expect(f.reporter()).toBeUndefined();
+  await expect(report(pr)).rejects.toThrow();
+  expect(f.pull).not.toHaveBeenCalled();
+});
+
+test("a report expiring during the membership check is not posted", async () => {
+  vi.useFakeTimers();
+  const f = ledger();
+  await f.send();
+  await f.click();
+  await f.report(pr);
+  const posting = f.click();
+  vi.advanceTimersByTime(24 * 3_600_000);
+  await posting;
+  expect(f.posted).toHaveLength(2);
 });
 
 test("a refusal after expiry cannot restore a report button", async () => {

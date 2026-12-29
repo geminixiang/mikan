@@ -569,6 +569,56 @@ describe("ChatHistorySync", () => {
     expect(text).not.toContain("queued future turn");
   });
 
+  test.each([
+    { sessionKey: "C123", reset: false },
+    { sessionKey: "C123:1000.01", reset: false },
+    { sessionKey: "C123", reset: true },
+  ])(
+    "a cold web turn uses the admitted prefix for root, bootstrap and sync ($sessionKey, reset: $reset)",
+    async ({ sessionKey, reset }) => {
+      const manager = new ChatHistorySync({ isCommandText, now: () => new Date(1000000) });
+      if (reset) await manager.resetSession({ office, sessionKey });
+      const threadTs = sessionKey.split(":")[1];
+      const seed = {
+        ts: "1000.01",
+        date: new Date(1000010).toISOString(),
+        text: "before admission 🍊",
+        threadTs,
+      };
+      writeLog([
+        { ts: "999.01", text: "before reset", date: new Date(999010).toISOString() },
+        seed,
+        { ts: "1000.02", threadTs, isMessagingBot: true, sessionKey, text: "own answer" },
+      ]);
+      const file = pinOfficeChat(office.workspace, office.address, "at-admission");
+      try {
+        const chat = bindChat(file, () => ({ sessionKey }));
+        for (const entry of [
+          { ...seed, text: "changed root" },
+          { ts: "1000.03", threadTs, text: "queued future turn" },
+        ])
+          appendFileSync(office.logPath, `${JSON.stringify(entry)}\n`);
+        const turn = { office, sessionKey, chat, currentMessageId: "viewer:fixture:submission" };
+        const scope = await manager.resolveSessionScope(turn);
+        expect(scope.threadRootMessage?.text).toBe(threadTs ? seed.text : undefined);
+        const session = await SessionStore.open(office, sessionKey);
+        try {
+          await manager.syncSessionManager({ ...turn, sessionManager: session });
+        } finally {
+          await session.close();
+        }
+        const text = await readContextText(sessionKey);
+        expect(text.match(/before admission 🍊/g)).toHaveLength(1);
+        expect(text).not.toMatch(/changed root|queued future turn|own answer/);
+        if (reset) expect(text).not.toContain("before reset");
+        writeLog([]);
+        await expect(manager.readSessionUpdate(turn)).rejects.toThrow(/truncated/);
+      } finally {
+        file.close();
+      }
+    },
+  );
+
   test("coalesces streamed bot log chunks before importing history", async () => {
     writeLog([
       {

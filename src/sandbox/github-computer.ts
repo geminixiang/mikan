@@ -31,7 +31,13 @@ interface GithubComputerGrant {
   api(request: UpstreamRequest): Promise<UpstreamReply>;
   git?(request: UpstreamRequest): Promise<UpstreamReply>;
 }
+export interface GithubPrincipal {
+  platform: string;
+  installation: string;
+  user: string;
+}
 export interface GithubComputerOwner {
+  matches?(person: GithubPrincipal): boolean;
   gitSupported?: boolean;
   linked(): boolean;
   generation?(): string | undefined;
@@ -164,13 +170,12 @@ function computerPresence({ instance, observe, owner }: GithubComputerOptions) {
     close();
     await drain();
   }
-  return { signal, close, retire, present, trackRevoke };
+  return { owner, signal, close, retire, present, trackRevoke };
 }
 
 const gitResponse = /^application\/x-git-(?:receive|upload)-pack-(?:advertisement|result)$/;
 export function openGithubComputer(options: GithubComputerOptions) {
-  const { owner } = options;
-  const { signal, close, retire, present, trackRevoke } = computerPresence(options);
+  const { owner, signal, close, retire, present, trackRevoke } = computerPresence(options);
   const upstreamFence = new AbortController();
   const upstreamSignal = AbortSignal.any([signal, upstreamFence.signal]);
   let denial: typeof unavailable | undefined;
@@ -195,7 +200,7 @@ export function openGithubComputer(options: GithubComputerOptions) {
     get needsReattachment() {
       return upstreamSignal.aborted;
     },
-    async dispatch(input: GithubEgressRequest): Promise<UpstreamReply> {
+    async dispatch(input: GithubEgressRequest, current = () => true): Promise<UpstreamReply> {
       const request = { ...input };
       let submittedWrite = false;
       let forwarded = false;
@@ -205,11 +210,11 @@ export function openGithubComputer(options: GithubComputerOptions) {
         const target = route(request);
         if (!target) return unsupported();
         const { service, path } = target;
-        if (!(await present())) return refused();
+        if (!(await present()) || !current()) return refused();
         if (denial) return denial();
         if (owner.gitSupported === false) return service === "git" ? gitDisabled() : apiDisabled();
         const grant = await owner.grant();
-        if (!(await present())) return refused();
+        if (!(await present()) || !current()) return refused();
         if (upstreamSignal.aborted) return fence(expired);
         if (!grant) return grantSignal ? fence(expired) : unavailable();
         if (!watch(grant) || !grant.current()) return fence(expired);
@@ -229,10 +234,11 @@ export function openGithubComputer(options: GithubComputerOptions) {
               !["GET", "HEAD"].includes(request.method) &&
               (service !== "git" || request.path.endsWith("/git-receive-pack"));
           },
-          beforeSend: async () => (await present()) && !upstreamSignal.aborted && grant.current(),
+          beforeSend: async () =>
+            (await present()) && current() && !upstreamSignal.aborted && grant.current(),
         });
         if (reply.status === 401) return fence(expired);
-        if (!(await present()) || signal.aborted)
+        if (!(await present()) || !current() || signal.aborted)
           return submittedWrite ? uncertain(request) : refused();
         if (upstreamSignal.aborted || !grant.current())
           return submittedWrite ? uncertain(request) : fence(expired);
