@@ -9,6 +9,8 @@ description: DM で OpenConnector の個人アカウントを管理します。
 
 DM で Slack は `/pi-login`、Discord と Telegram は `/login` を使い、サービス名を付けて接続します。Slack の `/pi-login forget <service>`、Discord と Telegram の `/login forget <service>` は Mikan のアクセスだけを解除します。チームの OpenConnector に残る接続を削除したい場合は管理者に依頼してください。個人アカウントを利用できない場合は `/login` に表示されます。リンクは本人専用で、有効期限が短く、1 回だけ使えます。他人のリンクは開かないでください。プロバイダーがアカウント情報を返した場合は DM で確認できます。
 
+個人用 MCP の操作が終わった時点で連携アカウントを確認できない場合、Mikan は結果を破棄します。操作自体は完了している可能性があるので、再試行する前にサービス側で結果を確認してください。
+
 DM の連携トークンはファイルや環境変数で sandbox に渡されません。対応する OpenConnector なら [GitHub](/ja/oauth/github/) 連携後に DM で `git` と `gh` も利用できます。チャンネルに連携は引き継がれません。従来の vault や任意の環境変数は個人アカウントには引き継がれません。
 
 有効な personal vault の初回起動時に署名鍵が作られます。`~/.mikan/personal-vault/` と一緒に安全にバックアップしてください。鍵を失うと古い grant が隔離され、新しい鍵が作られます。DM の `/login` で再接続してください。

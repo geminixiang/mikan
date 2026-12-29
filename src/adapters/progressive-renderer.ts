@@ -1,7 +1,7 @@
 import type { ConversationResponder, ReplaceResponseOptions } from "../runtime/types.js";
 import * as log from "../log.js";
 import { reportChatResponseError, splitText } from "./shared.js";
-import type { ProgressiveMessageWriter, ProgressiveRendererPlatform } from "./types.js";
+import type { ProgressiveRendererPlatform } from "./types.js";
 import { errorMessage } from "../unknown-values.js";
 
 class ResponseState {
@@ -60,6 +60,8 @@ class ProgressiveRenderer {
   private readonly now = Date.now;
   private readonly flushIntervalMs: number;
   private queueTail = Promise.resolve();
+  private readonly unconfirmed = new Map<number | string, unknown>();
+  private readonly diagnosticOffsets = new Map<string, number | null>();
 
   constructor(private readonly platform: ProgressiveRendererPlatform) {
     this.state = new ResponseState(platform.initialResponseId ?? null);
@@ -85,39 +87,59 @@ class ProgressiveRenderer {
     return splitText(text, this.platform.maxLength, this.platform.formatContinuation);
   }
 
-  private async postOrUpdate(text: string, writer: ProgressiveMessageWriter): Promise<void> {
-    if (this.state.responseId !== null) return await writer.update(this.state.responseId, text);
-    if (this.platform.typing?.stopOnSend) this.state.stopTyping();
-    this.state.responseId = await writer.post(text);
+  private async write(key: number | string, send: () => Promise<void>) {
+    if (this.unconfirmed.has(key)) throw this.unconfirmed.get(key);
+    try {
+      await send();
+    } catch (error) {
+      if (!this.platform.isRejectedWrite?.(error) && !this.platform.isTooLongError?.(error))
+        this.unconfirmed.set(key, error);
+      throw error;
+    }
   }
 
   private async postSplit(text: string, suggestions?: readonly string[]): Promise<void> {
-    const [head = text, ...tail] = this.split(text);
-    const lastPartWriter =
-      (suggestions && this.platform.withSuggestions?.(suggestions)) || this.platform;
-    await this.postOrUpdate(head, tail.length === 0 ? lastPartWriter : this.platform);
-    for (const [index, part] of tail.entries()) {
-      const writer = index === tail.length - 1 ? lastPartWriter : this.platform;
-      const existing = this.state.continuationIds[index];
-      if (existing !== undefined) {
-        await writer.update(String(existing), part);
+    const parts = this.split(text);
+    const suggested = suggestions && this.platform.withSuggestions?.(suggestions);
+    for (const [index, part] of parts.entries()) {
+      const writer = index === parts.length - 1 && suggested ? suggested : this.platform;
+      const existing = index === 0 ? this.state.responseId : this.state.continuationIds[index - 1];
+      if (existing !== undefined && existing !== null) {
+        const id = String(existing);
+        const prefix = `edit:${JSON.stringify(id)}:`;
+        const buttons = writer === suggested ? (suggested.visibleSuggestions ?? suggestions) : [];
+        await this.write(prefix + JSON.stringify([part, buttons]), () => writer.update(id, part));
+        for (const key of this.unconfirmed.keys()) {
+          if (typeof key === "string" && key.startsWith(prefix)) this.unconfirmed.delete(key);
+        }
         continue;
       }
       if (this.platform.typing?.stopOnSend) this.state.stopTyping();
-      const id = await writer.postExtra(part, this.state.responseId);
-      if (id !== undefined && id !== null) this.state.continuationIds[index] = id;
+      await this.write(index, async () => {
+        if (index === 0) this.state.responseId = await writer.post(part);
+        else {
+          const id = await writer.postExtra(part, this.state.responseId);
+          if (id !== undefined && id !== null) this.state.continuationIds[index - 1] = id;
+        }
+      });
     }
+    await this.removeSurplus(parts.length - 1);
+  }
+
+  private async removeSurplus(tailLength: number) {
     const { continuationIds, responseId, extraIds, working } = this.state;
-    if (working || !this.platform.deleteExtra || continuationIds.length <= tail.length) return;
-    const surplus = new Set(continuationIds.splice(tail.length));
-    const retained = new Set([responseId, ...extraIds, ...continuationIds]);
-    for (const id of surplus) {
-      if (id === undefined || retained.has(id)) continue;
-      try {
-        await this.platform.deleteExtra(id);
-      } catch {
-        log.logWarning(`${this.platform.label} could not remove a surplus continuation`);
-      }
+    const remove = this.platform.deleteExtra;
+    if (working || !remove) return;
+    while (continuationIds.length > tailLength) {
+      const id = continuationIds.at(-1);
+      if (
+        id !== undefined &&
+        id !== responseId &&
+        !extraIds.includes(id) &&
+        continuationIds.indexOf(id) === continuationIds.length - 1
+      )
+        await this.write(`delete:${id}`, () => remove(id));
+      continuationIds.pop();
     }
   }
 
@@ -170,6 +192,7 @@ class ProgressiveRenderer {
   private async renderFinal(text: string, options?: ReplaceResponseOptions): Promise<string> {
     const { stream } = this.platform;
     const { streamedSource, responseId, shown } = this.state;
+    this.state.shown = null;
     if (stream && streamedSource !== null && responseId !== null) {
       const delta = this.streamDelta(text);
       try {
@@ -187,6 +210,7 @@ class ProgressiveRenderer {
       )
         return text;
     } else if ((text === shown && !this.showsSuggestions()) || (responseId === null && !text)) {
+      if (this.state.continuationIds.length) await this.removeSurplus(this.split(text).length - 1);
       return text;
     }
     return this.renderRaw(text, "replace", options);
@@ -240,6 +264,7 @@ class ProgressiveRenderer {
       options?.final ? "finalResponse" : "replaceResponse",
       async (state) => {
         state.source = this.sanitize(text);
+        if (this.showsSuggestions() && !options?.suggestions?.length) state.shown = null;
         state.suggestions =
           options?.final && options.suggestions?.length ? options.suggestions : undefined;
         if (options?.final) await this.finish(options);
@@ -287,6 +312,11 @@ class ProgressiveRenderer {
   }
 
   private view(): { prepared: string; display: string } {
+    for (const [slot, error] of this.unconfirmed) {
+      if (typeof slot === "number") throw error;
+    }
+    if (this.state.responseId === null && this.state.continuationIds.length)
+      throw Error("Previous reply cleanup is incomplete");
     const { source, working } = this.state;
     const prepared = this.platform.prepareSource?.(source, working) ?? source;
     const display = this.platform.formatProvisional
@@ -298,13 +328,18 @@ class ProgressiveRenderer {
   private async renderView(options?: ReplaceResponseOptions): Promise<void> {
     if (this.state.working && !this.state.source.trim()) return;
     const { prepared, display } = this.view();
-    if (display === this.state.shown) return;
+    if (display === this.state.shown) {
+      if (!this.state.working && this.state.continuationIds.length)
+        await this.removeSurplus(this.split(display).length - 1);
+      return;
+    }
+    this.state.shown = null;
     try {
       await this.writeView(prepared, display, options);
     } finally {
       this.state.lastWriteAt = this.now();
     }
-    this.state.shown = display;
+    this.state.shown = this.state.streamedSource ?? display;
   }
 
   private async writeView(
@@ -336,12 +371,7 @@ class ProgressiveRenderer {
   ): Promise<void> {
     await this.run(
       "respondDiagnostic",
-      async (state) => {
-        const ids = this.platform.postDiagnostic
-          ? await this.platform.postDiagnostic(text, options, state.responseId)
-          : await this.postDefaultDiagnostic(text, options);
-        state.extraIds.push(...ids);
-      },
+      () => this.postDiagnostic(text, options),
       () => ({ textLength: text.length, style: options.style }),
     );
   }
@@ -395,7 +425,9 @@ class ProgressiveRenderer {
       "uploadFile",
       async (state) => {
         if (this.platform.typing?.stopOnSend) state.stopTyping();
-        await this.platform.postExtra(note, state.responseId);
+        await this.write(`file:${note}`, async () => {
+          await this.platform.postExtra(note, state.responseId);
+        });
       },
       () => ({ filePath }),
     );
@@ -406,31 +438,55 @@ class ProgressiveRenderer {
       state.stopTyping();
       state.cancelFlush();
       if (state.streamedSource !== null) await this.stopNativeStream().catch(() => undefined);
-      for (const id of [...state.extraIds, ...state.continuationIds]) {
-        try {
-          await this.platform.deleteExtra?.(id);
-        } catch {}
+      state.shown = null;
+      for (const key of this.diagnosticOffsets.keys()) this.diagnosticOffsets.set(key, null);
+      const { deleteExtra, delete: remove } = this.platform;
+      if (deleteExtra) {
+        const pending = new Set<string | number>();
+        for (const id of new Set([...state.extraIds, ...state.continuationIds])) {
+          if (id === state.responseId) continue;
+          try {
+            await this.write(`delete:${id}`, () => deleteExtra(id));
+          } catch {
+            pending.add(id);
+          }
+        }
+        state.extraIds = state.extraIds.filter((id) => pending.has(id));
+        state.continuationIds = state.continuationIds.filter((id) => pending.has(id));
       }
-      if (state.responseId !== null) {
-        try {
-          await this.platform.delete?.(state.responseId);
-        } catch {}
+      const { responseId } = state;
+      if (responseId !== null && remove) {
+        await this.write(`delete:${responseId}`, () => remove(responseId));
+        state.responseId = null;
       }
+      if (deleteExtra && (state.extraIds.length || state.continuationIds.length)) return;
+      this.diagnosticOffsets.clear();
       this.state = new ResponseState();
     });
   }
 
-  private async postDefaultDiagnostic(
+  private async postDiagnostic(
     text: string,
     options: { style?: "muted" | "error" },
-  ): Promise<Array<string | number>> {
+  ): Promise<void> {
     const prefix = options.style === "error" ? this.platform.errorPrefix : "";
-    const ids: Array<string | number> = [];
-    for (const part of this.split(this.sanitize(`${prefix}${text}`))) {
-      const id = await this.platform.postExtra(part, this.state.responseId);
-      if (typeof id === "string" || typeof id === "number") ids.push(id);
-    }
-    return ids;
+    const notice = this.sanitize(`${prefix}${text}`);
+    const { diagnostic } = this.platform;
+    const { responseId } = this.state;
+    const key = diagnostic ? JSON.stringify([responseId, options.style, notice]) : notice;
+    const offset = this.diagnosticOffsets.get(key);
+    if (offset === null) throw Error("Previous diagnostic cleanup is incomplete");
+    await this.write(`diagnostic:${key}`, async () => {
+      const parts = diagnostic ? diagnostic.split(notice) : this.split(notice);
+      for (let index = offset ?? 0; index < parts.length; index++) {
+        const id = diagnostic
+          ? await diagnostic.post(parts[index]!, options.style, responseId)
+          : await this.platform.postExtra(parts[index]!, responseId);
+        if (typeof id === "string" || typeof id === "number") this.state.extraIds.push(id);
+        this.diagnosticOffsets.set(key, index + 1);
+      }
+      this.diagnosticOffsets.delete(key);
+    });
   }
 }
 

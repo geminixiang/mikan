@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { fauxAssistantMessage, fauxProvider, type MutableModels } from "@earendil-works/pi-ai";
+import { WebAPIPlatformError } from "@slack/web-api";
 import type { KnownBlock } from "@slack/types";
 import { SlackMessagingBot } from "../adapters/slack/bot.js";
 import { renderSlackBlocks } from "../adapters/slack/blocks.js";
@@ -282,7 +283,7 @@ describe("suggested replies on Slack", () => {
     rejectWrite = () => false;
     const record = (write: Write & { channel: string }, ts: string) => {
       if (rejectWrite(write)) {
-        throw Object.assign(new Error("invalid_blocks"), { data: { error: "invalid_blocks" } });
+        throw new WebAPIPlatformError({ ok: false, error: "invalid_blocks" });
       }
       writes.push({ ...write, ts });
       return { ok: true, channel: write.channel, ts };

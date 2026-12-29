@@ -1,4 +1,4 @@
-import { confirmedStreamMessage } from "./confirm-delivery.js";
+import { confirmedStreamMessage, rejectedWrite } from "./confirm-delivery.js";
 import { WebAPIPlatformError } from "@slack/web-api";
 import type { PrivateStream } from "../../runtime/types.js";
 import type { SlackWebApi } from "./types.js";
@@ -27,6 +27,7 @@ export async function stopSlackStream(
   } catch (error) {
     if (
       !(error instanceof WebAPIPlatformError) ||
+      error.data.ok !== false ||
       error.data.error !== "message_not_in_streaming_state"
     )
       throw error;
@@ -42,13 +43,19 @@ export function privateSlackStream(route: StreamRoute): PrivateStream {
     reserve: route.reserve,
     async start(text, active) {
       check(active);
-      const result = await route.apiCall("chat.startStream", {
-        channel,
-        thread_ts: thread,
-        recipient_team_id: installation,
-        recipient_user_id: peer,
-        markdown_text: text,
-      });
+      let result;
+      try {
+        result = await route.apiCall("chat.startStream", {
+          channel,
+          thread_ts: thread,
+          recipient_team_id: installation,
+          recipient_user_id: peer,
+          markdown_text: text,
+        });
+      } catch (error) {
+        if (rejectedWrite(error)) return null;
+        throw error;
+      }
       const id = confirmedStreamMessage(result, channel);
       if (!id?.trim()) throw Error("Unconfirmed Slack stream");
       return {

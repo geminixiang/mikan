@@ -10,6 +10,8 @@ import {
 } from "./fixtures/private-recovery.js";
 import { checkPlannedReply, type Boot } from "./fixtures/planned-private-reply.js";
 import { generatedFileRuntime } from "./fixtures/generated-file-runtime.js";
+import { DatabaseSync } from "node:sqlite";
+import { fileOutbox } from "../runtime/file-outbox.js";
 import { startTurnJournal } from "../runtime/turn-journal.js";
 import { connectOfficeRecords } from "../office/scope.js";
 import { InputFile } from "grammy";
@@ -221,6 +223,8 @@ async function startBot(
 function privateChat(id: number): Chat.PrivateChat {
   return { id, type: "private", first_name: "Alice" };
 }
+
+const forum = { id: -123, type: "supergroup", title: "Team", is_forum: true } as const;
 
 function groupChat(id: number): Chat.GroupChat {
   return { id, type: "group", title: "Team" };
@@ -1146,6 +1150,88 @@ describe("TelegramMessagingBot message context", () => {
     if (existsSync(workingDir)) rmSync(workingDir, { recursive: true, force: true });
   });
 
+  test("a Telegram file send does not retry a network error shaped like a rate limit", async () => {
+    const lost = Object.assign(Error("connection dropped"), { error_code: 429 });
+    const sendDocument = vi.fn().mockRejectedValueOnce(lost).mockResolvedValue(makeMessage());
+    const { bot } = await startBot(makeHandler(), workspace, { sendDocument });
+    try {
+      await expect(bot.uploadFile("123", "file.csv")).rejects.toBe(lost);
+      expect(sendDocument).toHaveBeenCalledOnce();
+    } finally {
+      await bot.stop();
+    }
+  });
+
+  test.each(["confirmed", "parent", "wrong topic", "lost", "ambiguous"])(
+    "a multipart group answer waits for each Telegram topic receipt: %s",
+    async (outcome) => {
+      const handler = makeHandler();
+      const chat = forum;
+      const sendRichMessage = vi.fn().mockImplementation(async () => {
+        const message_id = 500 + sendRichMessage.mock.calls.length;
+        if (message_id === 502 && outcome === "lost") throw Error("ack lost");
+        if (message_id === 502 && outcome === "ambiguous")
+          throw Object.assign(Error("connection dropped"), { error_code: 429 });
+        return makeMessage({
+          chat,
+          message_id,
+          is_topic_message: true,
+          message_thread_id: message_id === 502 && outcome === "wrong topic" ? 8 : 7,
+        });
+      });
+      const deleteMessage = vi.fn().mockResolvedValue(true);
+      const sendDocument = vi.fn().mockResolvedValue(makeMessage({ chat, message_thread_id: 7 }));
+      const sendChatAction = vi.fn().mockResolvedValue(true);
+      const { bot, client } = await startBot(handler, workspace, {
+        sendRichMessage,
+        deleteMessage,
+        editMessageText: vi.fn().mockResolvedValue(true),
+        sendDocument,
+        sendChatAction,
+      });
+      try {
+        await client.deliverMessage(
+          makeMessage({
+            chat,
+            text: "@mikan_bot write",
+            reply_to_message: outcome === "parent" ? { ...replyTo(77), chat } : undefined,
+            is_topic_message: true,
+            message_thread_id: 7,
+          }),
+        );
+        await vi.waitFor(() => expect(handler.handleEvent).toHaveBeenCalledOnce());
+        const responder = vi.mocked(handler.handleEvent).mock.calls[0]![2].responder;
+        await responder.setTyping(true);
+        await responder.uploadFile("report.csv");
+        const delivery = responder.replaceResponse("x".repeat(61000), { final: true });
+        const success = outcome === "confirmed" || outcome === "parent";
+        if (success) await delivery;
+        else await expect(delivery).rejects.toThrow();
+        await responder.setWorking(false);
+        expect(handledEvent(handler).sessionKey).toBe("-123:topic-7");
+        expect(sendRichMessage).toHaveBeenCalledTimes(success ? 3 : 2);
+        for (const [, , options] of sendRichMessage.mock.calls)
+          expect(options.reply_parameters).toEqual({ message_id: outcome === "parent" ? 77 : 100 });
+        expect(sendDocument).toHaveBeenCalledOnce();
+        expect(sendChatAction).toHaveBeenCalledOnce();
+        for (const [id, , options] of [
+          ...sendRichMessage.mock.calls,
+          ...sendDocument.mock.calls,
+          ...sendChatAction.mock.calls,
+        ]) {
+          expect(id).toBe(chat.id);
+          expect(options).toMatchObject({ message_thread_id: 7 });
+        }
+        await responder.deleteResponse();
+        expect(deleteMessage.mock.calls).toEqual(
+          (success ? [502, 503, 501] : [501]).map((id) => [chat.id, id]),
+        );
+      } finally {
+        await bot.stop();
+      }
+    },
+  );
+
   test("native restart replay of a Telegram update", async () => {
     const handler = makeHandler();
     for (const update_id of [15, 15, null]) {
@@ -1478,14 +1564,14 @@ describe("TelegramMessagingBot attachments", () => {
     if (existsSync(workingDir)) rmSync(workingDir, { recursive: true, force: true });
   });
 
-  test.each(["direct", "private topic", "shared"] as const)(
+  test.each(["direct", "private topic", "shared", "shared topic"] as const)(
     "delivers generated bytes to the admitted Telegram %s destination",
     async (kind) => {
       const { runtime, snapshots, connectLive, connectPublic, drain } =
         generatedFileRuntime(workspace);
-      const topic = kind === "private topic",
-        direct = kind !== "shared",
-        chat = direct ? privateChat(123) : groupChat(-123);
+      const topic = kind.endsWith("topic"),
+        direct = !kind.startsWith("shared"),
+        chat = direct ? privateChat(123) : topic ? forum : groupChat(-123);
       const received = vi.fn();
       vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("id,value\n2, clean\n"));
       const client = new FakeTelegramClient({
@@ -1500,7 +1586,7 @@ describe("TelegramMessagingBot attachments", () => {
             date: 1,
             chat,
             message_thread_id: topic ? 7 : undefined,
-            reply_to_message: topic ? replyTo(100) : undefined,
+            reply_to_message: topic ? { ...replyTo(100), chat } : undefined,
             document: makeDocument("file", "cleaned.csv"),
           };
         },
@@ -1523,7 +1609,13 @@ describe("TelegramMessagingBot attachments", () => {
                   ...(topic ? { is_topic_message: true as const, message_thread_id: 7 } : {}),
                   caption: "Make a cleaned CSV and attach it here; don’t paste the rows.",
                 }
-              : { chat, text: "@mikan_bot clean", reply_to_message: replyTo(77) },
+              : {
+                  chat,
+                  text: "@mikan_bot clean",
+                  ...(topic
+                    ? { is_topic_message: true as const, message_thread_id: 7 }
+                    : { reply_to_message: replyTo(77) }),
+                },
           ),
         );
         await vi.waitFor(() =>
@@ -1533,7 +1625,7 @@ describe("TelegramMessagingBot attachments", () => {
             Buffer.from(direct ? "id,value\n2,clean\n" : "id,value\n1,clean\n"),
             {
               ...(topic ? { message_thread_id: 7 } : {}),
-              reply_parameters: { message_id: direct ? 100 : 77 },
+              reply_parameters: { message_id: direct || topic ? 100 : 77 },
             },
           ),
         );
@@ -1543,6 +1635,87 @@ describe("TelegramMessagingBot attachments", () => {
       }
     },
   );
+
+  test("reopening Telegram group files preserves topic, numeric reply and top-level destinations", async () => {
+    const path = join(workingDir, "reopened.sqlite");
+    startTurnJournal(path, connectOfficeRecords).close();
+    const db = new DatabaseSync(path);
+    const files = fileOutbox(db, () => false);
+    const threads = ["topic-7", "77", null, "topic-07", "topic-8"];
+    try {
+      for (const [index, thread] of threads.entries()) {
+        const target = {
+          platform: "telegram",
+          installation: "99",
+          office: "-123",
+          peer: "shared",
+          kind: "shared" as const,
+          thread,
+          occurrence: String(100 + index),
+        };
+        await expect(
+          files.enqueue(
+            { work: `test-${index}`, task: 1 },
+            target,
+            Buffer.from("data"),
+            "file.csv",
+            undefined,
+          ),
+        ).rejects.toThrow(/pending/);
+      }
+    } finally {
+      db.close();
+    }
+    const sendDocument = vi.fn<TelegramApi["sendDocument"]>(async (_chat, _file, options) => ({
+      message_id: 501,
+      date: 1,
+      chat: forum,
+      document: makeDocument("file", "file.csv"),
+      message_thread_id: options?.message_thread_id === 8 ? 9 : options?.message_thread_id,
+      reply_to_message: { ...replyTo(options?.reply_parameters?.message_id ?? 0), chat: forum },
+    }));
+    for (const chat of [groupChat(-124), forum, forum]) {
+      const journal = startTurnJournal(path, connectOfficeRecords);
+      const bot = new TelegramMessagingBot(makeHandler(), {
+        token: "fixture",
+        client: new FakeTelegramClient({ getChat: vi.fn().mockResolvedValue(chat), sendDocument }),
+        connectLive: async (source) => {
+          source.install(async () => {});
+          await journal.connectOutbox(source.recovery).retry();
+        },
+      });
+      try {
+        await bot.start();
+        if (chat.id === -124) expect(sendDocument).not.toHaveBeenCalled();
+      } finally {
+        await bot.stop();
+        journal.close();
+      }
+    }
+    expect(
+      sendDocument.mock.calls.map(([chat, , opts]) => [
+        chat,
+        opts?.message_thread_id,
+        opts?.reply_parameters?.message_id,
+      ]),
+    ).toEqual([
+      [-123, 7, 100],
+      [-123, undefined, 77],
+      [-123, undefined, 102],
+      [-123, 8, 104],
+    ]);
+    const reopened = new DatabaseSync(path, { readOnly: true });
+    try {
+      expect(
+        reopened
+          .prepare("SELECT status FROM file_replies ORDER BY rowid")
+          .all()
+          .map((row) => row.status),
+      ).toEqual(["acknowledged", "acknowledged", "acknowledged", "pending", "unknown"]);
+    } finally {
+      reopened.close();
+    }
+  });
 
   test("only the original bot drains a reopened private topic, without retrying ambiguous confirmations", async () => {
     const boot = () => startTurnJournal(join(workingDir, "pending.sqlite"), connectOfficeRecords);

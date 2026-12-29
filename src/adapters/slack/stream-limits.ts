@@ -1,3 +1,4 @@
+export const MAX_STREAM_TEXT_CHARS = 12_000;
 const MAX_STREAM_STARTS_PER_WINDOW = 15;
 const WINDOW_MS = 60_000;
 

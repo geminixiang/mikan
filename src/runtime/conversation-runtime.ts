@@ -740,7 +740,9 @@ class ConversationRuntimeImpl implements ConversationRuntime {
 
   async runSession(options: RunSessionOptions): Promise<void> {
     const { event } = options;
-    const fileOnly = publicAdmission(options.context.message)?.fileOnly;
+    const admission = publicAdmission(options.context.message);
+    const fileOnly = admission?.fileOnly;
+    if (admission?.viewerSubmission && !(await admission.viewerSubmission.current())) return;
     if (
       !fileOnly &&
       (isRetiredNewCommand(event.text) || isRetiredNewCommand(options.context.message.text))
@@ -795,9 +797,12 @@ class ConversationRuntimeImpl implements ConversationRuntime {
       );
       const admission = publicAdmission(context.message);
       const delivery = admission?.slackDelivery;
+      const viewer = admission?.viewerSubmission;
       if (
         history &&
-        (admission?.stagedAttachments || (delivery && this.options.registerSlackSubmission))
+        (viewer ||
+          admission?.stagedAttachments ||
+          (delivery && this.options.registerSlackSubmission))
       ) {
         const original =
           admission?.stagedAttachments && context.message.requestId
@@ -807,6 +812,8 @@ class ConversationRuntimeImpl implements ConversationRuntime {
                 context.message.requestId,
               )
             : await SessionStore.engineRegistration(history.sessionStorage(), sessionKey);
+        if (viewer && (viewer.instance !== original?.instance || !(await viewer.current())))
+          throw new Error("Session link no longer available");
         if (original && "admitted" in original && original.admitted)
           throw new Error("Attachment request already submitted");
         if (delivery && this.options.registerSlackSubmission) {

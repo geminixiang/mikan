@@ -71,7 +71,7 @@ import {
   withSuggestedReplies,
 } from "./suggested-replies.js";
 import { buildAutoReplyState, JEV_ADDRESSED_INSTRUCTIONS } from "./auto-reply-context.js";
-import { StreamStartLimiter } from "./stream-limits.js";
+import { MAX_STREAM_TEXT_CHARS, StreamStartLimiter } from "./stream-limits.js";
 import { isRecord, errorMessage } from "../../unknown-values.js";
 import {
   addressesMikan,
@@ -110,8 +110,6 @@ interface SlashPayload {
   user_name?: string;
   thread_ts?: string;
 }
-
-const MAX_STREAM_TEXT_CHARS = 12_000;
 
 export function chunkStreamText(text: string, limit = MAX_STREAM_TEXT_CHARS): string[] {
   if (text.length <= limit) return [text];

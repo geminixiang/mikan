@@ -184,7 +184,7 @@ describe("respond() — threaded", () => {
     await responder.respond("second");
     expect(bot.postInThread).toHaveBeenCalledTimes(1);
     expect(bot.updateMessageRaw).toHaveBeenCalledWith(
-      "CH001",
+      "THREAD001",
       "THREAD_MSG001",
       expect.stringContaining("second"),
     );
@@ -302,8 +302,9 @@ describe("setTyping()", () => {
     const event = makeEvent({ ts: "MSG003", thread_ts: "THREAD001" });
     const responder = createDiscordResponder(event, bot, undefined);
     await responder.setTyping(true);
-    expect(bot.sendTyping).toHaveBeenCalledWith("CH001");
+    expect(bot.sendTyping).toHaveBeenCalledWith("THREAD001");
     expect(bot.postInThread).not.toHaveBeenCalled();
+    await responder.setTyping(false);
   });
 
   test("setTyping(false) does nothing", async () => {
@@ -377,6 +378,19 @@ describe("replaceResponse()", () => {
 });
 
 describe("text splitting", () => {
+  test("removing the working indicator cannot replay an unconfirmed Discord tail", async () => {
+    const lost = new Error("lost after dispatch");
+    const postReply = vi.fn().mockResolvedValueOnce("head").mockRejectedValueOnce(lost);
+    const bot = makeDiscordMessagingBot({ postReply });
+    const responder = createDiscordResponder(makeEvent(), bot, undefined);
+    const text = "x".repeat(DISCORD_V2_TEXT_LIMIT);
+    await responder.replaceResponse(text);
+    await expect(responder.replaceResponse(text + "end", { final: true })).rejects.toBe(lost);
+    await expect(responder.replaceResponse("short", { final: true })).rejects.toBe(lost);
+    await responder.setWorking(false);
+    expect(postReply).toHaveBeenCalledTimes(2);
+  });
+
   test("text past the Components V2 ceiling is split", async () => {
     const bot = makeDiscordMessagingBot();
     const event = makeEvent({ thread_ts: undefined });
@@ -413,6 +427,23 @@ describe("text splitting", () => {
 });
 
 describe("deleteResponse()", () => {
+  test("thread reactions, files and multipart cleanup stay off the parent channel", async () => {
+    const bot = makeDiscordMessagingBot({
+      postInThread: vi.fn().mockResolvedValueOnce("head").mockResolvedValueOnce("tail"),
+    });
+    const responder = createDiscordResponder(makeEvent({ thread_ts: "thread" }), bot, undefined);
+    await responder.react!("eyes");
+    await responder.replaceResponse("x".repeat(DISCORD_V2_TEXT_LIMIT), { final: true });
+    await responder.uploadFile("report.csv", "report");
+    await responder.deleteResponse();
+    expect(vi.mocked(bot.deleteMessageRaw).mock.calls).toEqual([
+      ["thread", "tail"],
+      ["thread", "head"],
+    ]);
+    expect(bot.addReaction).toHaveBeenCalledExactlyOnceWith("thread", "MSG001", "eyes");
+    expect(bot.uploadFile).toHaveBeenCalledExactlyOnceWith("thread", "report.csv", "report");
+  });
+
   test("deletes main message", async () => {
     const bot = makeDiscordMessagingBot({
       postReply: vi.fn().mockResolvedValue("MAIN_MSG"),

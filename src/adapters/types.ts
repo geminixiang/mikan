@@ -140,7 +140,7 @@ interface ProgressiveStreamTransport {
 export type ProgressiveMessageWriter = Pick<
   ProgressiveRendererPlatform,
   "post" | "update" | "postExtra"
->;
+> & { visibleSuggestions?: readonly string[] };
 
 export interface ProgressiveRendererPlatform {
   label: string;
@@ -172,17 +172,21 @@ export interface ProgressiveRendererPlatform {
   update: (id: string, text: string) => Promise<void>;
   postExtra: (text: string, responseId: string | null) => Promise<string | number | void>;
   withSuggestions?: (suggestions: readonly string[]) => ProgressiveMessageWriter;
-  postDiagnostic?: (
-    text: string,
-    options: { style?: "muted" | "error" },
-    responseId: string | null,
-  ) => Promise<Array<string | number>>;
+  diagnostic?: {
+    split(text: string): string[];
+    post(
+      part: string,
+      style: "muted" | "error" | undefined,
+      responseId: string | null,
+    ): Promise<string | number | void>;
+  };
   delete?: (id: string) => Promise<void>;
   deleteExtra?: (id: string | number) => Promise<void>;
   logBotResponse?: (text: string, id: string) => void;
   uploadFile?: (filePath: string, title?: string) => Promise<void>;
   uploadFallbackNote?: (name: string) => string;
   react?: (emoji: string) => Promise<void>;
+  isRejectedWrite?: (error: unknown) => boolean;
   isTooLongError?: (err: unknown) => boolean;
   handleTooLong?: (input: HandleTooLongInput) => Promise<{ text: string; prefixLength?: number }>;
 }

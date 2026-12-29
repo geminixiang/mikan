@@ -24,7 +24,7 @@ type PublicFailure = TurnJournal["publicFailure"];
 type PublicClaim = (
   id: string,
   slack?: Parameters<TurnJournal["claimPublic"]>[1],
-  staging?: PublicFacts,
+  staging?: Parameters<TurnJournal["claimPublic"]>[2],
 ) => ReturnType<TurnJournal["claimPublic"]>;
 export type MountPublicRun = (
   connect: <H>(
@@ -49,6 +49,7 @@ function presentation(facts: PublicFacts, capabilities?: ReadonlySet<string>) {
 }
 type Message = RunSessionOptions["context"]["message"];
 interface PublicAdmission {
+  readonly viewerSubmission?: PublicFacts["viewerSubmission"];
   readonly platformScope: PlatformToolScope;
   readonly slackDelivery?: string;
   readonly stagedAttachments: boolean;
@@ -152,7 +153,10 @@ function fileTarget(facts: PublicFacts): FileTarget | undefined {
     office,
     occurrence,
     kind,
-    thread: thread ?? parentMessageId ?? slackRoot,
+    thread:
+      platform === "telegram" && facts.telegramTopic !== undefined
+        ? `topic-${facts.telegramTopic}`
+        : (thread ?? parentMessageId ?? slackRoot),
     peer: kind === "direct" ? facts.actor : sharedReplyPeer(platform, thread, parentMessageId),
   };
 }
@@ -255,10 +259,13 @@ async function dispatchAdmitted(admission: DispatchAdmission) {
         sessionStorage: scope.sessionStorage,
       };
       const tools = team ? (officeAccess.teamTools?.(team) ?? []) : [];
+      const viewerSubmission = viewer ? facts.viewerSubmission : undefined;
+      if (viewerSubmission && !(await viewerSubmission.current())) return;
       activeAdmissions.set(message, {
         history,
         settings: checkSettings,
         admission: {
+          viewerSubmission,
           stagedAttachments,
           fileOnly: facts.verifiedSlackFileShare === true,
           slackDelivery: nativeSlack(facts) ? deliveryKey(facts) : undefined,
@@ -293,21 +300,26 @@ async function claimAndMaterialize(
   claim: PublicClaim,
   failure?: PublicFailure,
 ) {
-  const { kind, platform, type, actor } = facts;
+  const { kind, platform, type, actor, conversation, occurrence, viewerSubmission } = facts;
   const humanFiles =
     facts.nativeHumanInput || (platform === "slack" && facts.verifiedSlackFileShare);
+  const stageFiles =
+    kind === "shared" &&
+    humanFiles &&
+    facts.hasAttachments &&
+    ["message", "mention"].includes(type) &&
+    filePlatforms.has(platform);
+  const requestId = nativeSlack(facts) ? `slack:${conversation}:${occurrence}` : deliveryId;
   const admitted = claim(
     deliveryId,
     nativeSlack(facts)
       ? { key: sessionKey, user: actor, action: type === "slack_action" }
       : undefined,
-    kind === "shared" &&
-      humanFiles &&
-      facts.hasAttachments &&
-      ["message", "mention"].includes(type) &&
-      filePlatforms.has(platform)
-      ? facts
-      : undefined,
+    type === "session_view" && viewerSubmission
+      ? { viewerScope: viewerSubmission.scope, occurrence, requestId }
+      : stageFiles
+        ? facts
+        : undefined,
   );
   if (!admitted) {
     await failure?.(facts);
@@ -325,7 +337,7 @@ async function claimAndMaterialize(
   if (staging && !staging(files ? "dispatching" : "failed")) return;
   if (!files && humanFiles)
     await failure?.(facts, staging ? undefined : incompleteAttachmentNotice, "native-route-only");
-  return files && { files, staging };
+  return files && { files, staging, requestId };
 }
 export function bindPublicRun<H>(
   lookup: PublicLookup<H>,
@@ -354,10 +366,9 @@ export function bindPublicRun<H>(
             : (thread ?? facts.parentMessageId),
         scopeDirectThreads: type === "session_view" || platform === "slack",
       });
-      const requestId = nativeSlack(facts) ? `slack:${conversation}:${occurrence}` : deliveryId;
       const batch = await claimAndMaterialize(facts, deliveryId, sessionKey, claim, failure);
       if (!batch) return;
-      const { files, staging } = batch;
+      const { files, staging, requestId } = batch;
       let accepted = false;
       try {
         const attachments = files.map(({ name, workspaceFile }) => ({ name, workspaceFile }));
@@ -373,7 +384,7 @@ export function bindPublicRun<H>(
         const platformInfo = presentation(facts, githubCapabilities);
         const context = { address: base.address, message, responder, platform: platformInfo };
         const result = await dispatchAdmitted({
-          stagedAttachments: !!staging,
+          stagedAttachments: !!staging && type !== "session_view",
           actual,
           facts,
           sessionKey,

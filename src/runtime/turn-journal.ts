@@ -119,6 +119,9 @@ CREATE TABLE IF NOT EXISTS blocked_computers(platform TEXT NOT NULL,conversation
   CREATE TABLE IF NOT EXISTS pending_notices(id TEXT PRIMARY KEY, platform TEXT NOT NULL, registration TEXT NOT NULL, notice TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS accepted_notices(id TEXT PRIMARY KEY);
   CREATE TABLE IF NOT EXISTS public_occurrences(id TEXT PRIMARY KEY);
+  CREATE TABLE IF NOT EXISTS viewer_claims(request TEXT PRIMARY KEY,scope TEXT NOT NULL,occurrence TEXT NOT NULL,holder TEXT);
+  CREATE INDEX IF NOT EXISTS viewer_scope ON viewer_claims(scope,occurrence);
+  CREATE INDEX IF NOT EXISTS viewer_session ON viewer_claims(json_extract(scope,'$.session'));
   CREATE TABLE IF NOT EXISTS sessions(route TEXT PRIMARY KEY, instance TEXT UNIQUE NOT NULL);
   CREATE TABLE IF NOT EXISTS inputs(ref TEXT PRIMARY KEY, work TEXT UNIQUE NOT NULL, content TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS receipts(occurrence TEXT PRIMARY KEY, work TEXT UNIQUE NOT NULL, route TEXT NOT NULL, instance TEXT NOT NULL, original TEXT NOT NULL);
@@ -256,6 +259,14 @@ interface SlackAdmission {
   user: string;
   action: boolean;
 }
+interface ViewerProjection {
+  scope: string;
+  current(): Promise<boolean>;
+  admitted(request: string): Promise<boolean>;
+}
+type PublicStage =
+  | PublicFailureDestination
+  | { viewerScope: string; occurrence: string; requestId: string };
 interface PublicFailureDestination {
   telegramTopic?: number;
   parentMessageId?: string;
@@ -1115,14 +1126,14 @@ function publicFailureOutbox({ sql, isClosed, connectOutbox }: JournalContext) {
     });
   };
 }
-function publicClaims({ sql, isClosed, transaction, stagePublic }: JournalContext) {
+function publicClaims({ sql, epoch, isClosed, transaction, stagePublic }: JournalContext) {
   function claimPublic(id: string, slack?: SlackAdmission): boolean;
   function claimPublic(
     id: string,
     slack?: SlackAdmission,
-    staging?: PublicFailureDestination,
+    staging?: PublicStage,
   ): boolean | ReturnType<typeof stagePublic>;
-  function claimPublic(id: string, slack?: SlackAdmission, staging?: PublicFailureDestination) {
+  function claimPublic(id: string, slack?: SlackAdmission, staging?: PublicStage) {
     if (isClosed()) return false;
     if (slack) {
       const row = sql.get`SELECT route FROM slack_receipt_bindings WHERE delivery=${id}`;
@@ -1135,11 +1146,21 @@ function publicClaims({ sql, isClosed, transaction, stagePublic }: JournalContex
     const insertOccurrence = () =>
       sql.run`INSERT OR IGNORE INTO public_occurrences VALUES(${id})`.changes === 1;
     if (!staging) return insertOccurrence();
-    return transaction(
-      () =>
-        insertOccurrence() &&
-        stagePublic(id, publicDestination(staging), incompleteAttachmentNotice),
-    );
+    return transaction(() => {
+      if (!insertOccurrence()) return false;
+      if ("type" in staging)
+        return stagePublic(id, publicDestination(staging), incompleteAttachmentNotice);
+      void sql.run`INSERT INTO viewer_claims VALUES(${staging.requestId},${staging.viewerScope},${staging.occurrence},${epoch})`;
+      const mark: ReturnType<typeof stagePublic> = (phase) => {
+        if (isClosed()) return false;
+        if (phase === "dispatching") return true;
+        return (
+          sql.run`UPDATE viewer_claims SET holder=NULL WHERE request=${staging.requestId} AND holder=${epoch}`
+            .changes === 1
+        );
+      };
+      return mark;
+    });
   }
   return claimPublic;
 }
@@ -1198,6 +1219,30 @@ export function startTurnJournal<H>(
     },
     publicFailure: publicFailureOutbox(context),
     claimPublic: publicClaims(context),
+    async interruptedViewer({ scope, current, admitted }: ViewerProjection, occurrence?: string) {
+      if (isClosed()) throw Error("Run journal closed");
+      if (!occurrence) {
+        const stale = sql.all`SELECT DISTINCT scope FROM viewer_claims
+          WHERE json_extract(scope,'$.session')=json_extract(${scope},'$.session')
+          AND scope<>${scope} AND holder IS NOT ${context.epoch}`;
+        if (stale.length && (await current()) && !isClosed()) {
+          for (const { scope: retired } of stale) {
+            if (typeof retired !== "string") throw Error("Invalid viewer scope");
+            void sql.run`DELETE FROM viewer_claims WHERE scope=${retired} AND holder IS NOT ${context.epoch}`;
+          }
+        }
+      }
+      while (!isClosed()) {
+        const row = sql.get`SELECT request FROM viewer_claims WHERE scope=${scope} AND holder IS NOT ${context.epoch}
+          AND (${occurrence ?? null} IS NULL OR occurrence=${occurrence ?? null}) LIMIT 1`;
+        if (!row) return false;
+        if (typeof row.request !== "string") throw Error("Invalid viewer request");
+        if (!(await admitted(row.request))) return true;
+        if (isClosed()) break;
+        void sql.run`DELETE FROM viewer_claims WHERE request=${row.request} AND scope=${scope} AND holder IS NOT ${context.epoch}`;
+      }
+      throw Error("Run journal closed");
+    },
     recorded(platform: string, installation: string, office: string, occurrence: string) {
       return (
         !isClosed() && hasReceipt(sql, JSON.stringify([platform, installation, office, occurrence]))

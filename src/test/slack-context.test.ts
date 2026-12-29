@@ -1,9 +1,12 @@
+import { WebAPIPlatformError, WebAPIRateLimitedError } from "@slack/web-api";
 import { replayFailedNotice } from "./fixtures/setup-notice-retry.js";
 import { describe, expect, test, vi } from "vitest";
 import { SlackMessagingBot } from "../adapters/slack/bot.js";
 import type { SlackEvent, SlackResponderBot } from "../adapters/slack/types.js";
 import { createSlackResponder } from "../adapters/slack/context.js";
 import { createOfficeAddress } from "../office/index.js";
+
+const tooLongError = new WebAPIPlatformError({ ok: false, error: "msg_too_long" });
 
 type FakeSlackMessagingBot = SlackResponderBot &
   Pick<SlackMessagingBot, "getAllChannels" | "getAllUsers">;
@@ -18,7 +21,9 @@ function makeSlackMessagingBot(
     postMessage: vi.fn().mockResolvedValue("T001"),
     postInThread: vi.fn().mockResolvedValue("T002"),
     updateMessage: vi.fn().mockResolvedValue(undefined),
-    startMessageStream: vi.fn().mockRejectedValue(new Error("streaming unsupported in mock")),
+    startMessageStream: vi
+      .fn()
+      .mockRejectedValue(new WebAPIPlatformError({ ok: false, error: "missing_scope" })),
     tryReserveStreamStart: vi.fn().mockReturnValue(true),
     appendMessageStream: vi.fn().mockResolvedValue(undefined),
     stopMessageStream: vi.fn().mockResolvedValue(undefined),
@@ -166,18 +171,53 @@ describe("respond() — non-threaded", () => {
     expect(finish).toHaveBeenCalledExactlyOnceWith("final", "MSG1", undefined);
   });
 
-  test.each(["# Heading", "| A | B |\n|---|---|\n| 1 | 2 |", "```\ncode"])(
-    "keeps the working indicator outside headings, tables, and fences: %s",
+  test.each(["# Heading", "| A | B |\n|---|---|\n| 1 | 2 |", "```\ncode", "Wait...\n\n..."])(
+    "shows a draft without adding punctuation or rewriting the same final text: %s",
     async (source) => {
       const bot = makeSlackMessagingBot({ postMessage: vi.fn().mockResolvedValue("MSG1") });
       const responder = createSlackResponder(makeEvent({ thread_ts: undefined }), bot);
       await responder.replaceResponse(source);
       const closed = source.startsWith("```") ? `${source}\n\`\`\`` : source;
-      expect(bot.postMessage).toHaveBeenCalledWith("C001", `${closed}\n\n...`);
+      expect(bot.postMessage).toHaveBeenCalledExactlyOnceWith("C001", closed);
       await responder.replaceResponse(closed, { final: true });
-      expect(bot.updateMessage).toHaveBeenLastCalledWith("C001", "MSG1", closed);
+      await responder.setWorking(false);
+      expect(bot.updateMessage).not.toHaveBeenCalled();
     },
   );
+
+  test("adds final suggestions to the same draft even when the text is unchanged", async () => {
+    const bot = makeSlackMessagingBot();
+    const finish = vi.fn();
+    const responder = createSlackResponder(makeEvent(), bot, {
+      history: { post: (send) => send(), finish },
+    });
+    await responder.respond("Done...");
+    await responder.replaceResponse("Done...", { final: true, suggestions: ["More"] });
+    await responder.setWorking(false);
+    expect(finish).toHaveBeenCalledExactlyOnceWith("Done...", "T001", ["More"]);
+    expect(bot.postMessage).toHaveBeenCalledExactlyOnceWith("C001", "Done...");
+    expect(bot.updateMessage).toHaveBeenCalledExactlyOnceWith("C001", "T001", "Done...", ["More"]);
+  });
+
+  test("an unchanged final without suggestions removes the visible buttons before logging", async () => {
+    const finish = vi.fn();
+    const bot = makeSlackMessagingBot();
+    const responder = createSlackResponder(makeEvent(), bot, {
+      history: { post: (send) => send(), finish },
+    });
+    await responder.replaceResponse("Done", { final: true, suggestions: ["More"] });
+    await responder.replaceResponse("Done", { final: true });
+    await responder.setWorking(false);
+    expect(bot.postMessage).toHaveBeenCalledExactlyOnceWith("C001", "Done", undefined, ["More"]);
+    expect(bot.updateMessage).toHaveBeenCalledExactlyOnceWith("C001", "T001", "Done");
+    expect(finish.mock.calls).toEqual([
+      ["Done", "T001", ["More"]],
+      ["Done", "T001", undefined],
+    ]);
+    expect(vi.mocked(bot.updateMessage).mock.invocationCallOrder[0]).toBeLessThan(
+      finish.mock.invocationCallOrder[1]!,
+    );
+  });
 
   test("progress replacement keeps the next assistant turn on the same message", async () => {
     vi.useFakeTimers();
@@ -196,8 +236,7 @@ describe("respond() — non-threaded", () => {
 
     expect(bot.postMessage).toHaveBeenCalledTimes(1);
     expect(bot.startMessageStream).not.toHaveBeenCalled();
-    expect(bot.updateMessage).toHaveBeenCalledWith("C001", "MSG1", "final answer\n\n...");
-    expect(bot.updateMessage).toHaveBeenLastCalledWith("C001", "MSG1", "final answer");
+    expect(bot.updateMessage).toHaveBeenCalledExactlyOnceWith("C001", "MSG1", "final answer");
   });
 
   test("thread reply mode streams top-level inputs in the user message thread", async () => {
@@ -272,6 +311,74 @@ describe("respond() — threaded", () => {
 });
 
 describe("respondDiagnostic()", () => {
+  test("teardown deletes a confirmed diagnostic prefix and resets its progress", async () => {
+    const send = vi
+      .fn()
+      .mockResolvedValueOnce("PREFIX")
+      .mockRejectedValueOnce(new WebAPIRateLimitedError(1))
+      .mockResolvedValueOnce("NEW")
+      .mockResolvedValueOnce("TAIL");
+    const bot = makeSlackMessagingBot({ postInThread: send });
+    const responder = createSlackResponder(makeEvent(), bot);
+    const text = "x".repeat(21000);
+    await responder.respondDiagnostic(text);
+    await responder.deleteResponse();
+    expect(bot.deleteMessage).toHaveBeenCalledExactlyOnceWith("C001", "PREFIX");
+    await responder.respondDiagnostic(text);
+    expect(send.mock.calls.slice(2)).toEqual(send.mock.calls.slice(0, 2));
+    await responder.deleteResponse();
+    expect(vi.mocked(bot.deleteMessage).mock.calls.map(([, id]) => id)).toEqual([
+      "PREFIX",
+      "NEW",
+      "TAIL",
+    ]);
+  });
+
+  test("a partially deleted diagnostic cannot resume past a missing prefix", async () => {
+    const limited = new WebAPIRateLimitedError(1);
+    const send = vi
+      .fn()
+      .mockResolvedValueOnce("FIRST")
+      .mockResolvedValueOnce("SECOND")
+      .mockRejectedValueOnce(limited)
+      .mockResolvedValue("NEXT");
+    const remove = vi
+      .fn()
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(limited)
+      .mockResolvedValue(undefined);
+    const responder = createSlackResponder(
+      makeEvent(),
+      makeSlackMessagingBot({ postInThread: send, deleteMessage: remove }),
+    );
+    const text = "x".repeat(41000);
+    await responder.respondDiagnostic(text);
+    await responder.deleteResponse();
+    await responder.respondDiagnostic(text);
+    expect(send).toHaveBeenCalledTimes(3);
+    await responder.deleteResponse();
+    expect(remove.mock.calls.map(([, id]) => id)).toEqual(["FIRST", "SECOND", "SECOND"]);
+    await responder.respondDiagnostic(text);
+    expect(send.mock.calls.slice(3)).toEqual(send.mock.calls.slice(0, 3));
+  });
+
+  test("a confirmed diagnostic prefix is not posted twice after a later refusal", async () => {
+    const send = vi
+      .fn()
+      .mockResolvedValueOnce("PREFIX")
+      .mockRejectedValueOnce(new WebAPIRateLimitedError(1))
+      .mockResolvedValue("TAIL");
+    const responder = createSlackResponder(
+      makeEvent(),
+      makeSlackMessagingBot({ postInThread: send }),
+    );
+    const text = "x".repeat(21000);
+    await responder.respondDiagnostic(text);
+    await responder.respondDiagnostic(text);
+    expect(send).toHaveBeenCalledTimes(3);
+    expect(send.mock.calls[1]).toEqual(send.mock.calls[2]);
+  });
+
   test("non-threaded: anchors diagnostics under the bot message when one exists", async () => {
     const bot = makeSlackMessagingBot({
       postMessage: vi.fn().mockResolvedValue("BOT_MSG"),
@@ -527,10 +634,7 @@ describe("text accumulation", () => {
   });
   test("Slack overflow does not split an emoji between the main response and thread", async () => {
     const bot = makeSlackMessagingBot({
-      postMessage: vi
-        .fn()
-        .mockRejectedValueOnce(new Error("msg_too_long"))
-        .mockResolvedValueOnce("MSG"),
+      postMessage: vi.fn().mockRejectedValueOnce(tooLongError).mockResolvedValueOnce("MSG"),
     });
     const responder = createSlackResponder(makeEvent({ thread_ts: undefined }), bot);
     await responder.replaceResponse("x".repeat(2999) + "🍊" + "x".repeat(3000), { final: true });
@@ -562,10 +666,6 @@ describe("text accumulation", () => {
   });
 
   test("replaceResponse falls back to short text with session link when Slack says msg_too_long", async () => {
-    const tooLongError = new Error("An API error occurred: msg_too_long") as Error & {
-      data?: { error: string };
-    };
-    tooLongError.data = { error: "msg_too_long" };
     const bot = makeSlackMessagingBot({
       postMessage: vi.fn().mockRejectedValueOnce(tooLongError).mockResolvedValueOnce("BOT_MSG"),
     });
@@ -588,10 +688,6 @@ describe("text accumulation", () => {
   });
 
   test("replaceResponse keeps long-message continuations in the existing thread", async () => {
-    const tooLongError = new Error("An API error occurred: msg_too_long") as Error & {
-      data?: { error: string };
-    };
-    tooLongError.data = { error: "msg_too_long" };
     const bot = makeSlackMessagingBot({
       postInThread: vi
         .fn()
@@ -612,10 +708,6 @@ describe("text accumulation", () => {
   });
 
   test("respond falls back to short text when Slack says msg_too_long", async () => {
-    const tooLongError = new Error("An API error occurred: msg_too_long") as Error & {
-      data?: { error: string };
-    };
-    tooLongError.data = { error: "msg_too_long" };
     const bot = makeSlackMessagingBot({
       postMessage: vi.fn().mockRejectedValueOnce(tooLongError).mockResolvedValueOnce("BOT_MSG"),
     });
@@ -629,10 +721,6 @@ describe("text accumulation", () => {
   });
 
   test("a finished response delivers its truncated tail, not just the promise", async () => {
-    const tooLongError = new Error("An API error occurred: msg_too_long") as Error & {
-      data?: { error: string };
-    };
-    tooLongError.data = { error: "msg_too_long" };
     const bot = makeSlackMessagingBot({
       postMessage: vi.fn().mockRejectedValueOnce(tooLongError).mockResolvedValueOnce("BOT_MSG"),
     });
@@ -650,10 +738,6 @@ describe("text accumulation", () => {
   });
 
   test("truncation falls on a line break so no line is split across the notice", async () => {
-    const tooLongError = new Error("An API error occurred: msg_too_long") as Error & {
-      data?: { error: string };
-    };
-    tooLongError.data = { error: "msg_too_long" };
     const bot = makeSlackMessagingBot({
       postMessage: vi.fn().mockRejectedValueOnce(tooLongError).mockResolvedValueOnce("BOT_MSG"),
     });
@@ -691,10 +775,6 @@ describe("text accumulation", () => {
   });
 
   test("a growing response yields one continuation, not a fragment per redraw", async () => {
-    const tooLongError = new Error("An API error occurred: msg_too_long") as Error & {
-      data?: { error: string };
-    };
-    tooLongError.data = { error: "msg_too_long" };
     const bot = makeSlackMessagingBot({
       postMessage: vi.fn(async (_channel: string, text: string) => {
         if (text.length > 3200) throw tooLongError;
@@ -826,10 +906,52 @@ describe("thread_ts boundary values", () => {
 });
 
 describe("streaming lifecycle", () => {
+  test.each([12000, 12001])(
+    "a Unicode draft of length %i uses one Slack message",
+    async (length) => {
+      const bot = makeSlackMessagingBot({
+        startMessageStream: vi.fn().mockResolvedValue("STREAM1"),
+      });
+      const responder = createSlackResponder(makeEvent(), bot, { replyMode: "thread" });
+      const draft = "x".repeat(length - 2) + "🍊";
+      await responder.replaceResponse(draft);
+      await responder.replaceResponse(draft, { final: true });
+      await responder.setWorking(false);
+      if (length === 12000) {
+        expect(bot.startMessageStream).toHaveBeenCalledExactlyOnceWith(
+          "C001",
+          draft,
+          "1000.0001",
+          "U001",
+        );
+        expect(bot.postInThread).not.toHaveBeenCalled();
+      } else {
+        expect(bot.startMessageStream).not.toHaveBeenCalled();
+        expect(bot.postInThread).toHaveBeenCalledExactlyOnceWith("C001", "1000.0001", draft);
+      }
+      expect(bot.updateMessage).not.toHaveBeenCalled();
+    },
+  );
+
+  test.each(["invalid_blocks", "msg_too_long"])(
+    "a non-SDK error named %s does not trigger another post",
+    async (error) => {
+      const failure = Object.assign(new Error(error), { data: { ok: false, error } });
+      const bot = makeSlackMessagingBot({ postMessage: vi.fn().mockRejectedValueOnce(failure) });
+      const responder = createSlackResponder(makeEvent(), bot);
+      await expect(
+        responder.replaceResponse("done", { final: true, suggestions: ["More"] }),
+      ).rejects.toBe(failure);
+      expect(bot.postMessage).toHaveBeenCalledTimes(1);
+    },
+  );
+
   test("thread reply mode native stream failure falls back to incremental chat.update", async () => {
     vi.useFakeTimers();
     const bot = makeSlackMessagingBot({
-      startMessageStream: vi.fn().mockRejectedValue(new Error("missing required field: thread_ts")),
+      startMessageStream: vi
+        .fn()
+        .mockRejectedValue(new WebAPIPlatformError({ ok: false, error: "invalid_arguments" })),
       postMessage: vi.fn().mockResolvedValue("T001"),
       updateMessage: vi.fn().mockResolvedValue(undefined),
     });
@@ -858,9 +980,7 @@ describe("streaming lifecycle", () => {
   test("a stream Slack rejects as too long at the end is rewritten in place, not left beside a second copy", async () => {
     const bot = makeSlackMessagingBot({
       startMessageStream: vi.fn().mockResolvedValue("STREAM1"),
-      appendMessageStream: vi
-        .fn()
-        .mockRejectedValue(new Error("An API error occurred: msg_too_long")),
+      appendMessageStream: vi.fn().mockRejectedValue(tooLongError),
       stopMessageStream: vi.fn().mockResolvedValue(undefined),
       postInThread: vi.fn().mockResolvedValue("FALLBACK1"),
     });
@@ -916,7 +1036,8 @@ describe("streaming lifecycle", () => {
     }
 
     expect(buffered.startMessageStream).not.toHaveBeenCalled();
-    expect(buffered.updateMessage).toHaveBeenLastCalledWith("C001", "T002", source);
+    expect(buffered.postInThread).toHaveBeenCalledExactlyOnceWith("C001", "1000.0001", source);
+    expect(buffered.updateMessage).not.toHaveBeenCalled();
     expect(streamed.startMessageStream).toHaveBeenCalledWith("C001", source, "1000.0001", "U001");
     expect(vi.mocked(streamed.updateMessage).mock.calls).toEqual([["C001", "STREAM1", source]]);
     expect(vi.mocked(streamed.stopMessageStream).mock.invocationCallOrder[0]).toBeLessThan(
@@ -948,7 +1069,8 @@ describe("streaming lifecycle", () => {
     expect(streamed.appendMessageStream).not.toHaveBeenCalled();
     expect(vi.mocked(streamed.stopMessageStream).mock.calls).toEqual([["C001", "STREAM1"]]);
     expect(streamed.updateMessage).not.toHaveBeenCalled();
-    expect(vi.mocked(buffered.updateMessage).mock.calls).toEqual([["C001", "T002", shown]]);
+    expect(buffered.postInThread).toHaveBeenCalledExactlyOnceWith("C001", "1000.0001", shown);
+    expect(buffered.updateMessage).not.toHaveBeenCalled();
   });
 
   test.each([
@@ -1009,7 +1131,7 @@ describe("streaming lifecycle", () => {
 
 test("a final answer replacing an oversized draft never publishes the discarded draft tail", async () => {
   const bot = makeSlackMessagingBot({
-    postMessage: vi.fn().mockRejectedValueOnce(new Error("msg_too_long")).mockResolvedValue("MAIN"),
+    postMessage: vi.fn().mockRejectedValueOnce(tooLongError).mockResolvedValue("MAIN"),
   });
   const responder = createSlackResponder(makeEvent(), bot);
   await responder.respond(`${"x".repeat(3000)}discarded draft`);
@@ -1021,10 +1143,214 @@ test("a final answer replacing an oversized draft never publishes the discarded 
   expect(bot.postInThread).not.toHaveBeenCalled();
 });
 
+test.each([true, false])(
+  "a buttonless overflow cannot inherit suggestions after teardown=%s",
+  async (teardown) => {
+    const finish = vi.fn();
+    const bot = makeSlackMessagingBot({
+      postMessage: vi
+        .fn()
+        .mockResolvedValueOnce("MAIN")
+        .mockRejectedValueOnce(tooLongError)
+        .mockResolvedValue("NEW"),
+      updateMessage: vi.fn().mockRejectedValueOnce(tooLongError).mockResolvedValue(undefined),
+    });
+    const responder = createSlackResponder(makeEvent(), bot, {
+      history: { post: (send) => send(), finish },
+    });
+    await responder.replaceResponse("Short", { final: true, suggestions: ["A"] });
+    expect(finish).toHaveBeenLastCalledWith("Short", "MAIN", ["A"]);
+    if (teardown) await responder.deleteResponse();
+    const answer = "x".repeat(3500);
+    await responder.replaceResponse(answer, { final: true, suggestions: ["B"] });
+    expect(finish).toHaveBeenLastCalledWith(answer, teardown ? "NEW" : "MAIN", undefined);
+  },
+);
+
+test("teardown never repeats an uncertain overflow delete or certifies a stale replacement", async () => {
+  const finish = vi.fn();
+  const lost = new Error("delete confirmation lost");
+  const remove = vi.fn().mockRejectedValueOnce(lost).mockResolvedValue(undefined);
+  const bot = makeSlackMessagingBot({
+    postMessage: vi
+      .fn()
+      .mockRejectedValueOnce(tooLongError)
+      .mockResolvedValueOnce("MAIN")
+      .mockResolvedValueOnce("NEW"),
+    postInThread: vi.fn().mockResolvedValueOnce("TAIL"),
+    deleteMessage: remove,
+  });
+  const responder = createSlackResponder(makeEvent(), bot, {
+    history: { post: (send) => send(), finish },
+  });
+  await responder.replaceResponse("x".repeat(3500), { final: true });
+  await responder.deleteResponse();
+  await responder.deleteResponse();
+  await expect(responder.replaceResponse("New", { final: true })).rejects.toBe(lost);
+  expect(remove.mock.calls.map(([, id]) => id)).toEqual(["TAIL", "MAIN"]);
+  expect(finish).toHaveBeenCalledTimes(1);
+});
+
+test("a standalone second teardown retries a refused overflow deletion and removes the main once", async () => {
+  const remove = vi
+    .fn()
+    .mockRejectedValueOnce(new WebAPIRateLimitedError(1))
+    .mockResolvedValue(undefined);
+  const bot = makeSlackMessagingBot({
+    postInThread: vi
+      .fn()
+      .mockRejectedValueOnce(tooLongError)
+      .mockResolvedValueOnce("MAIN")
+      .mockResolvedValueOnce("TAIL"),
+    deleteMessage: remove,
+  });
+  const responder = createSlackResponder(makeEvent({ thread_ts: "ROOT" }), bot);
+  await responder.replaceResponse("x".repeat(3500), { final: true });
+  await responder.deleteResponse();
+  await responder.deleteResponse();
+  await responder.deleteResponse();
+  expect(remove.mock.calls.map(([, id]) => id)).toEqual(["TAIL", "TAIL", "MAIN"]);
+});
+
+test("teardown retains a refused overflow deletion until it can retire the stale receipt", async () => {
+  const finish = vi.fn();
+  const remove = vi
+    .fn()
+    .mockRejectedValueOnce(new WebAPIRateLimitedError(1))
+    .mockResolvedValue(undefined);
+  const bot = makeSlackMessagingBot({
+    postInThread: vi
+      .fn()
+      .mockRejectedValueOnce(tooLongError)
+      .mockResolvedValueOnce("MAIN")
+      .mockResolvedValueOnce("TAIL")
+      .mockResolvedValueOnce("NEW"),
+    deleteMessage: remove,
+  });
+  const responder = createSlackResponder(makeEvent({ thread_ts: "ROOT" }), bot, {
+    history: { post: (send) => send(), finish },
+  });
+  await responder.replaceResponse("x".repeat(3500), { final: true });
+  await responder.deleteResponse();
+  await responder.replaceResponse("New", { final: true });
+  expect(remove.mock.calls.map(([, id]) => id)).toEqual(["TAIL", "TAIL"]);
+  expect(remove.mock.invocationCallOrder[1]).toBeLessThan(finish.mock.invocationCallOrder[1]!);
+  expect(bot.updateMessage).toHaveBeenCalledExactlyOnceWith("C001", "MAIN", "New");
+  expect(finish).toHaveBeenLastCalledWith("New", "MAIN", undefined);
+  await responder.deleteResponse();
+  expect(remove.mock.calls.map(([, id]) => id)).toEqual(["TAIL", "TAIL", "MAIN"]);
+});
+
+test("a final length fallback logs the delivered full answer without undelivered buttons", async () => {
+  const finish = vi.fn();
+  const bot = makeSlackMessagingBot({
+    postMessage: vi.fn().mockRejectedValueOnce(tooLongError).mockResolvedValue("MAIN"),
+  });
+  const responder = createSlackResponder(makeEvent(), bot, {
+    history: { post: (send) => send(), finish },
+  });
+  const answer = "x".repeat(3000) + "overflow tail";
+  await responder.replaceResponse(answer, { final: true, suggestions: ["More"] });
+  await responder.setWorking(false);
+  expect(bot.postMessage).toHaveBeenCalledTimes(2);
+  expect(bot.postMessage).toHaveBeenLastCalledWith(
+    "C001",
+    expect.stringContaining("continued in thread"),
+  );
+  expect(bot.postInThread).toHaveBeenCalledExactlyOnceWith(
+    "C001",
+    "MAIN",
+    expect.stringContaining("overflow tail"),
+  );
+  expect(finish).toHaveBeenCalledExactlyOnceWith(answer, "MAIN", undefined);
+});
+
+test("a short final retires the old overflow before completing and resets its prefix", async () => {
+  const finish = vi.fn();
+  const bot = makeSlackMessagingBot({
+    postMessage: vi.fn().mockRejectedValueOnce(tooLongError).mockResolvedValue("MAIN"),
+    updateMessage: vi.fn(async (_channel, _id, text: string) => {
+      if (text.length > 3200) throw tooLongError;
+    }),
+    postInThread: vi.fn().mockResolvedValueOnce("OLD").mockResolvedValueOnce("NEW"),
+  });
+  const responder = createSlackResponder(makeEvent(), bot, {
+    history: { post: (send) => send(), finish },
+  });
+  const long = "x".repeat(3500);
+  await responder.replaceResponse(long, { final: true });
+  await responder.replaceResponse("Short", { final: true });
+  expect(bot.deleteMessage).toHaveBeenCalledExactlyOnceWith("C001", "OLD");
+  expect(vi.mocked(bot.deleteMessage).mock.invocationCallOrder[0]).toBeLessThan(
+    finish.mock.invocationCallOrder[1]!,
+  );
+  await responder.replaceResponse(long, { final: true });
+  expect(bot.postInThread).toHaveBeenCalledTimes(2);
+  await responder.deleteResponse();
+  expect(vi.mocked(bot.deleteMessage).mock.calls.map(([, id]) => id)).toEqual([
+    "OLD",
+    "NEW",
+    "MAIN",
+  ]);
+});
+
+test("a lost overflow cleanup acknowledgement is not repeated or logged as a complete replacement", async () => {
+  const finish = vi.fn();
+  const lost = new Error("overflow deletion unconfirmed");
+  const bot = makeSlackMessagingBot({
+    postMessage: vi.fn().mockRejectedValueOnce(tooLongError).mockResolvedValue("MAIN"),
+    postInThread: vi.fn().mockResolvedValue("TAIL"),
+    deleteMessage: vi.fn().mockRejectedValueOnce(lost).mockResolvedValue(undefined),
+  });
+  const responder = createSlackResponder(makeEvent(), bot, {
+    history: { post: (send) => send(), finish },
+  });
+  await responder.replaceResponse("x".repeat(3500), { final: true });
+  await expect(responder.replaceResponse("Short", { final: true })).rejects.toBe(lost);
+  await expect(responder.replaceResponse("Short", { final: true })).rejects.toBe(lost);
+  await responder.deleteResponse();
+  expect(finish).toHaveBeenCalledTimes(1);
+  expect(vi.mocked(bot.deleteMessage).mock.calls.map(([, id]) => id)).toEqual(["TAIL", "MAIN"]);
+});
+
+test("a short final cannot claim completion beside an unconfirmed overflow reply", async () => {
+  const finish = vi.fn();
+  const lost = new Error("tail confirmation lost");
+  const bot = makeSlackMessagingBot({
+    postMessage: vi.fn().mockRejectedValueOnce(tooLongError).mockResolvedValue("MAIN"),
+    postInThread: vi.fn().mockRejectedValueOnce(lost),
+  });
+  const responder = createSlackResponder(makeEvent(), bot, {
+    history: { post: (send) => send(), finish },
+  });
+  await expect(responder.replaceResponse("x".repeat(3500), { final: true })).rejects.toBe(lost);
+  await expect(responder.replaceResponse("Short", { final: true })).rejects.toBe(lost);
+  expect(bot.postInThread).toHaveBeenCalledTimes(1);
+  expect(finish).not.toHaveBeenCalled();
+});
+
+test("a definitively rate-limited Slack overflow reply can finish after the limit clears", async () => {
+  const limited = new WebAPIRateLimitedError(1);
+  const bot = makeSlackMessagingBot({
+    postMessage: vi.fn().mockRejectedValueOnce(tooLongError).mockResolvedValue("MAIN"),
+    postInThread: vi.fn().mockRejectedValueOnce(limited).mockResolvedValue("TAIL"),
+  });
+  const responder = createSlackResponder(makeEvent(), bot);
+  const answer = "x".repeat(3000) + "still required";
+  await expect(responder.replaceResponse(answer, { final: true })).rejects.toBe(limited);
+  await responder.replaceResponse(answer, { final: true });
+  expect(bot.postInThread).toHaveBeenCalledTimes(2);
+  expect(bot.postInThread).toHaveBeenLastCalledWith(
+    "C001",
+    "MAIN",
+    expect.stringContaining("still required"),
+  );
+});
+
 test("finishing again after an unconfirmed Slack continuation does not repeat the write", async () => {
   const lost = new Error("reply confirmation lost");
   const bot = makeSlackMessagingBot({
-    postMessage: vi.fn().mockRejectedValueOnce(new Error("msg_too_long")).mockResolvedValue("MAIN"),
+    postMessage: vi.fn().mockRejectedValueOnce(tooLongError).mockResolvedValue("MAIN"),
     postInThread: vi.fn().mockRejectedValue(lost),
   });
   const responder = createSlackResponder(makeEvent(), bot);
@@ -1048,7 +1374,9 @@ test("a shorter final Slack answer retires only the confirmed surplus part, once
   expect(bot.postInThread).toHaveBeenCalledTimes(2);
   expect(bot.deleteMessage).not.toHaveBeenCalled();
 
-  await responder.replaceResponse("short answer", { final: true });
+  await expect(responder.replaceResponse("short answer", { final: true })).rejects.toThrow(
+    "delete confirmation lost",
+  );
   expect(bot.updateMessage).toHaveBeenCalledWith("C001", "MAIN", "short answer");
   expect(bot.deleteMessage).toHaveBeenCalledExactlyOnceWith("C001", "SURPLUS");
   await responder.deleteResponse();
@@ -1078,13 +1406,12 @@ test("a rejected replacement leaves all Slack parts for teardown", async () => {
   ]);
 });
 
-test("an unconfirmed Slack tail does not block a different oversized answer or replay after it", async () => {
+test("an unconfirmed Slack tail allows a different oversized delivery but not certification or replay", async () => {
   const lost = new Error("first confirmation lost");
-  const tooLong = new Error("msg_too_long");
   const bot = makeSlackMessagingBot({
-    postMessage: vi.fn().mockRejectedValueOnce(tooLong).mockResolvedValue("MAIN"),
+    postMessage: vi.fn().mockRejectedValueOnce(tooLongError).mockResolvedValue("MAIN"),
     updateMessage: vi.fn(async (_channel, _id, text: string) => {
-      if (text.length > 3200) throw tooLong;
+      if (text.length > 3200) throw tooLongError;
     }),
     postInThread: vi.fn().mockRejectedValueOnce(lost).mockResolvedValue("SECOND"),
   });
@@ -1092,8 +1419,9 @@ test("an unconfirmed Slack tail does not block a different oversized answer or r
   const first = "x".repeat(3000) + "A".repeat(500);
   const second = "y".repeat(3000) + "B".repeat(500);
   await expect(responder.replaceResponse(first, { final: true })).rejects.toBe(lost);
-  await responder.replaceResponse(second, { final: true });
+  await expect(responder.replaceResponse(second, { final: true })).rejects.toBe(lost);
   await expect(responder.replaceResponse(first, { final: true })).rejects.toBe(lost);
+  expect(bot.deleteMessage).not.toHaveBeenCalled();
   expect(bot.postInThread).toHaveBeenCalledTimes(2);
   expect(bot.postInThread).toHaveBeenLastCalledWith(
     "C001",
@@ -1104,7 +1432,7 @@ test("an unconfirmed Slack tail does not block a different oversized answer or r
 
 test("a provisional Slack fallback delivers the same final tail exactly once across main and thread", async () => {
   const bot = makeSlackMessagingBot({
-    postMessage: vi.fn().mockRejectedValueOnce(new Error("msg_too_long")).mockResolvedValue("MAIN"),
+    postMessage: vi.fn().mockRejectedValueOnce(tooLongError).mockResolvedValue("MAIN"),
   });
   const responder = createSlackResponder(makeEvent(), bot);
   const answer = "x".repeat(3000) + "answer tail";
@@ -1124,7 +1452,7 @@ test("a provisional Slack fallback delivers the same final tail exactly once acr
 
 test("Slack teardown retires confirmed overflow replies, not an unconfirmed part", async () => {
   const bot = makeSlackMessagingBot({
-    postMessage: vi.fn().mockRejectedValueOnce(new Error("msg_too_long")).mockResolvedValue("MAIN"),
+    postMessage: vi.fn().mockRejectedValueOnce(tooLongError).mockResolvedValue("MAIN"),
     postInThread: vi.fn().mockResolvedValueOnce("TAIL").mockRejectedValue(new Error("lost ACK")),
   });
   const responder = createSlackResponder(makeEvent(), bot);
@@ -1141,7 +1469,7 @@ test("a revised main on the same Slack response cannot retry an identical unconf
   const lost = new Error("continuation confirmation lost");
   const bot = makeSlackMessagingBot({
     updateMessage: vi.fn(async (_channel, _id, text: string) => {
-      if (text.length > 3200) throw new Error("msg_too_long");
+      if (text.length > 3200) throw tooLongError;
     }),
     postInThread: vi.fn().mockRejectedValueOnce(lost).mockResolvedValue("REPLAY"),
   });
@@ -1161,7 +1489,7 @@ test("a lost Slack continuation ACK is not retried after a different length pref
   const lost = new Error("delta confirmation lost");
   const bot = makeSlackMessagingBot({
     updateMessage: vi.fn(async (_channel, _id, text: string) => {
-      if (text.length > 3200) throw new Error("msg_too_long");
+      if (text.length > 3200) throw tooLongError;
     }),
     postInThread: vi
       .fn()
@@ -1170,8 +1498,15 @@ test("a lost Slack continuation ACK is not retried after a different length pref
       .mockResolvedValue("NEXT"),
   });
   const responder = createSlackResponder(makeEvent(), bot, { initialMessageTs: "MAIN" });
-  for (const prefix of ["a".repeat(3500), "b".repeat(3700)]) {
-    await responder.replaceResponse(prefix, { final: true });
+  for (const [index, prefix] of ["a".repeat(3500), "b".repeat(3700)].entries()) {
+    const delivery = responder.replaceResponse(prefix, { final: true });
+    if (index === 0) await delivery;
+    else await expect(delivery).rejects.toBe(lost);
+    expect(bot.postInThread).toHaveBeenLastCalledWith(
+      "C001",
+      "MAIN",
+      expect.stringContaining(prefix.slice(3000)),
+    );
     await expect(responder.replaceResponse(prefix + "same delta", { final: true })).rejects.toBe(
       lost,
     );
@@ -1184,10 +1519,7 @@ test("a lost Slack continuation ACK is not retried after a different length pref
 test("an accepted Slack fallback with final suggestions keeps the complete source and posts its tail", async () => {
   const finish = vi.fn();
   const bot = makeSlackMessagingBot({
-    updateMessage: vi
-      .fn()
-      .mockRejectedValueOnce(new Error("msg_too_long"))
-      .mockResolvedValue(undefined),
+    updateMessage: vi.fn().mockRejectedValueOnce(tooLongError).mockResolvedValue(undefined),
   });
   const responder = createSlackResponder(makeEvent(), bot, {
     initialMessageTs: "MAIN",
@@ -1209,13 +1541,12 @@ test("an accepted Slack fallback with final suggestions keeps the complete sourc
 });
 
 test("a second Slack length rejection on final suggestions cannot replace the tail with the fallback notice", async () => {
-  const tooLong = new Error("msg_too_long");
   const bot = makeSlackMessagingBot({
     updateMessage: vi
       .fn()
-      .mockRejectedValueOnce(tooLong)
+      .mockRejectedValueOnce(tooLongError)
       .mockResolvedValueOnce(undefined)
-      .mockRejectedValueOnce(tooLong)
+      .mockRejectedValueOnce(tooLongError)
       .mockResolvedValue(undefined),
   });
   const responder = createSlackResponder(makeEvent(), bot, { initialMessageTs: "MAIN" });
@@ -1237,7 +1568,7 @@ test("an unconfirmed Slack tail cannot finalize reply history on first delivery 
   const lost = new Error("tail acknowledgement lost");
   const finish = vi.fn();
   const bot = makeSlackMessagingBot({
-    postMessage: vi.fn().mockRejectedValueOnce(new Error("msg_too_long")).mockResolvedValue("MAIN"),
+    postMessage: vi.fn().mockRejectedValueOnce(tooLongError).mockResolvedValue("MAIN"),
     postInThread: vi.fn().mockRejectedValueOnce(lost).mockResolvedValue("REPLAY"),
   });
   const responder = createSlackResponder(makeEvent(), bot, {

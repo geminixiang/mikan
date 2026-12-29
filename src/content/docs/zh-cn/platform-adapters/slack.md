@@ -46,7 +46,7 @@ Slack 有明确的频道和话题模型，因此会话 key 也相应分开：
 Slack 适配器还支持：
 
 - 顶层或话题回复模式
-- 工作/assistant 状态
+- 在支持的会话中使用 Slack 助手状态显示进度，不在草稿末尾添加 `...`
 - Slack 原生流式 API（`chat.startStream` / `appendStream` / `stopStream`），以及基于编辑的进度更新
 - 使用 Block Kit 渲染标题、段落、列表、代码围栏和表格
 - 文件上传

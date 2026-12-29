@@ -667,6 +667,7 @@ const webServer = LINK_PORT
       sessionViewTokenStore,
       sessionViewInteractive: {
         connectPublic: native.connectViewer,
+        interruptedViewer: journal.interruptedViewer,
         handler,
         botsByPlatform,
         runEvents: { subscribe: runEvents.subscribe.bind(runEvents) },

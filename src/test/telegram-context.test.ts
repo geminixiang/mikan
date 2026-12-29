@@ -1,5 +1,6 @@
 import { replayFailedNotice } from "./fixtures/setup-notice-retry.js";
 import { describe, expect, test, vi } from "vitest";
+import { GrammyError } from "grammy";
 import { TelegramMessagingBot } from "../adapters/telegram/bot.js";
 import type { TelegramEvent, TelegramResponseBot } from "../adapters/telegram/types.js";
 import { createTelegramResponder } from "../adapters/telegram/context.js";
@@ -137,7 +138,7 @@ describe("respond() — non-threaded", () => {
     );
   });
 
-  test("a later update can recover without publishing the transport exception", async () => {
+  test("an unconfirmed draft is not posted again as the answer grows", async () => {
     const bot = makeTelegramMessagingBot({
       postMessageRaw: vi
         .fn()
@@ -148,7 +149,8 @@ describe("respond() — non-threaded", () => {
     await responder.respond("first");
     await responder.respond("second");
     expect(bot.postPlainMessage).not.toHaveBeenCalled();
-    expect(bot.postMessageRaw).toHaveBeenLastCalledWith(123456, "first\nsecond");
+    await expect(responder.replaceResponse("final", { final: true })).rejects.toThrow();
+    expect(bot.postMessageRaw).toHaveBeenCalledExactlyOnceWith(123456, "first");
   });
 });
 
@@ -189,15 +191,39 @@ describe("respondDiagnostic()", () => {
     expect(bot.postReply).not.toHaveBeenCalled();
   });
 
-  test("threaded: still posts diagnostics as regular chat messages", async () => {
+  test("threaded: diagnostics and continuations stay on the parent", async () => {
     const bot = makeTelegramMessagingBot({ postReply: vi.fn().mockResolvedValue(3001) });
     const event = makeEvent({ ts: "1003", thread_ts: "1001" });
     const responder = createTelegramResponder(event, bot);
-    await responder.respond("main");
-    vi.clearAllMocks();
+    await responder.replaceResponse("x".repeat(31000), { final: true });
     await responder.respondDiagnostic("detail");
-    expect(bot.postMessageRaw).toHaveBeenCalledWith(123456, "detail");
-    expect(bot.postReply).not.toHaveBeenCalled();
+    expect(bot.postReply).toHaveBeenCalledTimes(3);
+    expect(bot.postReply).toHaveBeenNthCalledWith(2, 123456, 1001, expect.any(String));
+    expect(bot.postReply).toHaveBeenLastCalledWith(123456, 1001, "detail");
+    expect(bot.postMessageRaw).not.toHaveBeenCalled();
+  });
+
+  test("an unconfirmed diagnostic blocks only that notice, not the answer or later notices", async () => {
+    const post = vi
+      .fn()
+      .mockResolvedValueOnce(800)
+      .mockRejectedValueOnce(new Error("lost"))
+      .mockResolvedValueOnce(801)
+      .mockResolvedValueOnce(802);
+    const bot = makeTelegramMessagingBot({ postMessageRaw: post });
+    const responder = createTelegramResponder(makeEvent(), bot);
+    const notice = "x".repeat(31000);
+    await responder.respondDiagnostic(notice);
+    await responder.respondDiagnostic(notice);
+    await responder.replaceResponse("answer", { final: true });
+    await responder.respondDiagnostic("detail");
+    await responder.deleteResponse();
+    expect(post).toHaveBeenCalledTimes(4);
+    expect(vi.mocked(bot.deleteMessageRaw).mock.calls).toEqual([
+      [123456, 800],
+      [123456, 802],
+      [123456, 801],
+    ]);
   });
 
   test("non-threaded: can post before a main message exists", async () => {
@@ -292,6 +318,102 @@ describe("replaceResponse()", () => {
     const updateCall = firstCall(vi.mocked(bot.updateMessage).mock.calls, "updateMessage");
     expect(updateCall[2]).not.toContain("original text");
     expect(updateCall[2]).toContain("replacement");
+  });
+
+  test("a flushed shorter draft retires old continuations even when the final text is unchanged", async () => {
+    vi.useFakeTimers();
+    try {
+      const post = vi.fn().mockResolvedValueOnce(1001).mockResolvedValueOnce(1002);
+      const bot = makeTelegramMessagingBot({ postMessageRaw: post });
+      const responder = createTelegramResponder(makeEvent(), bot);
+      await responder.replaceResponse("x".repeat(31000));
+      await responder.replaceResponse("short");
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(bot.updateMessage).toHaveBeenCalledExactlyOnceWith("123456", "1001", "short");
+      await responder.replaceResponse("short", { final: true });
+      await responder.setWorking(false);
+      expect(bot.deleteMessageRaw).toHaveBeenCalledExactlyOnceWith(123456, 1002);
+      expect(bot.updateMessage).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test.each(["refused", "unknown"])(
+    "a %s tail deletion cannot certify a shorter final",
+    async (outcome) => {
+      vi.useFakeTimers();
+      try {
+        const failure =
+          outcome === "refused"
+            ? new GrammyError(
+                "rate limited",
+                { ok: false, error_code: 429, description: "rate limited" },
+                "deleteMessage",
+                {},
+              )
+            : Error("delete acknowledgement lost");
+        const remove = vi.fn().mockRejectedValueOnce(failure).mockResolvedValue(undefined);
+        const post = vi.fn().mockResolvedValueOnce(1001).mockResolvedValueOnce(1002);
+        const bot = makeTelegramMessagingBot({ postMessageRaw: post, deleteMessageRaw: remove });
+        const append = vi.fn();
+        const responder = createTelegramResponder(makeEvent(), bot, (id) => ({ id, append }));
+        await responder.replaceResponse("x".repeat(31000));
+        await responder.replaceResponse("short");
+        await vi.advanceTimersByTimeAsync(1000);
+        await expect(responder.replaceResponse("short", { final: true })).rejects.toBe(failure);
+        expect(append).not.toHaveBeenCalled();
+        await responder.deleteResponse();
+        expect(remove.mock.calls.map(([, id]) => id)).toEqual(
+          outcome === "refused" ? [1002, 1002, 1001] : [1002, 1001],
+        );
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  test("only a visibly different Telegram keyboard can supersede an unconfirmed edit", async () => {
+    const lost = Error("lost acknowledgement");
+    const update = vi.fn().mockRejectedValueOnce(lost).mockResolvedValue(undefined);
+    const responder = createTelegramResponder(
+      makeEvent(),
+      makeTelegramMessagingBot({ updateMessage: update }),
+    );
+    await responder.replaceResponse("draft");
+    const finish = (...suggestions: string[]) =>
+      responder.replaceResponse("answer", { final: true, suggestions });
+    await expect(finish("More")).rejects.toBe(lost);
+    await expect(finish("More", "x".repeat(129))).rejects.toBe(lost);
+    await finish("Less");
+    await finish("More");
+    expect(
+      update.mock.calls.map(([, , , keyboard]) => keyboard.inline_keyboard[0][0].text),
+    ).toEqual(["More", "Less", "More"]);
+  });
+
+  test("changing the final keyboard does not authorize replaying a plain head edit", async () => {
+    const lost = Error("lost acknowledgement");
+    const update = vi.fn().mockRejectedValueOnce(lost).mockResolvedValue(undefined);
+    const responder = createTelegramResponder(
+      makeEvent(),
+      makeTelegramMessagingBot({ updateMessage: update }),
+    );
+    await responder.replaceResponse("draft");
+    for (const button of ["More", "Less"])
+      await expect(
+        responder.replaceResponse("x".repeat(31000), { final: true, suggestions: [button] }),
+      ).rejects.toBe(lost);
+    expect(update).toHaveBeenCalledOnce();
+  });
+
+  test("an empty final cannot confirm a draft that lost its acknowledgement", async () => {
+    const lost = Error("lost acknowledgement");
+    const bot = makeTelegramMessagingBot({ postMessageRaw: vi.fn().mockRejectedValue(lost) });
+    const responder = createTelegramResponder(makeEvent(), bot);
+    await responder.replaceResponse("draft");
+    await expect(responder.replaceResponse("", { final: true })).rejects.toBe(lost);
+    expect(bot.postMessageRaw).toHaveBeenCalledOnce();
   });
 
   test("replaceResponse splits long text into continuation messages", async () => {

@@ -100,6 +100,17 @@ describe("createGithubResponder", () => {
     expect(bot.updateMessage).not.toHaveBeenCalled();
   });
 
+  test("a lost file note acknowledgement cannot repeat the note or block another file", async () => {
+    const bot = makeFakeBot();
+    bot.postComment.mockRejectedValueOnce(new Error("lost"));
+    const responder = createGithubResponder(makeEvent(), bot);
+    await responder.uploadFile("report.csv");
+    await responder.uploadFile("report.csv");
+    await responder.uploadFile("other.csv");
+    expect(bot.postComment).toHaveBeenCalledTimes(2);
+    expect(bot.postComment.mock.calls[1]?.[1]).toContain("other.csv");
+  });
+
   test("uploadFile leaves a pointer comment instead of failing", async () => {
     const bot = makeFakeBot();
     const responder = createGithubResponder(makeEvent(), bot);

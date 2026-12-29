@@ -11,7 +11,14 @@ function visibleLine(entry: SessionEntry): TranscriptLine[] {
       : content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n");
   return text ? [Object.freeze({ kind: role === "toolResult" ? "tool" : role, text })] : [];
 }
+export class SessionLinkUnavailable extends Error {
+  constructor() {
+    super("Session link no longer available");
+  }
+}
 interface InstanceReader {
+  captured: string | Promise<string | undefined>;
+  admitted(request: string): Promise<boolean | undefined>;
   current(): Promise<boolean>;
   inspect(): Promise<{ getEntries(): Promise<SessionEntry[]> } | undefined>;
 }
@@ -35,11 +42,20 @@ export function bindInspectSession<R extends InstanceReader, L extends object>(
       if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 0)
         throw new Error("Invalid session inspection range");
       const snapshot = await original.inspect();
-      if (!snapshot) throw new Error("Session link no longer available");
+      if (!snapshot) throw new SessionLinkUnavailable();
       const entries = await snapshot.getEntries();
-      if (!(await original.current())) throw new Error("Session link no longer available");
+      if (!(await original.current())) throw new SessionLinkUnavailable();
       return Object.freeze(entries.flatMap(visibleLine).slice(offset, offset + limit));
     };
-    return Object.freeze({ current: original.current, inspectSession });
+    return Object.freeze({
+      current: original.current,
+      inspectSession,
+      captured: original.captured,
+      async admitted(request: string) {
+        const result = await original.admitted(request);
+        if (result === undefined) throw new SessionLinkUnavailable();
+        return result;
+      },
+    });
   };
 }

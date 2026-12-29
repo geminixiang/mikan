@@ -1,3 +1,4 @@
+import { WebAPIPlatformError } from "@slack/web-api";
 import { eventRunName } from "../../events/index.js";
 import { isJobRunId } from "../../events/jobs.js";
 import type { ConversationResponder } from "../../runtime/types.js";
@@ -11,6 +12,8 @@ import type {
   SlackAdapterSessionPlan,
   SlackResponderBot,
 } from "./types.js";
+import { rejectedWrite } from "./confirm-delivery.js";
+import { MAX_STREAM_TEXT_CHARS } from "./stream-limits.js";
 import { SLACK_ACTION_TS_PREFIX } from "./session.js";
 import { needsSlackCanonicalRender, slackDiagnosticContent } from "./blocks.js";
 import { normalizeSlackCurrencyBold } from "./markdown.js";
@@ -23,14 +26,22 @@ export function slackDiagnosticParts(text: string) {
 }
 
 const FALLBACK_MAIN_LENGTH = 3000;
-const WORKING_INDICATOR = "\n\n...";
+const BLOCK_REJECTIONS = new Set([
+  "invalid_blocks",
+  "invalid_blocks_format",
+  "msg_blocks_too_long",
+]);
 const TRUNCATION_NOTE_INCREMENTAL =
   "\n\n_(message truncated, ask me to elaborate on specific parts)_";
 
-function isSlackMsgTooLong(err: unknown): boolean {
-  const data = (err as { data?: { error?: string } } | undefined)?.data;
-  const message = errorMessage(err);
-  return data?.error === "msg_too_long" || message.includes("msg_too_long");
+function slackError(error: unknown) {
+  return error instanceof WebAPIPlatformError && error.data.ok === false
+    ? error.data.error
+    : undefined;
+}
+
+function isSlackMsgTooLong(error: unknown): boolean {
+  return slackError(error) === "msg_too_long";
 }
 
 function truncationCut(text: string, limit: number): number {
@@ -56,7 +67,7 @@ async function postSlackTextWithFallback({ text, write, options }: HandleTooLong
   }
 }
 
-function formatProvisionalSlackText(text: string, working: boolean): string {
+function closeSlackFence(text: string): string {
   let openMarker: string | null = null;
   for (const line of text.split("\n")) {
     const marker = line.match(/^\s*(`{3,}|~{3,})/)?.[1];
@@ -64,8 +75,7 @@ function formatProvisionalSlackText(text: string, working: boolean): string {
     if (openMarker === null) openMarker = marker;
     else if (marker[0] === openMarker[0] && marker.length >= openMarker.length) openMarker = null;
   }
-  const closed = openMarker ? `${text}\n${openMarker}` : text;
-  return working ? `${closed}${WORKING_INDICATOR}` : closed;
+  return openMarker ? `${text}\n${openMarker}` : text;
 }
 
 interface SlackResponseOptions {
@@ -113,80 +123,86 @@ function threadReplies({ event, slack, sessionPlan, replyMode }: SlackResponseOp
   const { rootTs, isThreaded } = sessionPlan;
   const replyThread = rootTs && (isThreaded || replyMode === "thread") ? rootTs : undefined;
   let pending: { id: string | null; source: string; main: string; tail: string } | undefined;
-  let sent = "";
+  let planned: { tail: string; parts: string[] } = { tail: "", parts: [] };
   const unconfirmed = new Map<string, unknown>();
-  const confirmed = new Map<string, string>();
+  const confirmed = new Map<number, { id: string; text: string | undefined }>();
   const thread = (responseId: string | null) => responseId ?? rootTs ?? "";
 
-  async function postDiagnostic(
-    text: string,
-    options: { style?: "muted" | "error" },
-    responseId: string | null,
-  ) {
-    const target = thread(responseId);
-    if (!target) return [];
-    const ids: string[] = [];
-    for (const part of slackDiagnosticParts(text)) {
-      const { text: shown, blocks } = slackDiagnosticContent(part, options.style);
-      ids.push(
-        blocks
-          ? await slack.postInThreadBlocks(event.channel, target, shown, blocks)
-          : await slack.postInThread(event.channel, target, shown),
-      );
+  async function write<T>(key: string, send: () => Promise<T>) {
+    if (unconfirmed.has(key)) throw unconfirmed.get(key);
+    try {
+      return await send();
+    } catch (error) {
+      if (!rejectedWrite(error)) unconfirmed.set(key, error);
+      throw error;
     }
-    return ids;
   }
 
   async function flush(source: string, id: string | null) {
-    if (!pending) return;
+    if (pending && pending.id === id && pending.main === source) source = pending.source;
     if (
-      pending.id !== id ||
-      (pending.source !== source && pending.source !== normalizeSlackCurrencyBold(source))
-    ) {
+      pending &&
+      (pending.id !== id ||
+        (pending.source !== source && pending.source !== normalizeSlackCurrencyBold(source)))
+    )
       pending = undefined;
-      return;
-    }
-    const { tail } = pending;
-    const prefix = tail.startsWith(sent) ? sent : "";
-    const unsent = tail.slice(prefix.length);
-    if (!unsent.trim()) return;
-    const text = prefix ? unsent : `_(continued from truncated message)_\n\n${unsent}`;
-    const target = replyThread ?? thread(id);
-    for (const [index, part] of slackDiagnosticParts(text).entries()) {
-      const write = `${target}:${part}`;
-      if (unconfirmed.has(write)) throw unconfirmed.get(write);
-      const position = `${prefix.length}:${index}:${write}`;
-      if (confirmed.has(position)) continue;
-      try {
-        confirmed.set(position, await slack.postInThread(event.channel, target, part));
-      } catch (error) {
-        unconfirmed.set(write, error);
-        throw error;
+    const tail = pending?.tail ?? "";
+    if (tail !== planned.tail) {
+      const growing = planned.tail && tail.startsWith(planned.tail);
+      const extra = growing ? tail.slice(planned.tail.length) : tail;
+      const parts = growing ? planned.parts : [];
+      if (extra.trim()) {
+        const text = growing ? extra : `_(continued from truncated message)_\n\n${extra}`;
+        parts.push(...slackDiagnosticParts(text));
       }
+      planned = { tail, parts };
     }
-    sent = tail;
+    const target = replyThread ?? thread(id);
+    const postKey = (text: string) => `post:${target}:${text}`;
+    for (const text of planned.parts) {
+      const key = postKey(text);
+      if (unconfirmed.has(key)) throw unconfirmed.get(key);
+    }
+    for (const [slot, previous] of confirmed) {
+      if (previous.text !== undefined && planned.parts[slot] === previous.text) continue;
+      if (previous.id !== id)
+        await write(`delete:${previous.id}`, () => slack.deleteMessage(event.channel, previous.id));
+      confirmed.delete(slot);
+    }
+    for (const [slot, text] of planned.parts.entries()) {
+      if (confirmed.has(slot)) continue;
+      const message = await write(postKey(text), () =>
+        slack.postInThread(event.channel, target, text),
+      );
+      confirmed.set(slot, { id: message, text });
+    }
+    if (unconfirmed.size) throw unconfirmed.values().next().value;
+    return source;
   }
 
   return {
     replyThread,
     thread,
-    postDiagnostic,
     flush,
     formatProvisional(text: string, working: boolean) {
       if (pending?.source !== text) pending = undefined;
       if (!working && pending) return pending.main;
-      return formatProvisionalSlackText(text, working);
+      return closeSlackFence(text);
     },
     async delete(id: string) {
       pending = undefined;
-      sent = "";
-      const extras = new Set(confirmed.values());
-      confirmed.clear();
-      for (const extra of extras) {
-        if (extra === id) continue;
+      planned = { tail: "", parts: [] };
+      for (const [slot, previous] of confirmed) {
         try {
-          await slack.deleteMessage(event.channel, extra);
-        } catch {}
+          if (previous.id !== id)
+            await write(`delete:${previous.id}`, () =>
+              slack.deleteMessage(event.channel, previous.id),
+            );
+          confirmed.delete(slot);
+        } catch (error) {
+          previous.text = undefined;
+          if (rejectedWrite(error)) throw error;
+        }
       }
       await slack.deleteMessage(event.channel, id);
     },
@@ -196,7 +212,6 @@ function threadReplies({ event, slack, sessionPlan, replyMode }: SlackResponseOp
       const id = input.getResponseId() ?? input.responseId;
       const tail = source.slice(fallback.prefixLength).trimStart();
       pending = { id, source, main: fallback.text, tail };
-      if (input.operation === "replace") await flush(source, id);
       return fallback;
     },
   };
@@ -204,9 +219,51 @@ function threadReplies({ event, slack, sessionPlan, replyMode }: SlackResponseOp
 
 function prepareSlackSource(text: string, working: boolean): string {
   text = normalizeSlackCurrencyBold(text);
-  const limit = responseParts.slack.maxLength - WORKING_INDICATOR.length;
+  const limit = responseParts.slack.maxLength;
   if (!working || text.length <= limit) return text;
   return `${text.slice(0, codePointEnd(text, limit - TRUNCATION_NOTE_INCREMENTAL.length))}${TRUNCATION_NOTE_INCREMENTAL}`;
+}
+
+class StreamingEditConflict extends Error {}
+
+function responseWrites({ event, slack, history }: SlackResponseOptions, replyThread?: string) {
+  const post = history?.post ?? (<T>(send: () => Promise<T>) => send());
+  let unconfirmedStart: { error: unknown } | undefined;
+  return {
+    stream:
+      replyThread && slack.tryReserveStreamStart()
+        ? {
+            async start(text: string) {
+              if (text.length > MAX_STREAM_TEXT_CHARS) throw Error("Text exceeds one Slack stream");
+              try {
+                return await post(() =>
+                  slack.startMessageStream(event.channel, text, replyThread, event.user),
+                );
+              } catch (error) {
+                if (!rejectedWrite(error)) unconfirmedStart = { error };
+                throw error;
+              }
+            },
+            append: (id: string, delta: string) =>
+              slack.appendMessageStream(event.channel, id, delta),
+            stop: (id: string) => slack.stopMessageStream(event.channel, id),
+          }
+        : undefined,
+    async post(send: () => Promise<string>) {
+      if (unconfirmedStart) throw unconfirmedStart.error;
+      return post(send);
+    },
+    async update(id: string, text: string, ...buttons: [suggestions?: readonly string[]]) {
+      try {
+        await slack.updateMessage(event.channel, id, text, ...buttons);
+      } catch (error) {
+        if (slackError(error) !== "streaming_state_conflict") throw error;
+        throw new StreamingEditConflict("Slack refused to edit a streaming message", {
+          cause: error,
+        });
+      }
+    },
+  };
 }
 
 export function createSlackResponseContext(options: SlackResponseOptions): ConversationResponder {
@@ -216,8 +273,7 @@ export function createSlackResponseContext(options: SlackResponseOptions): Conve
   const status = assistantStatus(options, eventFilename);
   const replies = threadReplies(options);
   const { replyThread } = replies;
-  const post = history?.post ?? (<T>(send: () => Promise<T>) => send());
-  const nativeStream = replyThread && slack.tryReserveStreamStart();
+  const { post, update, stream } = responseWrites(options, replyThread);
   let shownSuggestions: readonly string[] | undefined;
 
   const { responder } = createProgressiveRenderer({
@@ -225,17 +281,13 @@ export function createSlackResponseContext(options: SlackResponseOptions): Conve
     ...responseParts.slack,
     initialResponseId: sessionPlan.initialMessageTs ?? null,
     errorPrefix: "",
-    formatProvisional: replies.formatProvisional,
+    formatProvisional(text, working) {
+      if (!working) shownSuggestions = undefined;
+      return replies.formatProvisional(text, working);
+    },
     prepareSource: prepareSlackSource,
     showsPartialAnswer: true,
-    stream: nativeStream
-      ? {
-          start: (text) =>
-            post(() => slack.startMessageStream(event.channel, text, replyThread, event.user)),
-          append: (id, delta) => slack.appendMessageStream(event.channel, id, delta),
-          stop: (id) => slack.stopMessageStream(event.channel, id),
-        }
-      : undefined,
+    stream,
     needsCanonicalRender: needsSlackCanonicalRender,
     responseErrorContext: (id) => ({
       ...responseContext(event, sessionKey, id),
@@ -249,7 +301,7 @@ export function createSlackResponseContext(options: SlackResponseOptions): Conve
           ? slack.postInThread(event.channel, replyThread, text)
           : slack.postMessage(event.channel, text),
       ),
-    update: (id, text) => slack.updateMessage(event.channel, id, text),
+    update,
     postExtra: (text, responseId) =>
       slack.postInThread(event.channel, replies.thread(responseId), text),
     withSuggestions(suggestions) {
@@ -259,7 +311,7 @@ export function createSlackResponseContext(options: SlackResponseOptions): Conve
           shownSuggestions = suggestions;
           return result;
         } catch (err) {
-          if (isSlackMsgTooLong(err)) throw err;
+          if (!BLOCK_REJECTIONS.has(slackError(err) ?? "")) throw err;
           log.logWarning(
             "Slack rejected a reply with suggested replies; sending it without them",
             errorMessage(err),
@@ -273,22 +325,32 @@ export function createSlackResponseContext(options: SlackResponseOptions): Conve
           attempt((shown) =>
             post(() => slack.postMessage(event.channel, text, replyThread, shown)),
           ),
-        update: (id, text) =>
-          attempt((shown) => slack.updateMessage(event.channel, id, text, shown)),
+        update: (id, text) => attempt((shown) => update(id, text, shown)),
         postExtra: (text, id) =>
           attempt((shown) => slack.postMessage(event.channel, text, replies.thread(id), shown)),
       };
     },
-    postDiagnostic: replies.postDiagnostic,
+    diagnostic: {
+      split: slackDiagnosticParts,
+      async post(part, style, id) {
+        const target = replies.thread(id);
+        if (!target) return;
+        const { text, blocks } = slackDiagnosticContent(part, style);
+        return blocks
+          ? slack.postInThreadBlocks(event.channel, target, text, blocks)
+          : slack.postInThread(event.channel, target, text);
+      },
+    },
     delete: replies.delete,
     deleteExtra: (id) => slack.deleteMessage(event.channel, String(id)),
     setTyping: status.setTyping,
     onWorkingChanged: status.onWorkingChanged,
     async onFinish(text, id) {
       status.end();
-      await replies.flush(text, id);
-      if (id && text.trim()) history?.finish(text, id, shownSuggestions);
+      const source = await replies.flush(text, id);
+      if (id && source.trim()) history?.finish(source, id, shownSuggestions);
     },
+    isRejectedWrite: (error) => error instanceof StreamingEditConflict || rejectedWrite(error),
     isTooLongError: isSlackMsgTooLong,
     handleTooLong: replies.handleTooLong,
     uploadFile: (filePath, title) => slack.uploadFile(event.channel, filePath, title, replyThread),

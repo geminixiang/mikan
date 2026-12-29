@@ -2117,6 +2117,11 @@ describe("Slack team isolation", () => {
         }
       });
       const { web, socket, conversations } = await startTeam(handler);
+      vi.mocked(web.apiCall).mockImplementation(async (method) => {
+        if (method === "chat.startStream")
+          throw new WebAPIPlatformError({ ok: false, error: "missing_scope" });
+        return { ok: true };
+      });
 
       const expected: Array<{
         channel: string;

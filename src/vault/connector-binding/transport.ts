@@ -408,6 +408,17 @@ function mintPolicy(action: MintAction, scope: string, name: string) {
     allowedTriggers: [],
   };
 }
+interface BufferedMcpReply {
+  bytes: Buffer;
+  status: number;
+  sse: boolean;
+}
+function mcpResponse({ bytes, status, sse }: BufferedMcpReply) {
+  return new Response(bytes.byteLength ? new Uint8Array(bytes) : null, {
+    status,
+    headers: { "content-type": sse ? "text/event-stream" : "application/json" },
+  });
+}
 function ownerPost(endpoint: Endpoint, token: string) {
   return async (body: string, signal: AbortSignal) => {
     const response = await endpoint.mcp(token, body, signal);
@@ -418,10 +429,7 @@ function ownerPost(endpoint: Endpoint, token: string) {
     const bytes = await boundedBytes(response, MAX_REPLY_BYTES, signal);
     if (!endpoint.safeOwnerReply(bytes, token)) throw Error("Unsafe issuer reply");
     const sse = mediaType(response.headers.get("content-type"))?.essence === "text/event-stream";
-    return new Response(bytes.byteLength ? new Uint8Array(bytes) : null, {
-      status: response.status,
-      headers: { "content-type": sse ? "text/event-stream" : "application/json" },
-    });
+    return { bytes, status: response.status, sse };
   };
 }
 async function discoverApps(endpoint: Endpoint, token: string, ownerScope: string) {
@@ -437,7 +445,8 @@ async function discoverApps(endpoint: Endpoint, token: string, ownerScope: strin
   );
   if (!isRecord(apps) || apps.success !== true || !Array.isArray(apps.data))
     throw Error("Invalid owner app discovery");
-  return apps.data.flatMap((app: unknown) => {
+  const byId = new Map<string, OwnerApp | undefined>();
+  for (const app of apps.data) {
     if (
       !isRecord(app) ||
       app.status !== "active" ||
@@ -446,7 +455,7 @@ async function discoverApps(endpoint: Endpoint, token: string, ownerScope: strin
       !app.id ||
       typeof app.service !== "string"
     )
-      return [];
+      continue;
     const alias =
       app.scope === ownerScope &&
       app.authType === "oauth2" &&
@@ -454,8 +463,9 @@ async function discoverApps(endpoint: Endpoint, token: string, ownerScope: strin
       app.alias.trim() === app.alias
         ? app.alias
         : undefined;
-    return [{ id: app.id, service: app.service, alias }];
-  });
+    byId.set(app.id, byId.has(app.id) ? undefined : { id: app.id, service: app.service, alias });
+  }
+  return [...byId.values()].filter((app) => app !== undefined);
 }
 async function mintScopedToken(
   endpoint: Endpoint,
@@ -606,7 +616,7 @@ function teamActions(endpoint: Endpoint, journal: Journal | undefined) {
     );
     try {
       if (!request.current()) throw Error("Channel access retired");
-      const reply = await token.ownerPost(planned.body, signal);
+      const reply = mcpResponse(await token.ownerPost(planned.body, signal));
       const result = rpcResult(await json(reply, `team ${service}`, signal));
       if ((result.isError && !planned.refusal) || !request.current())
         throw Error(`${service} read unavailable`);
@@ -732,6 +742,84 @@ function selectGitHubConnection(body: string, alias: string | undefined) {
   return JSON.stringify(rpc);
 }
 
+interface OwnerApp {
+  id: string;
+  service: string;
+  alias?: string;
+}
+type OwnerReplyCheck = (
+  family: string,
+  binding: readonly [string, string, string, string],
+) => "active" | "reauth" | "mismatch";
+function inspectOwnerReply(body: string, reply: BufferedMcpReply, bound: OwnerApp[]) {
+  const rpc: unknown = JSON.parse(body);
+  if (!isRecord(rpc) || rpc.method !== "tools/call" || !isRecord(rpc.params)) return;
+  let payload: unknown;
+  try {
+    const text = reply.bytes.toString();
+    payload = JSON.parse(reply.sse ? singleEvent(text) : text);
+  } catch {
+    throw Error("Invalid owner MCP reply. Check the outcome before retrying.");
+  }
+  if (
+    (typeof rpc.id !== "number" && typeof rpc.id !== "string") ||
+    schemaField(payload, "id") !== rpc.id ||
+    schemaField(payload, "jsonrpc") !== "2.0"
+  )
+    throw Error("Unexpected owner MCP reply. Check the outcome before retrying.");
+  const result = schemaField(payload, "result");
+  const data = schemaField(result, "structuredContent");
+  const code = schemaField(schemaField(data, "error"), "code");
+  const oauth = code === "oauth_reauth_required" || code === "oauth_token_refresh_failed";
+  if (oauth && (schemaField(result, "isError") !== true || schemaField(data, "ok") !== false))
+    throw Error("Invalid owner OAuth error");
+  const args = rpc.params.arguments;
+  const service =
+    rpc.params.name === "execute_action" && isRecord(args) && typeof args.actionId === "string"
+      ? /^([a-zA-Z0-9_-]{1,256})\..+$/.exec(args.actionId)?.[1]
+      : undefined;
+  const alias = schemaField(args, "connectionName");
+  const reported = schemaField(data, "connection");
+  const apps = bound.filter((app) => app.service === service);
+  if (
+    rpc.params.name === "execute_action" &&
+    reported !== undefined &&
+    (!isRecord(reported) ||
+      reported.service !== service ||
+      !apps.some((app) => app.id === reported.id))
+  )
+    throw Error("Unverified owner MCP connection. Check the outcome before retrying.");
+  const check: OwnerReplyCheck = (family, [id, name, , principal]) => {
+    if (family !== service) return "active";
+    if (
+      reported !== undefined &&
+      (!isRecord(reported) ||
+        reported.id !== id ||
+        reported.connectionName !== name ||
+        reported.authType !== "oauth2" ||
+        schemaField(reported.profile, "accountId") !== principal)
+    )
+      return "mismatch";
+    if (code !== "oauth_reauth_required" || (alias !== undefined && alias !== name))
+      return "active";
+    return apps.length === 1 && apps[0]?.id === id && apps[0].alias === name ? "reauth" : "active";
+  };
+  return { check, failure: oauth ? { id: rpc.id, code } : undefined };
+}
+function oauthErrorResponse({ id, code }: { id: number | string; code: string }) {
+  const text =
+    code === "oauth_reauth_required" ? "Account reconnection required." : "Account refresh failed.";
+  return Response.json({
+    jsonrpc: "2.0",
+    id,
+    result: {
+      isError: true,
+      content: [{ type: "text", text }],
+      structuredContent: { ok: false, error: { code, message: text } },
+    },
+  });
+}
+
 export async function bindOwnerMcp(
   deployment: ConnectorDeployment,
   scope: string,
@@ -740,6 +828,7 @@ export async function bindOwnerMcp(
   eligible: (
     apps: readonly { id: string; service: string }[],
     signal: AbortSignal,
+    check?: OwnerReplyCheck,
   ) => readonly string[] | undefined | Promise<readonly string[] | undefined>,
 ) {
   const runtime = deployments.get(deployment);
@@ -747,9 +836,8 @@ export async function bindOwnerMcp(
   const apps = await runtime.ownerApps(scope);
   const ownerConnections = current() && (await eligible(apps, stop));
   if (!ownerConnections || !ownerConnections.length || !current()) return;
-  const github = apps.filter(
-    (app) => app.service === "github" && ownerConnections.includes(app.id),
-  );
+  const bound = apps.filter((app) => ownerConnections.includes(app.id));
+  const github = bound.filter((app) => app.service === "github");
   const alias = github.length === 1 ? github[0]?.alias : undefined;
   const token = await runtime.mintOwner(ownerConnections, scope);
   if (!current()) {
@@ -760,13 +848,18 @@ export async function bindOwnerMcp(
     revoke: token.revoke,
     async post(body: string, caller?: AbortSignal) {
       const signal = AbortSignal.any([stop, ...(caller ? [caller] : [])]);
-      signal.throwIfAborted();
-      const allowed = current() && (await eligible(apps, signal));
-      if (!current() || !allowed || !ownerConnections.every((id) => allowed.includes(id)))
-        throw Error("Owner MCP work retired");
-      const response = await token.ownerPost(selectGitHubConnection(body, alias), signal);
-      if (!current()) throw Error("Owner MCP work retired");
-      return response;
+      const authorized = async (check?: OwnerReplyCheck) => {
+        signal.throwIfAborted();
+        const allowed = current() && (await eligible(bound, signal, check));
+        return allowed && ownerConnections.every((id) => allowed.includes(id));
+      };
+      if (!(await authorized()) || !current()) throw Error("Owner MCP work retired");
+      const request = selectGitHubConnection(body, alias);
+      const reply = await token.ownerPost(request, signal);
+      const inspected = inspectOwnerReply(request, reply, bound);
+      if (!(await authorized(inspected?.check)) || !current() || signal.aborted)
+        throw Error("Owner MCP reply no longer verified. Check the outcome before retrying.");
+      return inspected?.failure ? oauthErrorResponse(inspected.failure) : mcpResponse(reply);
     },
   };
 }

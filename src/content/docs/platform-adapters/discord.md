@@ -59,7 +59,7 @@ already a private conversation, so it stays on the bare channel key rather than 
 
 ## Replies and attachments
 
-The responder supports Discord Markdown, typing indicators, initial replies, incremental message edits, reply targets, reactions, and file uploads. Long output is split below Discord's message limit using a 1,900-character target.
+Discord Markdown replies, edits, typing indicators, reactions and files stay in the originating channel or thread. Long answers are split across messages. If the bot disconnects during a private answer, reconnecting the same bot can resume parts that were never attempted. If Discord may already have accepted a part, mikan does not send it again. Check the DM before repeating the request.
 
 Inbound attachments are downloaded into the conversation office's `/workspace` directory as `attachment-<uuid>-<index>-<sanitized-name>` before the event reaches the runtime, through the same shared helper the other adapters use.
 

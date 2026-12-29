@@ -21,4 +21,8 @@ Login connects a personal OpenConnector account. It does not authorize other por
 
 A session link opens the transcript it was issued for. Where sending messages through the view is available, the link still does not authorize personal account actions. A verified owner button is different: it is bound to the DM, owner, confirmed message, and action, and can be used only once before expiry.
 
+Send chat commands such as `/compact`, `/desktop` and `session` in the original chat app. Session View rejects them before starting a turn and keeps your draft. A link alone should not change the session or send a private reply to the person who requested the link. You can still ask about a command in a message, for example, “What does `/compact` do?”
+
+A `202` response means the viewer accepted a message, not that the agent ran it. If the view says “outcome unknown,” check what happened before repeating any action. Reopening the session does not resend the message. Retrying the same submission through the same link returns `409` while its outcome is unknown. A new link opens the same transcript but treats a send as a new request.
+
 Session and desktop command replies go to the chat platform but are not written to Office history. Office redacts registered link tokens when writing new log entries, including backfill; it does not rewrite existing entries. Treat all portal and desktop links as secrets.

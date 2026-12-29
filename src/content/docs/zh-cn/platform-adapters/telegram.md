@@ -1,6 +1,6 @@
 ---
 title: Telegram 适配器
-description: 配置 BotFather 隐私、long polling、回复范围会话、命令、文件和 HTML 回复。
+description: 配置 BotFather 隐私、long polling、回复范围会话、命令、文件和 回复格式。
 ---
 
 ## 设置
@@ -31,15 +31,15 @@ mikan 使用 long polling；不需要公开 Telegram webhook。
 
 群组回复和论坛话题是同一聊天中的分支。
 
-| 场景           | 会话身份                   |
-| -------------- | -------------------------- |
-| 私聊或群组顶层 | `chatId`                   |
-| 群组回复       | `chatId:repliedMessageId`  |
-| 论坛话题       | `chatId:message_thread_id` |
+| 场景           | 会话身份                           |
+| -------------- | ---------------------------------- |
+| 私聊或群组顶层 | `chatId`                           |
+| 群组回复       | `chatId:repliedMessageId`          |
+| 论坛话题       | `chatId:topic-<message_thread_id>` |
 
 ## 回复和附件
 
-回复使用 Telegram HTML 模式。支持的格式包括 `<b>`、`<i>`、`<code>`、`<pre>` 和 `<a href="...">`。如果 Telegram 拒绝生成的 markup，mikan 会使用转义后的 HTML 重试。Responder 还支持输入状态、消息编辑、回复目标和文件上传。
+群组回复使用 Telegram 富文本消息呈现 Markdown。长回复拆分后，每一部分都发到原话题或回复同一条父消息。私聊回复使用纯文本。断线后，同一个机器人重新连接时可以继续发送已规划的私聊回复中尚未发送的部分。尝试发送但未获确认的部分不会重发。再次提出请求前，请先检查聊天记录。
 
 入站照片和文档通过 Telegram 文件 API，以 `attachment-<uuid>-<index>-<sanitized-name>` 的形式下载到该对话办公室的 `/workspace` 目录，使用的是与其他适配器相同的共享辅助函数。语音、音频、视频、贴纸和 poll 等其他媒体类型不会作为等效入站附件处理。
 

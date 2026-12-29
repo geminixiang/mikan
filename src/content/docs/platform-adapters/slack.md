@@ -46,7 +46,7 @@ The agent writes standard Markdown/GFM (the platform-neutral response source). T
 The Slack adapter also supports:
 
 - top-level or thread reply mode
-- working / assistant status
+- Slack assistant status where available, without adding `...` to a draft
 - Slack's native streaming API (`chat.startStream` / `appendStream` / `stopStream`) as well as edit-based progress updates
 - Block Kit rendering for headings, paragraphs, lists, code fences, and tables
 - file uploads

@@ -5,6 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { WebClient } from "@slack/web-api";
 import { expect, onTestFinished, test } from "vitest";
 import { listenSlackReceipts } from "../adapters/slack/live-receipts.js";
+import { StreamStartLimiter } from "../adapters/slack/stream-limits.js";
 import { privateSlackStream } from "../adapters/slack/private-stream.js";
 import { privateResponseParts } from "../adapters/response-parts.js";
 import type { SlackSocketEventArgs } from "../adapters/slack/types.js";
@@ -25,6 +26,7 @@ function privateTurn(work: (progress: Progress) => Promise<void>) {
   const dir = mkdtempSync(join(tmpdir(), "private-stream-close-"));
   const path = join(dir, "journal.db");
   const state = { installed: true };
+  const starts = new StreamStartLimiter();
   let journal: ReturnType<typeof startTurnJournal> | undefined;
   let source: Awaited<ReturnType<typeof listenSlackReceipts>>;
   let receive!: (args: SlackSocketEventArgs) => unknown;
@@ -49,7 +51,7 @@ function privateTurn(work: (progress: Progress) => Promise<void>) {
           peer,
           installation,
           current: () => state.installed,
-          reserve: () => true,
+          reserve: () => starts.tryReserve(),
           chunks: (text) => [text],
           apiCall: web.apiCall.bind(web),
         }),
@@ -69,6 +71,7 @@ function privateTurn(work: (progress: Progress) => Promise<void>) {
   };
   return {
     slack,
+    starts,
     state,
     phases: () => query("SELECT phase FROM private_streams").map((row) => row.phase),
     revokeAuthority: () =>
@@ -111,6 +114,65 @@ function privateTurn(work: (progress: Progress) => Promise<void>) {
     },
   };
 }
+
+test("a refused private stream falls back to a verified reply and edits that message once", async () => {
+  const turn = privateTurn(async (progress) => {
+    await progress("first draft");
+  });
+  turn.slack.fail("chat.startStream", refused("invalid_arguments"));
+  await turn.settle();
+  await turn.restart();
+  expect(turn.slack.shown()).toEqual([{ text: "result", streaming: false }]);
+  expect(turn.slack.calls.filter((m) => m.startsWith("chat."))).toEqual([
+    "chat.startStream",
+    "chat.postMessage",
+    "chat.update",
+  ]);
+  expect(turn.phases()).toEqual([]);
+});
+
+test.each(["chat.startStream", "chat.postMessage"])(
+  "an unconfirmed private %s is not retried after a new draft or restart",
+  async (method) => {
+    const turn = privateTurn(async (progress) => {
+      await progress("first draft");
+      await progress("second draft");
+    });
+    if (method === "chat.postMessage")
+      turn.slack.fail("chat.startStream", refused("invalid_arguments"));
+    turn.slack.fail(method, lostAfterSlackActed);
+    await turn.settle();
+    await turn.restart();
+    expect(turn.slack.shown()).toEqual([
+      { text: "first draft", streaming: method === "chat.startStream" },
+    ]);
+    expect(turn.starts.used).toBe(1);
+    expect(turn.starts.tryReserve()).toBe(true);
+    expect(turn.slack.count("chat.startStream")).toBe(1);
+    expect(turn.slack.count("chat.postMessage")).toBe(method === "chat.postMessage" ? 1 : 0);
+    expect(turn.slack.count("chat.update")).toBe(0);
+  },
+);
+
+test.each(["peer", "installation", "authority"])(
+  "a refused private stream cannot post after losing its %s",
+  async (loss) => {
+    const turn = privateTurn(async (progress) => {
+      await progress("first draft");
+    });
+    turn.slack.fail("chat.startStream", refused("invalid_arguments"));
+    const hold = turn.slack.hold("chat.startStream");
+    const settled = turn.settle();
+    await hold.entered;
+    if (loss === "peer") turn.slack.fail("conversations.info", refused("channel_not_found"));
+    if (loss === "installation") turn.state.installed = false;
+    if (loss === "authority") turn.revokeAuthority();
+    hold.release();
+    await settled;
+    expect(turn.slack.count("chat.postMessage")).toBe(0);
+    expect(turn.slack.shown()).toEqual([]);
+  },
+);
 
 async function settledWithUnconfirmedStop(first: SlackFault, ...later: SlackFault[]) {
   const turn = privateTurn(async (progress) => {

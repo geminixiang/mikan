@@ -1165,6 +1165,15 @@ export class SessionStore implements SessionInspection {
       }
       return {
         current,
+        captured,
+        async admitted(request: string) {
+          if (!(await current())) return undefined;
+          return withSession(office, key, undefined, async ({ conversation, record }, storage) =>
+            instanceOf(record) === (await captured)
+              ? storage.admitted(conversation.id, request)
+              : undefined,
+          );
+        },
         async inspect() {
           if (!(await current())) return undefined;
           const entries = await withSession(office, key, undefined, ({ conversation, record }) =>

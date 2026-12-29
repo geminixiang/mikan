@@ -15,10 +15,13 @@ function makeRenderer(
   initialResponseId?: string,
   overrides: {
     post?: (text: string) => Promise<string>;
+    isRejectedWrite?: (error: unknown) => boolean;
+    postExtra?: (text: string) => Promise<string>;
     update?: (id: string, text: string) => Promise<void>;
     delete?: (id: string) => Promise<void>;
     needsCanonicalRender?: (text: string) => boolean;
     flushIntervalMs?: number;
+    formatProvisional?: ProgressiveRendererPlatform["formatProvisional"];
     prepareSource?: (text: string, working: boolean) => string;
     showsSuggestions?: boolean;
     suggestionsUpdate?: () => Promise<void>;
@@ -44,6 +47,8 @@ function makeRenderer(
     errorPrefix: "Error: ",
     workingIndicator: kind === "buffered" ? " ..." : undefined,
     responseErrorContext,
+    formatProvisional: overrides.formatProvisional,
+    isRejectedWrite: overrides.isRejectedWrite,
     post: async (text) => {
       const id = `message-${nextId++}`;
       calls.push({ operation: "post", id, text });
@@ -55,7 +60,7 @@ function makeRenderer(
     },
     postExtra: async (text, responseId) => {
       calls.push({ operation: "extra", id: responseId ?? undefined, text });
-      return `extra-${nextId++}`;
+      return overrides.postExtra ? overrides.postExtra(text) : `extra-${nextId++}`;
     },
     delete: async (id) => {
       calls.push({ operation: "delete", id });
@@ -182,12 +187,14 @@ describe.each<StreamKind>(["buffered", "native"])("Progressive renderer contract
   });
 });
 
-test("reports a transport failure once and recovers without rejecting callers", async () => {
+test("reports a definite refusal once and recovers without rejecting callers", async () => {
   let attempts = 0;
+  const refused = new Error("rejected");
   const { responder, calls, responseErrorContext } = makeRenderer("buffered", undefined, {
+    isRejectedWrite: (error) => error === refused,
     post: async () => {
       attempts += 1;
-      if (attempts === 1) throw new Error("send failed");
+      if (attempts === 1) throw refused;
       return "recovered";
     },
   });
@@ -198,6 +205,97 @@ test("reports a transport failure once and recovers without rejecting callers", 
   expect(responseErrorContext).toHaveBeenCalledTimes(1);
   expect(responseErrorContext).toHaveBeenCalledWith(null);
   expect(calls.at(-1)).toMatchObject({ operation: "post", text: "first\nsecond ..." });
+});
+
+test("repeating a rejected diagnostic resumes at the refused part", async () => {
+  const refused = new Error("refused");
+  const postExtra = vi
+    .fn()
+    .mockResolvedValueOnce("head")
+    .mockRejectedValueOnce(refused)
+    .mockResolvedValue("tail");
+  const { responder } = makeRenderer("buffered", undefined, {
+    postExtra,
+    isRejectedWrite: (error) => error === refused,
+  });
+  const notice = "abcdefghijklmnopqrstuv";
+  await responder.respondDiagnostic(notice);
+  await responder.respondDiagnostic(notice);
+  const parts = postExtra.mock.calls.map(([part]) => part);
+  expect(parts[2]).toBe(parts[1]);
+  expect(parts.filter((p) => p === parts[0])).toHaveLength(1);
+});
+
+test("an unconfirmed first post stays unconfirmed across cleanup and finalization", async () => {
+  const lost = new Error("confirmation lost");
+  const post = vi.fn().mockRejectedValueOnce(lost).mockResolvedValue("duplicate");
+  const { responder } = makeRenderer("buffered", undefined, { post });
+  await expect(responder.replaceResponse("answer", { final: true })).rejects.toBe(lost);
+  await responder.setWorking(false);
+  await responder.deleteResponse();
+  await expect(responder.replaceResponse("changed", { final: true })).rejects.toBe(lost);
+  expect(post).toHaveBeenCalledOnce();
+  const other = makeRenderer("buffered", undefined, { post });
+  await other.responder.replaceResponse("answer", { final: true });
+  expect(post).toHaveBeenCalledTimes(2);
+});
+
+test.each(["refused", "unknown"])(
+  "a %s main delete does not free the create slot",
+  async (outcome) => {
+    const failure = Error("delete failed");
+    const remove = vi.fn().mockRejectedValueOnce(failure).mockResolvedValue(undefined);
+    const { responder, calls } = makeRenderer("buffered", undefined, {
+      delete: remove,
+      isRejectedWrite: (error) => outcome === "refused" && error === failure,
+    });
+    await responder.replaceResponse("first", { final: true });
+    await responder.deleteResponse();
+    await responder.replaceResponse("second", { final: true });
+    expect(calls.filter((call) => call.operation === "post")).toHaveLength(1);
+    expect(calls.at(-1)).toMatchObject({ operation: "update", id: "message-1", text: "second" });
+    await responder.deleteResponse();
+    expect(remove).toHaveBeenCalledTimes(outcome === "refused" ? 2 : 1);
+  },
+);
+
+test("an unconfirmed final edit cannot be repeated or mask the corrected answer", async () => {
+  const lost = new Error("edit applied but not acknowledged");
+  const update = vi.fn().mockRejectedValueOnce(lost);
+  const { responder } = makeRenderer("buffered", undefined, { update });
+  await responder.replaceResponse("A", { final: true });
+  await expect(responder.replaceResponse("B", { final: true })).rejects.toBe(lost);
+  await responder.setWorking(false);
+  await responder.replaceResponse("A", { final: true });
+  await responder.replaceResponse("B", { final: true });
+  expect(update.mock.calls).toEqual([
+    ["message-1", "B"],
+    ["message-1", "A"],
+    ["message-1", "B"],
+  ]);
+});
+
+test("cancellation compares the actual stream to the formatted final view", async () => {
+  const { responder, calls } = makeRenderer("native", undefined, {
+    formatProvisional: (text) => text + "```",
+  });
+  await responder.replaceResponse("```line");
+  await responder.setWorking(false);
+  expect(calls.map((call) => call.operation)).toEqual(["start", "stop", "update"]);
+  expect(calls.at(-1)?.text).toBe("```line```");
+});
+
+test("an unconfirmed edit invalidates the last confirmed view", async () => {
+  const update = vi.fn().mockRejectedValueOnce(new Error("edit applied but not acknowledged"));
+  const { responder } = makeRenderer("buffered", undefined, { update });
+  await responder.setWorking(false);
+  await responder.replaceResponse("answer");
+  await responder.replaceResponse("answer extended");
+  await responder.replaceResponse("answer", { final: true });
+  expect(update.mock.calls).toEqual([
+    ["message-1", "answer extended"],
+    ["message-1", "answer"],
+  ]);
 });
 
 test("uses an existing response identity instead of posting a second message", async () => {
@@ -235,6 +333,7 @@ describe("one view, one writer", () => {
   test("a final write Slack rejects is retried when the work ends, without the indicator", async () => {
     let rejectFinal = true;
     const { responder, calls } = makeRenderer("buffered", undefined, {
+      isRejectedWrite: () => true,
       update: async (_id, text) => {
         if (rejectFinal && text === "answer") throw new Error("block_mismatch");
       },
@@ -572,6 +671,7 @@ describe("suggestions on the final answer", () => {
     let reject = true;
     const { responder, calls } = makeRenderer("buffered", undefined, {
       showsSuggestions: true,
+      isRejectedWrite: () => true,
       suggestionsUpdate: async () => {
         if (reject) throw new Error("rejected");
       },

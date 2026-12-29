@@ -59,7 +59,7 @@ conversation なので、reply ごとに分岐せず、そのままの channel k
 
 ## 返信と添付ファイル
 
-Responder は Discord Markdown、typing indicators、initial replies、incremental message edits、reply targets、reactions、file uploads をサポートします。長い output は 1,900 characters を目安に Discord の message limit 未満へ分割されます。
+Discord Markdown の返信、編集、入力中の表示、リアクション、ファイルは、元のチャンネルまたはスレッドに送られます。長い回答は分割されます。DM での回答中に接続が切れても、同じボットが再接続すれば、まだ送信を試みていない部分から再開できます。Discord がすでに受信した可能性のある部分は再送しません。再度依頼する前に DM を確認してください。
 
 受信した attachments は event が runtime に届く前に、他の adapter と同じ共通ヘルパーを通じて、conversation office の `/workspace` directory に `attachment-<uuid>-<index>-<sanitized-name>` としてダウンロードされます。
 

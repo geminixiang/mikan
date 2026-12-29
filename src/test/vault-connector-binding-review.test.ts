@@ -41,7 +41,9 @@ function setup(independentAuth = true) {
     fetch,
     journalFiles: fixtureJournalFiles(stateDir),
   };
-  const bind = async () => {
+  const bind = async (
+    eligible: Parameters<typeof bindOwnerMcp>[4] = (apps) => apps.map((app) => app.id),
+  ) => {
     const deployment = await prepareOpenConnector(config);
     oc.settings.apps = (scope) => [{ scope, id: ownerA.id, service: "example", status: "active" }];
     return () =>
@@ -50,11 +52,36 @@ function setup(independentAuth = true) {
         "p2:" + "a".repeat(64),
         () => true,
         new AbortController().signal,
-        (apps) => apps.map((app) => app.id),
+        eligible,
       );
   };
   return { bind, config, oc, switches, issued, fetch };
 }
+
+test.each(["throw", "deny"])(
+  "discarded MCP replies leave no unread body on %s",
+  async (failure) => {
+    const { bind, oc } = setup();
+    const upstream = Response.json({ jsonrpc: "2.0", id: 1, result: { content: [] } });
+    const select = await bind((apps) => {
+      if (!upstream.bodyUsed) return apps.map((app) => app.id);
+      if (failure === "throw") throw Error("inspection failed");
+      return [];
+    });
+    const lease = await select();
+    if (!lease) throw Error("Missing owner client");
+    oc.replies.push(upstream);
+    try {
+      await expect(
+        lease.post(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: {} })),
+      ).rejects.toThrow(failure === "throw" ? "inspection failed" : "no longer verified");
+      expect(upstream.bodyUsed).toBe(true);
+      expect(upstream.body?.locked).toBe(false);
+    } finally {
+      await lease.revoke();
+    }
+  },
+);
 
 test("replacement issuer on the same URL cannot receive orphan reconciliation", async () => {
   const { bind, config, fetch, oc } = setup();

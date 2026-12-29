@@ -1,4 +1,5 @@
 import { once } from "node:events";
+import { vi } from "vitest";
 import { join } from "node:path";
 import type { AddressInfo } from "node:net";
 import { randomBytes } from "node:crypto";
@@ -43,7 +44,7 @@ export async function portalFlow(root: string, seeds: Seed[]) {
     conversationKindOf: () => "direct" as const,
     getMessagingInfo: () => info,
   };
-  let submitted: string | undefined;
+  const submitted: string[] = [];
   const server = startWebServer({
     port: 0,
     host: "127.0.0.1",
@@ -68,11 +69,12 @@ export async function portalFlow(root: string, seeds: Seed[]) {
       },
       botsByPlatform: { slack: bot },
       runEvents: new RunEventHub(),
+      interruptedViewer: journal.interruptedViewer,
       connectPublic: ({ lookup }) =>
         bindPublicRun(
           lookup,
           async ({ event }) => {
-            submitted = event.address.conversationId;
+            submitted.push(event.address.conversationId);
           },
           journal.claimPublic,
           {
@@ -235,9 +237,14 @@ export async function portalFlow(root: string, seeds: Seed[]) {
         }),
       });
     requireWitness(!(await send("D2")).ok, "foreign viewer POST denied");
-    requireWitness(
-      (await send("D1")).ok && submitted === "D1",
-      "session POST dispatched to token office",
+    requireWitness((await send("D1")).status === 202, "session POST accepted");
+    await vi.waitFor(
+      () =>
+        requireWitness(
+          submitted.length === 1 && submitted[0] === "D1",
+          "session POST dispatched to token office",
+        ),
+      { timeout: 5000 },
     );
   } finally {
     await closeWebServer(server, 0);

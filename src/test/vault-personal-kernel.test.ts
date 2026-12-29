@@ -1,3 +1,4 @@
+import { connectOwnerMcp } from "../harness/mcp.js";
 import { runTestTool } from "./tool-api.js";
 import { admittedWorkTools, admittedOwnerWork } from "../runtime/live-receipts.js";
 import { issueTestLink } from "./fixtures/host-links.js";
@@ -28,7 +29,13 @@ function barrier() {
   return { resolve, promise };
 }
 
-const downloadSpec = {
+const repository = "projects/acme-project/locations/us-central1/repositories/packages";
+const cloudSpec = {
+  "/v1/read/{service}/{connection}/{path}": {
+    get: {
+      responses: { 200: { content: { "application/json": { schema: { type: "object" } } } } },
+    },
+  },
   "/v1/download/{service}/{connection}/{path}": {
     get: {
       responses: {
@@ -100,6 +107,7 @@ async function fixture(
   if (!at) onTestFinished(() => rmSync(stateDir, { recursive: true, force: true }));
   const oc = openConnectorFixture();
   const download = vi.fn(cloudReply);
+  const reads: (string | null)[] = [];
   const submitted = barrier();
   const release = barrier();
   const retirements: string[] = [];
@@ -113,6 +121,7 @@ async function fixture(
     releaseMetadata = barrier();
   let driftSelfSchema = false;
   const writes: string[] = [];
+  const actionFailure = vi.fn<() => string | undefined>();
   let loseAck = false;
   let present = true;
   let disabled: "provider" | "client" | undefined;
@@ -145,14 +154,25 @@ async function fixture(
     if (path === "/api/oauth/configs")
       return Response.json([
         {
-          service: "github",
+          service: initialFamily,
           configured: disabled !== "client",
           missingFields: [],
           oauthSource: { mode: "local" },
         },
       ]);
     if (path === "/openapi.json")
-      return Response.json({ paths: { ...githubGitSpec, ...downloadSpec } });
+      return Response.json({ paths: { ...githubGitSpec, ...cloudSpec } });
+    if (path.startsWith("/v1/read/google_cloud/") && init?.method === "GET") {
+      const expected = new Headers(init.headers).get("X-OO-Connector-Expected-Account");
+      reads.push(expected);
+      const account = accounts.get(path.split("/")[4] ?? "");
+      if (!account || expected !== account.providerAccountId)
+        return new Response(null, { status: 403 });
+      return Response.json({
+        name: repository,
+        format: account.id === ownerA.id ? "NPM" : "PYTHON",
+      });
+    }
     if (path === `/v1/download/google_cloud/${ownerA.id}/files/a.tgz` && init?.method === "GET")
       return download();
     if (init?.method === "DELETE" && !path.startsWith("/api/runtime-tokens/"))
@@ -221,6 +241,20 @@ async function fixture(
       if (detailAt !== undefined) now = detailAt;
       const r = accounts.get(path.split("/").at(-1)!);
       return r ? data(r) : new Response(null, { status: 404 });
+    }
+    if (path === "/mcp" && init?.body) {
+      const rpc = JSON.parse(String(init.body));
+      const code = rpc.method === "tools/call" && actionFailure();
+      if (code)
+        return Response.json({
+          jsonrpc: "2.0",
+          id: rpc.id,
+          result: {
+            isError: true,
+            content: [{ type: "text", text: "private provider detail" }],
+            structuredContent: { ok: false, error: { code, message: "private provider detail" } },
+          },
+        });
     }
     const before = oc.dispatches.length;
     const reply = await oc.fetch(input, init);
@@ -446,8 +480,10 @@ async function fixture(
       loseAck = true;
     },
     writes,
+    actionFailure,
     oc,
     download,
+    reads,
     retirements,
     nonTokenDeletes,
     tokenDeletes,
@@ -616,6 +652,39 @@ async function cloudFixture() {
   }
   return { ...f, bytes, read, account, parkWriter };
 }
+
+test("forget during Cloud resolution retires only that DM, even after same-account reconnection", async () => {
+  const f = await fixture(undefined, undefined, undefined, "google_cloud");
+  f.overlapAliases();
+  await f.enroll();
+  f.asOwner("two");
+  await f.enroll();
+  const second = await f.anotherOwner();
+  const read = (work: object) =>
+    f.vault.readCloudRepository(work, repository, new AbortController().signal, () => true);
+  f.asOwner("one");
+  const hold = f.holdIssuer("/v1/connections/by-id/account-a");
+  const retired = expect(read(f.work)).rejects.toThrow();
+  try {
+    await hold.entered;
+    await f.forget();
+    expect(await read(second)).toEqual({ name: repository, format: "PYTHON" });
+  } finally {
+    hold.release();
+    await retired;
+  }
+  expect(f.reads).toEqual(["bob"]);
+  await f.enroll();
+  const active = f.accounts.get("account-a")!;
+  f.accounts.set(active.id, { ...active, status: "reauth_required" });
+  await expect(read(f.work)).rejects.toThrow();
+  f.accounts.set(active.id, { ...active, providerAccountId: "bob" });
+  await expect(read(f.work)).rejects.toThrow();
+  await f.enroll();
+  expect(await read(f.work)).toEqual({ name: repository, format: "NPM" });
+  expect(f.reads).toEqual(["bob", "alice"]);
+  expect(await f.tokenIds()).toEqual([]);
+});
 
 test("Cloud download requires DM confirmation and a host-registered install grant", async () => {
   const f = await cloudFixture();
@@ -927,6 +996,32 @@ test.each([
   expect(await f.openMcp()).toBeUndefined();
 });
 
+test.each(["gmail", "sentry", "google_cloud"])(
+  "a stale app listing cannot turn a confirmed %s ID into an unmanaged grant",
+  async (service) => {
+    const f = await fixture(undefined, undefined, undefined, service);
+    await f.enroll();
+    const active = f.accounts.get("account-a")!;
+    f.oc.settings.apps = () => [{ ...active, service: "company_fixture" }];
+    f.accounts.set(active.id, { ...active, providerAccountId: "other" });
+    expect(await f.openMcp()).toBeUndefined();
+    expect(await f.tokenIds()).toEqual([]);
+  },
+);
+
+test.each(["first", "last"])(
+  "a matching and conflicting app with the same ID cannot be granted together (conflict %s)",
+  async (order) => {
+    const f = await fixture();
+    await f.enroll();
+    const active = f.accounts.get("account-a")!;
+    const conflict = { ...active, service: "company_fixture" };
+    f.oc.settings.apps = () => (order === "first" ? [conflict, active] : [active, conflict]);
+    expect(await f.openMcp()).toBeUndefined();
+    expect(await f.tokenIds()).toEqual([]);
+  },
+);
+
 test.each(["sentry", "gmail", "googledrive", "googlecalendar", "googledocs", "googlesheets"])(
   "%s owner MCP isolates identical aliases and retires forgotten access",
   async (service) => {
@@ -992,6 +1087,232 @@ test.each(["sentry", "gmail", "googledrive", "googlecalendar", "googledocs", "go
     expect(next.oc.dispatches).toEqual(["alice"]);
     expect(await next.openMcp(await next.anotherOwner())).toBeUndefined();
     expect(next.retirements).toEqual([]);
+  },
+);
+
+async function ownerAction(service: string) {
+  const f = await fixture(undefined, undefined, undefined, service);
+  await f.enroll();
+  const lease = await f.openMcp();
+  if (!lease) throw Error("Missing owner client");
+  const client = await connectOwnerMcp(lease);
+  onTestFinished(client.close);
+  const action = client.tools.find((t) => t.name === "mcp__owner__execute_action");
+  if (!action) throw Error("Missing owner action");
+  const active = f.accounts.get("account-a")!;
+  const call = (actionId: string) =>
+    runTestTool(action, { actionId, connectionName: active.alias, input: {}, label: "Call" });
+  return { f, active, call };
+}
+
+test("an uncertain Sentry write retires the client without replay on reconnect", async () => {
+  const { f, call } = await ownerAction("sentry");
+  f.loseAck();
+  await expect(call("example.write")).rejects.toThrow();
+  expect(await f.tokenIds()).toEqual([]);
+  await f.enroll();
+  expect(await f.openMcp()).toBeDefined();
+  expect(f.writes).toHaveLength(1);
+  expect(f.oc.dispatches).toEqual(["alice"]);
+});
+
+test.each(["gmail", "sentry"])(
+  "%s reports only confirmed reauth, then reconnects without repeating the failed action",
+  async (service) => {
+    const { f, active, call } = await ownerAction(service);
+    f.actionFailure.mockReturnValueOnce("oauth_token_refresh_failed").mockImplementationOnce(() => {
+      f.accounts.set(active.id, { ...active, status: "reauth_required" });
+      return "oauth_reauth_required";
+    });
+    const transient = await call(`${service}.read`);
+    expect(transient.isError).toBe(true);
+    expect(JSON.stringify(transient)).not.toContain("private provider detail");
+    expect(f.messages).toEqual([]);
+    const result = await call(`${service}.read`);
+    expect(result.isError).toBe(true);
+    expect(JSON.stringify(result)).not.toContain("private provider detail");
+    expect(f.messages).toEqual([
+      { channel: "dm-one", text: expect.stringContaining(`/pi-login ${service}`) },
+    ]);
+    expect(await f.openMcp()).toBeUndefined();
+    await f.enroll();
+    expect(await f.openMcp()).toBeDefined();
+    expect(f.actionFailure).toHaveBeenCalledTimes(2);
+    expect(f.oc.dispatches).toEqual([]);
+  },
+);
+
+function actionBody(connectionName: unknown, actionId = "sentry.list_organization_integrations") {
+  return JSON.stringify({
+    jsonrpc: "2.0",
+    id: 1,
+    method: "tools/call",
+    params: { name: "execute_action", arguments: { actionId, connectionName, input: {} } },
+  });
+}
+
+test.each([null, 123, {}])("a nonstring alias %j cannot excuse reauthentication", async (alias) => {
+  const f = await fixture();
+  await f.enroll();
+  const lease = await f.openMcp();
+  if (!lease) throw Error("Missing owner client");
+  const active = f.accounts.get("account-a")!;
+  f.actionFailure.mockImplementationOnce(() => {
+    f.accounts.set(active.id, { ...active, status: "reauth_required" });
+    return "oauth_reauth_required";
+  });
+  await expect(lease.post(actionBody(alias))).rejects.toThrow("no longer verified");
+  expect(f.actionFailure).toHaveBeenCalledOnce();
+  expect(await f.tokenIds()).toEqual([]);
+});
+
+test.each(["gmail only", "with issuer-managed sibling"])(
+  "an action cannot report an ungranted Sentry account: %s",
+  async (grant) => {
+    const f = await fixture(undefined, undefined, undefined, "gmail");
+    await f.enroll();
+    const gmail = f.accounts.get("account-a")!;
+    const sibling = { ...gmail, id: "external", service: "metabase", authType: "api_key" };
+    if (grant !== "gmail only") f.accounts.set(sibling.id, sibling);
+    const lease = await f.openMcp();
+    if (!lease) throw Error("Missing owner client");
+    const call = (service: string, authType: string, action: string) => {
+      const connection = { id: sibling.id, service, authType, connectionName: sibling.alias };
+      const result = { content: [], structuredContent: { ok: true, connection } };
+      f.oc.replies.push(Response.json({ jsonrpc: "2.0", id: 1, result }));
+      return lease.post(actionBody(sibling.alias, action));
+    };
+    if (grant !== "gmail only") {
+      const reply = await call(sibling.service, sibling.authType, "metabase.read");
+      expect(await reply.json()).toMatchObject({ result: { structuredContent: { ok: true } } });
+    }
+    await expect(
+      call("sentry", "oauth2", "sentry.list_organization_integrations"),
+    ).rejects.toThrow();
+    expect(await f.tokenIds()).toEqual([]);
+  },
+);
+
+test.each(["success", "reauth"])(
+  "a %s reply reporting another subject cannot pass a matching by-ID check",
+  async (kind) => {
+    const f = await fixture();
+    await f.enroll();
+    const lease = await f.openMcp();
+    if (!lease) throw Error("Missing owner client");
+    const active = f.accounts.get("account-a")!;
+    const connection = {
+      id: active.id,
+      service: active.service,
+      connectionName: active.alias,
+      authType: active.authType,
+      profile: { accountId: "other@example.com" },
+    };
+    const isError = kind === "reauth";
+    const structuredContent = isError
+      ? { ok: false, connection, error: { code: "oauth_reauth_required" } }
+      : { ok: true, connection };
+    if (isError)
+      f.actionFailure.mockImplementationOnce(() => {
+        f.accounts.set(active.id, { ...active, status: "reauth_required" });
+        return undefined;
+      });
+    const rpc = { jsonrpc: "2.0", id: 1 };
+    const result = { isError, content: [], structuredContent };
+    f.oc.replies.push(
+      new Response(`data: ${JSON.stringify({ ...rpc, result })}\n\n`, {
+        headers: { "content-type": "text/event-stream" },
+      }),
+    );
+    await expect(lease.post(actionBody(active.alias))).rejects.toThrow();
+    expect(await f.tokenIds()).toEqual([]);
+    expect(f.messages).toEqual([]);
+  },
+);
+
+test.each(["gmail", "sentry", "both", "wrong alias", "success"])(
+  "a two-service grant checks the exact binding on a Sentry reply: %s",
+  async (change) => {
+    const f = await fixture();
+    await f.enroll();
+    f.useFamily("gmail");
+    await f.enroll();
+    const lease = await f.openMcp();
+    if (!lease) throw Error("Missing multi-service grant");
+    const sentry = f.accounts.get("account-a")!;
+    const gmail = f.accounts.get("gmail-account-a")!;
+    const expired = (account: FixtureAccount) =>
+      f.accounts.set(account.id, { ...account, status: "reauth_required" });
+    f.actionFailure.mockImplementationOnce(() => {
+      if (change === "gmail" || change === "both" || change === "success") expired(gmail);
+      if (change === "sentry" || change === "both" || change === "wrong alias") expired(sentry);
+      return change === "success" ? undefined : "oauth_reauth_required";
+    });
+    const pending = lease.post(actionBody(change === "wrong alias" ? gmail.alias : sentry.alias));
+    if (change === "sentry") {
+      const response = await pending;
+      expect(await response.json()).toMatchObject({
+        result: {
+          isError: true,
+          structuredContent: { ok: false, error: { code: "oauth_reauth_required" } },
+        },
+      });
+      await lease.revoke();
+    } else {
+      await expect(pending).rejects.toThrow();
+    }
+    expect(await f.tokenIds()).toEqual([]);
+    expect(f.actionFailure).toHaveBeenCalledOnce();
+    expect(f.oc.dispatches).toEqual(change === "success" ? ["alice"] : []);
+    if (change === "both") expect(await f.openMcp()).toBeUndefined();
+    else expect(await f.openMcp()).toBeDefined();
+  },
+);
+
+test.each([
+  ["gmail", "forget during resolution"],
+  ["sentry", "forget during resolution"],
+  ["gmail", "subject switch at dispatch"],
+  ["sentry", "subject switch at dispatch"],
+] as const)(
+  "%s: %s retires only the affected DM client without replaying the action",
+  async (service, change) => {
+    const f = await fixture(undefined, undefined, undefined, service);
+    f.overlapAliases();
+    await f.enroll();
+    f.asOwner("two");
+    await f.enroll();
+    const second = await f.anotherOwner();
+    const [a, b] = await Promise.all([f.openMcp(), f.openMcp(second)]);
+    if (!a || !b) throw Error("Missing owner client");
+    const body = actionBody("shared", "example.write");
+    f.asOwner("one");
+    const forget = change === "forget during resolution";
+    const hold = f.holdIssuer(forget ? "/v1/connections/by-id/account-a" : "/mcp");
+    const pending = expect(a.post(body)).rejects.toThrow();
+    await hold.entered;
+    const original = f.oc.accounts[0]!;
+    if (forget) await f.forget();
+    else {
+      const account = f.accounts.get(original.id)!;
+      f.accounts.set(account.id, { ...account, providerAccountId: "other@example.com" });
+      f.oc.accounts[0] = { ...original, principal: "other" };
+    }
+    const control = b.post(body);
+    hold.release();
+    await pending;
+    expect(await (await control).json()).toMatchObject({
+      result: { structuredContent: { data: { principal: "bob" } } },
+    });
+    expect(await f.tokenIds()).toHaveLength(1);
+    f.oc.accounts[0] = original;
+    await f.enroll();
+    await expect(a.post(body)).rejects.toThrow();
+    expect(f.oc.dispatches.toSorted()).toEqual(forget ? ["bob"] : ["bob", "other"]);
+    const fresh = await f.openMcp();
+    if (!fresh) throw Error("Missing reconnected owner");
+    await fresh.post(body);
+    expect(f.oc.dispatches.at(-1)).toBe("alice");
   },
 );
 

@@ -817,12 +817,9 @@ function mountOwnerMcp(kernel: Kernel) {
       admission.current() &&
       store.current() &&
       store.scopes.existing(owner) === scope;
-    const confirmed = async (
-      apps: readonly { id: string; service: string }[],
-      checkSignal: AbortSignal,
-    ) => {
+    const confirmed: Parameters<typeof bindOwnerMcp>[4] = async (apps, checkSignal, check) => {
       if (store.consents.pendingFor(owner)) return;
-      const ids = new Map<string, string>();
+      const ids = new Map<string, string | undefined>();
       const managed = new Set(requiresPersonalLogin);
       const deadline = AbortSignal.any([checkSignal, AbortSignal.timeout(10_000)]);
       for (const r of ownerRows()) {
@@ -832,12 +829,21 @@ function mountOwnerMcp(kernel: Kernel) {
         if (typeof r.scope !== "string" || r.phase !== "confirmed") return;
         const record = store.confirmed(r.scope, r.family);
         if (!record || record.binding[2] !== scope) return;
+        const [id, alias, , principal] = record.binding;
+        ids.set(id, undefined);
         if (r.family === googleCloudService) continue;
         if (record.binding.length !== 4) return;
-        const [id, alias, , principal] = record.binding;
         if (!apps.some((app) => app.id === id && app.service === r.family)) continue;
+        const expected = check?.(r.family, record.binding);
+        if (expected === "mismatch") return;
         const detail = await intents.connection(id, r.family, scope, deadline);
-        if (!detail || detail.alias !== alias || detail.principal !== principal) continue;
+        if (!detail) {
+          if (
+            expected !== "reauth" ||
+            !(await intents.needsReauth(r.family, record.binding, deadline))
+          )
+            continue;
+        } else if (detail.alias !== alias || detail.principal !== principal) continue;
         if (store.row(r.scope, r.family, "confirmed")?.version !== record.version) return;
         ids.set(id, r.family);
       }
@@ -845,7 +851,7 @@ function mountOwnerMcp(kernel: Kernel) {
         .filter(
           (app) =>
             app.service !== googleCloudService &&
-            (!managed.has(app.service) || ids.get(app.id) === app.service),
+            ((!managed.has(app.service) && !ids.has(app.id)) || ids.get(app.id) === app.service),
         )
         .map((app) => app.id);
     };

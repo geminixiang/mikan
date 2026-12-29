@@ -1,4 +1,7 @@
 import { generatedFileRuntime } from "./fixtures/generated-file-runtime.js";
+import type { NativeSource } from "../adapters/types.js";
+import { connectOfficeRecords } from "../office/scope.js";
+import { startTurnJournal } from "../runtime/turn-journal.js";
 import { publicTo } from "./public-fixture.js";
 import { MessagingEventQueue } from "../adapters/shared.js";
 import { replayProbe } from "./native-replay-probe.js";
@@ -545,6 +548,132 @@ describe("DiscordMessagingBot message routing", () => {
       text: "thread message",
     });
   });
+
+  test.each(["parent", "other channel", "other message", "wrong receipt"])(
+    "a Discord guild reply binds every part to the original parent: %s",
+    async (route) => {
+      const handler = makeHandler();
+      const { client, bot } = await startBot(handler, workspace);
+      const reply = vi.fn().mockImplementation(async () => ({
+        id: String(reply.mock.calls.length),
+        channelId: route === "wrong receipt" ? "C2" : "C1",
+      }));
+      const fetch = vi.fn(async (id: string) => ({
+        id: route === "other message" ? "other" : id,
+        channelId: route === "other channel" ? "C2" : "C1",
+        reply,
+      }));
+      client.channels.fetch.mockResolvedValue({
+        id: "C1",
+        isTextBased: () => true,
+        messages: { fetch },
+      } as never);
+      try {
+        client.deliverMessage(makeDiscordMessage({ reference: { messageId: "parent" } }));
+        await vi.waitFor(() => expect(handler.handleEvent).toHaveBeenCalledOnce());
+        const responder = vi.mocked(handler.handleEvent).mock.calls[0]![2].responder;
+        const result = responder.replaceResponse("x".repeat(4000), { final: true });
+        if (route === "parent") await result;
+        else await expect(result).rejects.toThrow();
+        expect(reply).toHaveBeenCalledTimes(
+          route === "parent" ? 2 : route === "wrong receipt" ? 1 : 0,
+        );
+        expect(fetch.mock.calls).toEqual(
+          route === "parent" ? [["parent"], ["parent"]] : [["parent"]],
+        );
+      } finally {
+        await bot.stop();
+      }
+    },
+  );
+
+  test("Discord propagates an unconfirmed deletion to the responder", async () => {
+    const { client, bot } = await startBot(makeHandler(), workspace);
+    const lost = Error("delete confirmation lost");
+    client.channels.fetch.mockResolvedValue({
+      id: "C1",
+      isTextBased: () => true,
+      messages: {
+        fetch: async () => ({ id: "M1", channelId: "C1", delete: vi.fn().mockRejectedValue(lost) }),
+      },
+    } as never);
+    try {
+      await expect(bot.deleteMessageRaw("C1", "M1")).rejects.toBe(lost);
+    } finally {
+      await bot.stop();
+    }
+  });
+
+  test("a Discord lookup that failed before posting can recover", async () => {
+    const handler = makeHandler();
+    const { client, bot } = await startBot(handler, workspace);
+    const send = vi.fn().mockResolvedValue({ id: "sent", channelId: "thread" });
+    client.channels.fetch.mockRejectedValueOnce(Error("offline")).mockResolvedValue({
+      id: "thread",
+      isThread: () => true,
+      parentId: "C1",
+      send,
+    } as never);
+    try {
+      client.deliverMessage(
+        makeDiscordMessage({ channelId: "thread", channel: threadChannel("C1", "topic") }),
+      );
+      await vi.waitFor(() => expect(handler.handleEvent).toHaveBeenCalledOnce());
+      const responder = vi.mocked(handler.handleEvent).mock.calls[0]![2].responder;
+      await responder.replaceResponse("draft");
+      await responder.replaceResponse("final", { final: true });
+      expect(send).toHaveBeenCalledOnce();
+    } finally {
+      await bot.stop();
+    }
+  });
+
+  test.each(["lost", "ambiguous", "wrong channel"])(
+    "a Discord continuation with a %s acknowledgement is not retried on cleanup",
+    async (outcome) => {
+      const handler = makeHandler();
+      const { client, bot } = await startBot(handler, workspace);
+      const send = vi.fn().mockResolvedValueOnce({ id: "first", channelId: "thread" });
+      if (outcome === "lost") send.mockRejectedValue(new Error("lost acknowledgement"));
+      else if (outcome === "ambiguous")
+        send
+          .mockRejectedValueOnce(
+            Object.assign(Error("connection dropped"), { name: "RateLimitError" }),
+          )
+          .mockResolvedValue({ id: "duplicate", channelId: "thread" });
+      else send.mockResolvedValue({ id: "second", channelId: "C1" });
+      const edit = vi.fn();
+      client.channels.fetch.mockImplementation(
+        async (id) =>
+          ({
+            id,
+            isThread: () => id === "thread",
+            parentId: "C1",
+            isTextBased: () => true,
+            send,
+            messages: { fetch: async () => ({ edit }) },
+          }) as never,
+      );
+      try {
+        client.deliverMessage(
+          makeDiscordMessage({
+            channelId: "thread",
+            channel: threadChannel("C1", "topic"),
+          }),
+        );
+        await vi.waitFor(() => expect(handler.handleEvent).toHaveBeenCalledOnce());
+        const responder = vi.mocked(handler.handleEvent).mock.calls[0]![2].responder;
+        await expect(
+          responder.replaceResponse("x".repeat(8000), { final: true }),
+        ).rejects.toThrow();
+        await responder.setWorking(false);
+        expect(send).toHaveBeenCalledTimes(2);
+        expect(edit).not.toHaveBeenCalled();
+      } finally {
+        await bot.stop();
+      }
+    },
+  );
 
   test.each(["missing", "unknown channel"] as const)(
     "a %s thread never falls back to its surviving starter for notices or ordinary replies",
@@ -1133,6 +1262,102 @@ describe("DiscordMessagingBot verified intake", () => {
     await bot.stop();
     return probe.commits.length;
   }
+
+  test("a resolved Discord DM cannot send through a replacement peer", async () => {
+    let native!: NativeSource;
+    const { bot, client } = await startBot(makeHandler(), workspace, {
+      connect(source) {
+        native = source;
+        source.install(async () => {});
+      },
+    });
+    const reply = vi.fn().mockResolvedValue({ channelId: "101", id: "501" });
+    const dm = {
+      ...dmChannel,
+      id: "101",
+      isTextBased: () => true,
+      messages: { fetch: async () => ({ id: "401", channelId: "101", reply }) },
+    };
+    client.channels.fetch
+      .mockResolvedValueOnce(dm as never)
+      .mockResolvedValue({ ...dm, recipientId: "U2" } as never);
+    vi.spyOn(client.users, "fetch").mockResolvedValue({ id: "U1", bot: false } as never);
+    try {
+      const route = await native.recovery!.locate("101", null, "401");
+      expect(route?.peer).toBe("U1");
+      await expect(route!.reply("private answer")).rejects.toThrow();
+      expect(reply).not.toHaveBeenCalled();
+    } finally {
+      await bot.stop();
+    }
+  });
+
+  test.each(["confirmed", "lost"])(
+    "a stopped Discord multipart reply resumes only the unsent part with a %s acknowledgement",
+    async (outcome) => {
+      let native!: NativeSource;
+      const probe = receiptProbe(workingDir, false, {
+        disclosePrivateReply: (text) => text,
+        planPrivateReply: (_, text) => native.recovery!.planFinalParts!(text),
+      });
+      const answer = "a".repeat(3900) + "end";
+      const writes: string[] = [];
+      for (const peer of ["U1", "U2", "U1", "U1"]) {
+        const first = writes.length === 0;
+        const client = new FakeDiscordClient();
+        const journal = first
+          ? undefined
+          : startTurnJournal(join(workingDir, "probe.sqlite"), connectOfficeRecords);
+        const bot = new DiscordMessagingBot(makeHandler(), {
+          client,
+          token: "fixture",
+          installIntake: officeInstallations(workspace, installSessionStorage).installDiscordIntake,
+          connectLive: async (source) => {
+            native = source;
+            if (!journal) return probe.connect(source);
+            source.install(async () => {});
+            await journal.connectOutbox(source.recovery).retry();
+          },
+        });
+        const reply = async ({ components }: { components: { content: string }[] }) => {
+          writes.push(components[0]!.content);
+          if (first) await bot.stop();
+          else if (outcome === "lost") throw Error("lost after delivery");
+          return { id: String(500 + writes.length), channelId: "101" };
+        };
+        client.channels.fetch.mockResolvedValue({
+          ...dmChannel,
+          id: "101",
+          recipientId: peer,
+          isTextBased: () => true,
+          messages: { fetch: async () => ({ id: "401", channelId: "101", reply }) },
+        } as never);
+        vi.spyOn(client.users, "fetch").mockResolvedValue({ id: peer, bot: false } as never);
+        try {
+          await bot.start();
+          if (first) {
+            client.deliverMessage(
+              makeDiscordMessage({
+                id: "401",
+                channelId: "101",
+                channel: dmChannel,
+                content: answer,
+              }),
+            );
+            await vi.waitFor(() => expect(probe.commits).toHaveLength(1));
+            await probe.commits[0]!();
+          }
+          const parts = native.recovery!.planFinalParts!(answer);
+          expect(parts).toHaveLength(2);
+          expect(writes).toEqual(first || peer === "U2" ? parts.slice(0, 1) : parts);
+        } finally {
+          if (first) probe.close();
+          else await bot.stop();
+          journal?.close();
+        }
+      }
+    },
+  );
 
   test("only the confirmed Discord DM button accepts the native click", async () => {
     const probe = receiptProbe(workingDir, true);

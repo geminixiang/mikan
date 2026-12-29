@@ -21,6 +21,10 @@ change in a minor release.
 
 ### Fixed
 
+- Session View warns when an accepted request has no confirmed Pi submission, including after a restart. Retrying the same unresolved submission on the same link returns a conflict instead of silently accepting it again. Check the outcome before sending a new request.
+- Keep Discord replies and edits in their thread and Telegram answers and files in their forum topic. A reconnect can resume unsent private reply parts without resending unconfirmed messages.
+- Slack no longer appends a persistent `...` to drafts. A confirmed stream refusal can fall back to a normal reply, but a lost acknowledgement does not trigger a replacement post.
+
 - Slack messages posted after a Session View turn enters the queue no longer appear early in that turn. Newly recorded DM turns are not imported again when Slack fills in history.
 - Continuing a Slack request in a DM no longer sends duplicate cards on concurrent calls. Pull request reports verify the original account and thread and avoid reposting after an uncertain Slack response.
 - Upgrade preflight now flags a possible missing Git worktree pointer when a surviving administrative record points to a nonempty checkout. Verify the matched backup before repairing it.
@@ -44,6 +48,9 @@ change in a minor release.
 - A duplicate request now keeps its original result instead of waiting for the conversation to go idle. A later task’s answer no longer goes to the earlier request, and a failed or cancelled submission is not reported as successful.
 
 ### Security
+
+- Session View rejects chat commands before submission. Send them in the original chat app so they cannot launch a desktop or send a private reply on behalf of the person who created the link.
+- Discard Workspace and Sentry replies when the linked account no longer matches. A discarded reply does not undo a provider action. Check the provider before retrying.
 
 - Queued Metabase reports cannot inherit approval from a later edit to their schedule. Older queued runs without a recorded definition still run, but without Metabase access.
 

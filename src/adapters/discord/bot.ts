@@ -13,6 +13,7 @@ import {
   Events,
   GatewayIntentBits,
   Partials,
+  RateLimitError,
   type TextChannel,
   type DMChannel,
   type NewsChannel,
@@ -54,20 +55,28 @@ import {
   isRetiredNewCommand,
 } from "../commands/manifest.js";
 import { stopTargetWithFallback } from "../intake.js";
-import { createDiscordResponder } from "./context.js";
+import { createDiscordResponder, DiscordLookupFailed } from "./context.js";
 import { connectReceiptOffice } from "./receipt-office.js";
 import { errorMessage } from "../../unknown-values.js";
 
-function discordIsRateLimited(err: Error): boolean {
-  return (
-    ("status" in err && err.status === 429) ||
-    ("httpStatus" in err && err.httpStatus === 429) ||
-    err.name === "RateLimitError"
-  );
+function lookupFailed(error: unknown): never {
+  if (error instanceof RateLimitError) throw error;
+  throw new DiscordLookupFailed("Discord destination unavailable");
 }
 
 const discordRetry = <T>(fn: () => Promise<T>): Promise<T> =>
-  withRetry(fn, { isRateLimited: discordIsRateLimited });
+  withRetry(fn, { isRateLimited: (error) => error instanceof RateLimitError });
+
+interface PrivateReply {
+  peer: string;
+  signal: AbortSignal;
+  confirm?: (ref: { channel: string; message: string }) => void;
+}
+
+function confirmedMessageId(channel: string, sent: Message) {
+  if (sent.channelId !== channel || !sent.id) throw Error("Unconfirmed Discord reply");
+  return sent.id;
+}
 
 interface DiscordConversation {
   conversationId: string;
@@ -166,9 +175,14 @@ export class DiscordMessagingBot implements MessagingBot {
     };
   }
 
-  #reply(channel: string, message: string, signal: AbortSignal): NativeDelivery["reply"] {
+  #reply(
+    channel: string,
+    message: string,
+    peer: string,
+    signal: AbortSignal,
+  ): NativeDelivery["reply"] {
     return async (text, confirm) => {
-      await this.postReply(channel, message, text, confirm, signal);
+      await this.postReply(channel, message, text, { peer, signal, confirm });
     };
   }
 
@@ -202,7 +216,7 @@ export class DiscordMessagingBot implements MessagingBot {
           if (edited.id !== message || edited.channelId !== channel)
             throw Error("Unconfirmed Discord preview edit");
         },
-        reply: this.#reply(channel, occurrence, signal),
+        reply: this.#reply(channel, occurrence, actor.id, signal),
       };
     };
   }
@@ -218,6 +232,7 @@ export class DiscordMessagingBot implements MessagingBot {
         try {
           if (this.#connect)
             this.#capture = await connectNativeReceipts(this.#connect, {
+              retired: () => signal.aborted,
               typingRefreshMs: discordTypingRefreshMs,
               planFinalParts: (text) => privateResponseParts("discord", text),
               messagingInfo: () => nativeDisplay(this.getMessagingInfo()),
@@ -264,16 +279,14 @@ export class DiscordMessagingBot implements MessagingBot {
   }
 
   stop() {
-    return this.#chat.stop(() => {
-      this.client.destroy();
-    });
+    return this.#chat.stop(() => this.client.destroy());
   }
 
   async postMessage(channel: string, text: string): Promise<string> {
     return discordRetry(async () => {
       const ch = await this.fetchTextChannel(channel);
       const msg = await ch.send(discordTextPayload(text));
-      return msg.id;
+      return confirmedMessageId(channel, msg);
     });
   }
 
@@ -317,36 +330,40 @@ export class DiscordMessagingBot implements MessagingBot {
     channelId: string,
     replyToId: string,
     text: string,
-    confirm?: (ref: { channel: string; message: string }) => void,
-    signal = this.#chat.signal,
+    direct?: PrivateReply,
   ): Promise<string> {
+    const signal = direct?.signal ?? this.#chat.signal;
     return discordRetry(async () => {
       const ch = await this.fetchTextChannel(channelId);
-      const replyTarget = await ch.messages.fetch(replyToId);
+      const replyTarget = await ch.messages.fetch(replyToId).catch(lookupFailed);
       signal.throwIfAborted();
+      if (direct && (ch.type !== ChannelType.DM || ch.recipientId !== direct.peer))
+        throw Error("Discord DM no longer matches");
+      if (replyTarget.id !== replyToId || replyTarget.channelId !== channelId)
+        throw new DiscordLookupFailed("Discord reply target no longer matches");
       const sent = await replyTarget.reply(discordTextPayload(text));
-      if (sent.channelId === channelId && sent.id)
-        confirm?.({ channel: sent.channelId, message: sent.id });
-      return sent.id;
+      const message = confirmedMessageId(channelId, sent);
+      direct?.confirm?.({ channel: channelId, message });
+      return message;
     });
   }
 
   async postInThread(channelId: string, threadId: string, text: string): Promise<string> {
-    const thread = await this.client.channels.fetch(threadId);
+    const thread = await this.client.channels.fetch(threadId).catch(lookupFailed);
     if (!thread?.isThread() || thread.parentId !== channelId || thread.id !== threadId)
-      throw new Error("Discord reply thread does not match its channel");
+      throw new DiscordLookupFailed("Discord reply thread does not match its channel");
     return discordRetry(async () => {
       const sent = await thread.send(discordTextPayload(text));
-      return sent.id;
+      return confirmedMessageId(threadId, sent);
     });
   }
 
   async deleteMessageRaw(channelId: string, messageId: string): Promise<void> {
-    try {
-      const ch = await this.fetchTextChannel(channelId);
-      const msg = await ch.messages.fetch(messageId);
-      await msg.delete();
-    } catch {}
+    const ch = await this.fetchTextChannel(channelId);
+    const msg = await ch.messages.fetch(messageId).catch(lookupFailed);
+    if (msg.channelId !== channelId || msg.id !== messageId)
+      throw new DiscordLookupFailed("Discord delete target no longer matches");
+    await msg.delete();
   }
 
   async sendTyping(channelId: string): Promise<void> {
@@ -632,7 +649,7 @@ export class DiscordMessagingBot implements MessagingBot {
           signal.throwIfAborted();
           await tap.followUp({ content: text, ephemeral: true });
         },
-        reply: this.#reply(channel, message, signal),
+        reply: this.#reply(channel, message, tap.user.id, signal),
       },
     );
   }
@@ -714,7 +731,7 @@ export class DiscordMessagingBot implements MessagingBot {
           throw new Error("Discord did not confirm the owner button");
         return { channel: posted.channelId, message: posted.id };
       },
-      reply: this.#reply(channel, occurrence, signal),
+      reply: this.#reply(channel, occurrence, peer, signal),
     });
     return true;
   }
@@ -820,9 +837,9 @@ export class DiscordMessagingBot implements MessagingBot {
   private async fetchTextChannel(
     channelId: string,
   ): Promise<TextChannel | DMChannel | NewsChannel | ThreadChannel> {
-    const ch = await this.client.channels.fetch(channelId);
-    if (!ch || !ch.isTextBased()) {
-      throw new Error(`Channel ${channelId} is not a text channel`);
+    const ch = await this.client.channels.fetch(channelId).catch(lookupFailed);
+    if (!ch || ch.id !== channelId || !ch.isTextBased()) {
+      throw new DiscordLookupFailed(`Channel ${channelId} is not a text channel`);
     }
     return ch as TextChannel | DMChannel | NewsChannel | ThreadChannel;
   }

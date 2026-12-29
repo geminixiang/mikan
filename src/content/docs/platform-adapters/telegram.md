@@ -1,6 +1,6 @@
 ---
 title: Telegram adapter
-description: Configure BotFather privacy, long polling, reply-scoped sessions, commands, files, and HTML responses.
+description: Configure BotFather privacy, long polling, reply-scoped sessions, commands, files, and reply formats.
 ---
 
 ## Setup
@@ -31,15 +31,15 @@ Private messages trigger directly. Group messages require an addressed command, 
 
 Group replies and forum topics are branches of the same chat.
 
-| Scenario                        | Session identity           |
-| ------------------------------- | -------------------------- |
-| Private chat or group top level | `chatId`                   |
-| Group reply                     | `chatId:repliedMessageId`  |
-| Forum topic                     | `chatId:message_thread_id` |
+| Scenario                        | Session identity                   |
+| ------------------------------- | ---------------------------------- |
+| Private chat or group top level | `chatId`                           |
+| Group reply                     | `chatId:repliedMessageId`          |
+| Forum topic                     | `chatId:topic-<message_thread_id>` |
 
 ## Replies and attachments
 
-Responses use Telegram HTML mode. Supported formatting includes `<b>`, `<i>`, `<code>`, `<pre>`, and `<a href="...">`. If Telegram rejects generated markup, mikan retries with escaped HTML. The responder also supports typing status, message edits, reply targets, and file uploads.
+In groups, mikan sends Markdown as Telegram rich messages. Each part of a long reply stays in the original topic or replies to the same parent message. Private answers use plain text. After a disconnect, the same bot can resume unsent parts of a planned private answer. If a send was attempted but not confirmed, mikan does not resend it. Check the chat before repeating the request.
 
 Inbound photos and documents are downloaded through Telegram's file API into the conversation office's `/workspace` directory as `attachment-<uuid>-<index>-<sanitized-name>`, through the same shared helper the other adapters use. Other media types such as voice, audio, video, stickers, and polls are not handled as equivalent inbound attachments.
 

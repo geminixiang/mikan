@@ -38,6 +38,7 @@ import { createGlobalSettingsFile } from "../settings/index.js";
 import { getCurrentTools } from "@earendil-works/pi-ai/utils/transcript";
 import { MikanModels } from "../harness/models.js";
 import { createConversationRuntime } from "../runtime/conversation-runtime.js";
+import { MessagingQueueMap } from "../adapters/shared.js";
 import { SlackMessagingBot } from "../adapters/slack/bot.js";
 import { listenSlackReceipts } from "../adapters/slack/live-receipts.js";
 import { SessionStore } from "../sessions/session-store.js";
@@ -256,6 +257,9 @@ beforeEach(async () => {
     installIntake: slackTestIntake(workspace),
     receiptJournal: slackReceiptJournal(workspace.stateDir),
     webApi: fakeSlackWebApi(),
+    fetch: async () => {
+      throw Error("Unexpected Slack request");
+    },
     socket,
   });
   await startAfterEpoch(bot);
@@ -1773,14 +1777,29 @@ test("a restart with nothing interrupted continues nothing", async () => {
 });
 
 test("shutdown leaves a running Slack run for the next process instead of waiting for it", async () => {
-  faux.setResponses([callHold()]);
-  await startRun();
-  const startedAt = Date.now();
-  await bot.stop();
-  await runtime.shutdown(60_000);
-  expect(Date.now() - startedAt).toBeLessThan(5_000);
-  expect(aborted).toBe(false);
-  expect(trace).not.toContain("tool:end");
+  const open = vi.spyOn(SessionStore, "open");
+  const drain = vi.spyOn(MessagingQueueMap.prototype, "close");
+  faux.setResponses([callHold(), fauxAssistantMessage("done")]);
+  try {
+    await startRun();
+    const startedAt = Date.now();
+    await bot.stop();
+    await runtime.shutdown(60_000);
+    expect(Date.now() - startedAt).toBeLessThan(5_000);
+    expect(aborted).toBe(false);
+    expect(trace).not.toContain("tool:end");
+    expect(drain.mock.settledResults).toMatchObject([{ type: "incomplete" }]);
+  } finally {
+    if (!drain.mock.calls.length) await bot.stop();
+    vi.mocked(bot.setAssistantStatus).mockClear();
+    hold.resolve();
+    await Promise.all(drain.mock.results.map((result) => result.value));
+    for (const result of open.mock.results) {
+      if (result.type === "return") await (await result.value).close();
+    }
+  }
+  expect(drain.mock.settledResults).toMatchObject([{ type: "fulfilled" }]);
+  expect(bot.setAssistantStatus).toHaveBeenCalledWith("D123", expect.any(String), "");
 });
 
 const TaskAnchorBeforeRemoval = defineTask<{ acknowledgement: string }, { phase: "done" }, null>({

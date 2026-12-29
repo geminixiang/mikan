@@ -256,13 +256,18 @@ describe("platform stop intake", () => {
     expect(disconnect).toHaveBeenCalledOnce();
   });
 
-  test("destroys the Discord client", async () => {
-    const destroy = vi.fn(async () => {});
-    const bot = discordBot(fakeDiscordClient(destroy));
+  test("waits for the Discord client to finish disconnecting", async () => {
+    const disconnected = vi.fn();
+    const bot = discordBot(
+      fakeDiscordClient(async () => {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        disconnected();
+      }),
+    );
 
     await bot.stop();
 
-    expect(destroy).toHaveBeenCalledOnce();
+    expect(disconnected).toHaveBeenCalledOnce();
   });
 
   test("stops Telegram polling", async () => {

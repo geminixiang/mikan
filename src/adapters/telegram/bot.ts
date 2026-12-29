@@ -32,7 +32,7 @@ import {
   isOrdinaryControl,
   isRetiredNewCommand,
 } from "../commands/manifest.js";
-import { createTelegramResponder } from "./context.js";
+import { createTelegramResponder, telegramIsRateLimited } from "./context.js";
 import {
   tappedKeyboard,
   tappedSuggestedReplyOf,
@@ -41,10 +41,6 @@ import {
 } from "./suggested-replies.js";
 import { createOfficeAddress } from "../../office/index.js";
 import { errorMessage } from "../../unknown-values.js";
-
-function telegramIsRateLimited(err: Error): boolean {
-  return "error_code" in err && err.error_code === 429;
-}
 
 const telegramRetry = <T>(fn: () => Promise<T>): Promise<T> =>
   withRetry(fn, { isRateLimited: telegramIsRateLimited });
@@ -270,7 +266,8 @@ export class TelegramMessagingBot implements MessagingBot {
               : peer !== "shared" || !["group", "supergroup", "channel"].includes(chat.type)
           )
             return;
-          const inTopic = kind === "direct" && thread !== null && thread.startsWith("topic-");
+          const inTopic = thread !== null && thread.startsWith("topic-");
+          if (inTopic && kind === "shared" && !chat.is_forum) return;
           const topic = inTopic ? positiveMessageId(thread.slice(6)) : undefined;
           const reply = positiveMessageId(inTopic ? occurrence : (thread ?? occurrence));
           if (!reply || (inTopic && !topic)) return;
@@ -284,7 +281,9 @@ export class TelegramMessagingBot implements MessagingBot {
             if (
               !sent.document?.file_id ||
               (inTopic &&
-                (sent.message_thread_id !== topic || sent.reply_to_message?.message_id !== reply))
+                (sent.message_thread_id !== topic ||
+                  sent.reply_to_message?.message_id !== reply ||
+                  sent.reply_to_message.chat.id !== chat.id))
             )
               throw Error("Unconfirmed Telegram document");
           };
@@ -474,26 +473,29 @@ export class TelegramMessagingBot implements MessagingBot {
     replyToMessageId: number,
     text: string,
     keyboard?: InlineKeyboardMarkup,
+    topic?: number,
   ): Promise<number> {
-    return this.#sendRich(chatId, text, keyboard, { replyToMessageId });
+    return this.#sendRich(chatId, text, keyboard, { replyToMessageId, topic });
   }
 
   #sendRich(
     chatId: number,
     markdown: string,
     keyboard?: InlineKeyboardMarkup,
-    reply?: { replyToMessageId: number },
+    reply?: { replyToMessageId: number; topic?: number },
   ) {
     return telegramRetry(async () => {
       const destination = reply
         ? [
             {
-              ...replyOptions(reply.replyToMessageId),
+              ...replyOptions(reply.replyToMessageId, reply.topic),
               ...(keyboard ? { reply_markup: keyboard } : {}),
             },
           ]
         : withKeyboard(keyboard);
       const sent = await this.client.api.sendRichMessage(chatId, { markdown }, ...destination);
+      if (reply?.topic !== undefined && sent.message_thread_id !== reply.topic)
+        throw Error("Unconfirmed Telegram topic reply");
       return confirmedMessageId(chatId, sent);
     });
   }
@@ -502,14 +504,23 @@ export class TelegramMessagingBot implements MessagingBot {
     await this.client.api.deleteMessage(chatId, messageId);
   }
 
-  async sendTyping(chatId: number): Promise<void> {
-    await this.client.api.sendChatAction(chatId, "typing");
+  async sendTyping(chatId: number, topic?: number): Promise<void> {
+    await this.client.api.sendChatAction(chatId, "typing", topicOptions(topic));
   }
 
-  async uploadFile(channel: string, filePath: string, title?: string): Promise<void> {
+  async uploadFile(
+    channel: string,
+    filePath: string,
+    title?: string,
+    topic?: number,
+  ): Promise<void> {
     return telegramRetry(async () => {
       const fileName = title ?? basename(filePath);
-      await this.client.api.sendDocument(parseInt(channel), new InputFile(filePath, fileName));
+      await this.client.api.sendDocument(
+        parseInt(channel),
+        new InputFile(filePath, fileName),
+        topicOptions(topic),
+      );
     });
   }
 
@@ -727,9 +738,11 @@ export class TelegramMessagingBot implements MessagingBot {
   async #dispatchCommand(mc: MessageContext, confirm: ConfirmChatReply) {
     const fields = { ...mc.fields, text: this.cleanText(mc.fields.text) };
     const event = { ...telegramEvent("command", fields), attachments: [] };
-    const responder = createTelegramResponder(event, this, confirm);
+    const topic = mc.msg.is_topic_message ? mc.msg.message_thread_id : undefined;
+    const responder = createTelegramResponder(event, this, confirm, topic);
     const commit = this.#chat.publicReceipt?.({
       ...publicEventFields(event, mc.nativeId),
+      telegramTopic: topic,
       nativeHumanInput: true,
       materialize: async () => [],
       responder,
@@ -810,7 +823,7 @@ export class TelegramMessagingBot implements MessagingBot {
           );
         const event = telegramEvent(type, { ...fields, text });
         const topic = msg.is_topic_message ? msg.message_thread_id : undefined;
-        const responder = createTelegramResponder(event, this, receipt.confirm);
+        const responder = createTelegramResponder(event, this, receipt.confirm, topic);
         if (topic !== undefined)
           responder.postNotice = (notice) =>
             this.#postTopicNotice(fields.channel, topic, Number(fields.ts), notice);

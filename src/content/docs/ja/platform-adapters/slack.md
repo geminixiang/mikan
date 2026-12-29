@@ -46,7 +46,7 @@ agent は標準の Markdown/GFM（platform 中立な response source）を書き
 Slack adapter は次もサポートします。
 
 - top-level または thread reply mode
-- working / assistant status
+- 利用できる場合は Slack のアシスタントステータスで作業中であることを示し、下書きには `...` を追加しません
 - Slack のネイティブ streaming API（`chat.startStream` / `appendStream` / `stopStream`）と、編集ベースの進捗更新
 - headings、paragraphs、lists、code fences、tables の Block Kit rendering
 - ファイルアップロード

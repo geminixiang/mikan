@@ -492,12 +492,20 @@ function livePreview(receipt: AdmittedReceipt, active: () => boolean) {
       lastPhase = text;
       const target = native.retired?.() ? work.confirmedPreview() : work.previewTarget();
 
+      let reply = dest.reply;
       if (target === null && dest.stream?.reserve()) {
         const stream = await dest.stream.start(text, active);
-        work.confirmPreview(stream.message, true);
-        append = stream.append;
-        streamed = text;
-        return;
+        if (stream !== null) {
+          work.confirmPreview(stream.message, true);
+          append = stream.append;
+          streamed = text;
+          return;
+        }
+        if (!active() || native.retired?.()) return;
+        const bound = await locate();
+        if (!active() || native.retired?.() || !bound?.editPreview || bound.peer !== owner.user)
+          return;
+        reply = bound.reply;
       }
       if (target && streamed !== undefined) {
         if (!append) return;
@@ -529,8 +537,7 @@ function livePreview(receipt: AdmittedReceipt, active: () => boolean) {
         return;
       }
       if (target === null) {
-        const send = dest.reply;
-        await send(text, (ref) => {
+        await reply(text, (ref) => {
           if (ref.channel === a.privateOfficeId && ref.message.trim())
             work.confirmPreview(ref.message);
         });

@@ -50,7 +50,7 @@ DM 會直接觸發。Guild 訊息通常需要 mention 或 mikan 處理的 reply/
 
 ## 回覆與附件
 
-Responder 支援 Discord Markdown、typing indicators、initial replies、incremental message edits、reply targets、reactions 與檔案上傳。長輸出會以 1,900 字元為目標，在 Discord message 限制前切分。
+Discord Markdown 回覆、編輯、輸入狀態、表情回應和檔案都留在原頻道或討論串。長回覆會拆成多則訊息。私訊回覆途中斷線後，同一個機器人重新連線時可以繼續傳送尚未嘗試傳送的部分。如果 Discord 可能已經收到某一部分，mikan 就不會重送。再次提出請求前，請先檢查私訊紀錄。
 
 收到的 attachments 會在 event 傳到 runtime 之前，透過其他 adapter 共用的同一個 helper，以 `attachment-<uuid>-<index>-<sanitized-name>` 下載到該對話 office 的 `/workspace` 目錄。
 

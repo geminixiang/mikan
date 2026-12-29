@@ -153,7 +153,7 @@ export interface PrivateStream {
   start(
     text: string,
     active: () => boolean,
-  ): Promise<{ message: string; append(text: string): Promise<void> }>;
+  ): Promise<{ message: string; append(text: string): Promise<void> } | null>;
   stop(id: string): Promise<void>;
 }
 export type WorkSignal = "typing" | "idle" | "acknowledge" | "queued";
@@ -392,6 +392,7 @@ export type ConnectNotices = (lookup: NoticeLookup) => (actual: RegisteredDestin
 export type PublicFacts = Readonly<PublicInput & { platform: PlatformName; installation: string }>;
 export type PublicLookup<H> = (actual: H) => PublicFacts | undefined;
 export interface PublicInput {
+  viewerSubmission?: Readonly<{ scope: string; instance: string; current(): Promise<boolean> }>;
   hasAttachments?: boolean;
   replyInThread?: boolean;
   telegramTopic?: number;

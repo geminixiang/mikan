@@ -1,6 +1,6 @@
 ---
 title: Telegram 接続
-description: BotFather privacy、long polling、reply-scoped sessions、commands、files、HTML responses を設定します。
+description: BotFather privacy、long polling、reply-scoped sessions、commands、files、返信形式 を設定します。
 ---
 
 ## セットアップ
@@ -31,15 +31,15 @@ Private messages は直接起動します。Group messages には bot 宛ての 
 
 グループでの返信とフォーラムのトピックは同じチャット内の分岐です。
 
-| 状況                                     | Session identity           |
-| ---------------------------------------- | -------------------------- |
-| 個人チャットまたはグループのトップレベル | `chatId`                   |
-| グループでの返信                         | `chatId:repliedMessageId`  |
-| フォーラムのトピック                     | `chatId:message_thread_id` |
+| 状況                                     | Session identity                   |
+| ---------------------------------------- | ---------------------------------- |
+| 個人チャットまたはグループのトップレベル | `chatId`                           |
+| グループでの返信                         | `chatId:repliedMessageId`          |
+| フォーラムのトピック                     | `chatId:topic-<message_thread_id>` |
 
 ## 返信と添付ファイル
 
-Responses は Telegram HTML mode を使用します。対応する形式には `<b>`、`<i>`、`<code>`、`<pre>`、`<a href="...">` があります。生成された markup を Telegram が拒否した場合、mikan は escaped HTML で再試行します。Responder は typing status、message edits、reply targets、file uploads もサポートします。
+グループでは Markdown を Telegram のリッチメッセージとして送信します。長い返信を分割しても、各部分は元のトピック内か、同じ親メッセージへの返信として送られます。個人チャットの回答はプレーンテキストです。切断後に同じボットが再接続すると、分割済みの個人宛て回答の未送信部分から再開できます。送信を試みて結果を確認できなかった部分は再送しません。再度依頼する前にチャットを確認してください。
 
 受信した photos と documents は、他の adapter と同じ共通ヘルパーを通じて、Telegram file API 経由で conversation office の `/workspace` directory に `attachment-<uuid>-<index>-<sanitized-name>` としてダウンロードされます。voice、audio、video、stickers、polls などの他の media types は、同等の inbound attachments として処理されません。
 

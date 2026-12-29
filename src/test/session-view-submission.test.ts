@@ -271,3 +271,32 @@ test("an unchanged retry after a second tab submitted waits for confirmation wit
   composer.send({ type: "status", running: false, revision: 3 });
   expect(composer.status.textContent).toBe("");
 });
+
+test("an interrupted retry keeps its draft and submission ID without replay on reconnect", async () => {
+  const composer = openComposer();
+  composer.submit();
+  const error = "Session message interrupted; outcome unknown";
+  const interrupted = () => Response.json({ ok: false, error }, { status: 409 });
+  composer.completePost(interrupted());
+  await vi.waitFor(() => expect(composer.status.textContent).toBe(error));
+  composer.send({ type: "snapshot", running: false, revision: 1 });
+  expect(composer.textarea.value).toBe("Send this once");
+  expect(composer.fetch).toHaveBeenCalledOnce();
+  composer.fetch.mockResolvedValueOnce(interrupted());
+  composer.submit();
+  await vi.waitFor(() => expect(composer.status.textContent).toBe(error));
+  const [first, retry] = composer.fetch.mock.calls;
+  expect.assert(first && retry);
+  expect(retry[1].body).toBe(first[1].body);
+});
+
+test("a native command rejected by Session View stays in the draft", async () => {
+  const composer = openComposer();
+  composer.textarea.value = "/compact keep projects";
+  composer.submit();
+  const error = "Send commands in the original chat app, not in Session View.";
+  composer.completePost(Response.json({ ok: false, error }, { status: 400 }));
+  await vi.waitFor(() => expect(composer.status.textContent).toBe(error));
+  expect(composer.textarea.value).toBe("/compact keep projects");
+  expect(composer.fetch).toHaveBeenCalledOnce();
+});

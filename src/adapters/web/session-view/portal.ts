@@ -3,6 +3,7 @@ import { errorMessage } from "../../../unknown-values.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { SessionViewToken, SessionViewInteractiveOptions } from "./types.js";
 import { InMemoryTokenStore } from "../token-store.js";
+import { SessionLinkUnavailable } from "../../../runtime/session-inspection.js";
 import type { ConversationResponder } from "../../../runtime/types.js";
 import type { SessionViewTokenCreateOptions } from "../../../harness/types.js";
 import { createOfficeAddress } from "../../../office/index.js";
@@ -17,12 +18,25 @@ import { renderSessionPage, renderSessionUnavailable } from "./page.js";
 import { reportUserFacingError } from "../../../observability/index.js";
 import { createHash } from "node:crypto";
 import { connectPublicListener } from "../../public-occurrence.js";
+import {
+  commandForms,
+  commandMatcher,
+  HANDLER_NAMES,
+  isRetiredNewCommand,
+  matchCommand,
+  slashForms,
+} from "../../commands/manifest.js";
+import { matchMagicWord } from "../../intake.js";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 import {
   assertSessionKeyBelongsToConversation,
   threadSuffixOf,
 } from "../../../sessions/session-key.js";
+
+const chatCommands = HANDLER_NAMES.flatMap(commandForms);
+const matchAdmin = commandMatcher("admin", { stripMention: true });
+const stopCommands = slashForms("stop");
 
 const SessionMessageBodySchema = Type.Object({
   submissionId: Type.String({ pattern: "^[0-9a-f]{32}$" }),
@@ -36,6 +50,13 @@ const SESSION_VIEW_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
 
 type ViewerOrigin = Pick<SessionViewTokenCreateOptions, "office" | "origin" | "sessionKey">;
 
+interface ViewerReader extends Pick<SessionViewToken, "current" | "inspectSession"> {
+  captured: string | Promise<string | undefined>;
+  admitted(request: string): Promise<boolean>;
+}
+const interruptedMessage =
+  "Session message interrupted; outcome unknown. Do not repeat it. Check what happened first.";
+
 export class InMemorySessionViewTokenStore extends InMemoryTokenStore<SessionViewToken> {
   protected override readonly portal = "session view";
   readonly #origins = new WeakMap<SessionViewToken, ViewerOrigin>();
@@ -44,7 +65,7 @@ export class InMemorySessionViewTokenStore extends InMemoryTokenStore<SessionVie
     issueLinkToken: () => string,
     connect: (
       verify: (actual: SessionViewToken) => ViewerOrigin | undefined,
-    ) => (actual: SessionViewToken) => Pick<SessionViewToken, "current" | "inspectSession">,
+    ) => (actual: SessionViewToken) => ViewerReader,
   ) {
     super(issueLinkToken);
     this.#bind = connect((actual) => (this.valid(actual) ? this.#origins.get(actual) : undefined));
@@ -73,6 +94,19 @@ export class InMemorySessionViewTokenStore extends InMemoryTokenStore<SessionVie
     });
     this.#origins.set(record, Object.freeze({ office, origin: options.origin, sessionKey }));
     const viewer = this.#bind(record);
+    submissions.set(
+      record,
+      Promise.resolve(viewer.captured).then((instance) =>
+        instance
+          ? new SessionSubmissions(
+              JSON.stringify({ session: [record.platform, sessionKey], instance }),
+              instance,
+              viewer.admitted,
+              record.current,
+            )
+          : undefined,
+      ),
+    );
     return Object.freeze(record);
   }
 }
@@ -88,19 +122,24 @@ type SessionStreamEvent =
   | { type: "error"; message: string; running: boolean };
 
 type Settlement = (sender: SessionSubmissions, error?: string) => void;
-const viewers = new Map<string, Set<Settlement>>();
+const viewers = new Map<string, Map<Settlement, SessionSubmissions>>();
 class SessionSubmissions {
   revision = 0;
   pending = 0;
   private lastId?: string;
-  constructor(private readonly session: string) {}
+  constructor(
+    readonly scope: string,
+    readonly instance: string,
+    readonly admitted: ViewerReader["admitted"],
+    readonly current: ViewerReader["current"],
+  ) {}
 
   subscribe(listener: Settlement) {
-    const group = viewers.get(this.session) ?? new Set<Settlement>();
-    viewers.set(this.session, group);
-    group.add(listener);
+    const group = viewers.get(this.scope) ?? new Map<Settlement, SessionSubmissions>();
+    viewers.set(this.scope, group);
+    group.set(listener, this);
     return () => {
-      if (group.delete(listener) && !group.size) viewers.delete(this.session);
+      if (group.delete(listener) && !group.size) viewers.delete(this.scope);
     };
   }
 
@@ -113,24 +152,34 @@ class SessionSubmissions {
     return this.revision;
   }
 
+  private *readers() {
+    yield this;
+    for (const viewer of viewers.get(this.scope)?.values() ?? []) {
+      if (viewer !== this) yield viewer;
+    }
+  }
+
+  async interrupted(
+    check: NonNullable<SessionViewInteractiveOptions["interruptedViewer"]>,
+    occurrence: string,
+  ) {
+    for (const reader of this.readers()) {
+      try {
+        return await check(reader, occurrence);
+      } catch (error) {
+        if (!(error instanceof SessionLinkUnavailable)) throw error;
+      }
+    }
+    return false;
+  }
+
   finish(error?: string) {
     this.pending--;
-    for (const listener of viewers.get(this.session) ?? []) listener(this, error);
+    for (const listener of viewers.get(this.scope)?.keys() ?? []) listener(this, error);
   }
 }
 
-const submissions = new WeakMap<SessionViewToken, SessionSubmissions>();
-function submissionsFor(entry: SessionViewToken) {
-  let state = submissions.get(entry);
-  if (!state) {
-    state = new SessionSubmissions(
-      JSON.stringify([entry.platform, entry.conversationId, entry.sessionKey]),
-    );
-    submissions.set(entry, state);
-  }
-  return state;
-}
-
+const submissions = new WeakMap<SessionViewToken, Promise<SessionSubmissions | undefined>>();
 export async function handleSessionViewRequest(
   req: IncomingMessage,
   res: ServerResponse,
@@ -139,7 +188,12 @@ export async function handleSessionViewRequest(
   interactive?: SessionViewInteractiveOptions,
 ): Promise<boolean> {
   if (req.method === "POST" && url.pathname === "/session/message") {
-    await handleSessionMessageRequest(req, res, sessionViewTokenStore, interactive);
+    try {
+      await handleSessionMessageRequest(req, res, sessionViewTokenStore, interactive);
+    } catch (error) {
+      if (!(error instanceof SessionLinkUnavailable)) throw error;
+      json(res, 400, { ok: false, error: error.message });
+    }
     return true;
   }
 
@@ -159,14 +213,14 @@ export async function handleSessionViewRequest(
     else writePortalPage(res, target.status, () => renderSessionUnavailable(target.message));
     return true;
   }
-  const { entry } = target;
+  const { entry, state } = target;
   if (stream && interactive) {
-    openSessionStream(req, res, entry, interactive);
+    openSessionStream(req, res, entry, interactive, state);
     return true;
   }
 
   try {
-    const model = await loadSessionViewModel(entry);
+    const model = await loadSessionViewModel(entry, interactive);
     const isRunning =
       interactive?.handler.isRunning(
         createOfficeAddress(entry.platform, entry.conversationId),
@@ -174,13 +228,17 @@ export async function handleSessionViewRequest(
       ) ?? false;
     writePortalPage(res, 200, () =>
       renderSessionPage({
-        timelineHtml: renderTimelineItems(model.items),
+        timelineHtml: renderTimelineItems(model),
         entryCount: model.entryCount,
         entry,
-        isRunning: isRunning || submissionsFor(entry).pending > 0,
+        isRunning: isRunning || state.pending > 0,
       }),
     );
   } catch (error) {
+    if (error instanceof SessionLinkUnavailable) {
+      writePortalPage(res, 400, () => renderSessionUnavailable(error.message));
+      return true;
+    }
     reportSessionError(
       error,
       entry,
@@ -196,7 +254,7 @@ export async function handleSessionViewRequest(
 }
 
 type SessionRequestTarget =
-  | { ok: true; entry: SessionViewToken }
+  | { ok: true; entry: SessionViewToken; state: SessionSubmissions }
   | { ok: false; status: 400 | 503; message: string };
 
 async function resolveSessionRequestTarget(
@@ -218,7 +276,8 @@ async function resolveSessionRequestTarget(
     };
   }
   const requested = requestedSession?.trim() || entry.sessionKey;
-  if (requested !== entry.sessionKey || !(await entry.current())) {
+  const state = await submissions.get(entry);
+  if (!state || requested !== entry.sessionKey || !(await entry.current())) {
     return {
       ok: false,
       status: 400,
@@ -226,7 +285,7 @@ async function resolveSessionRequestTarget(
         "This link cannot open the selected session. Send /pi-session again in the original conversation.",
     };
   }
-  return { ok: true, entry };
+  return { ok: true, entry, state };
 }
 
 function streamError(res: ServerResponse, status: number, message: string) {
@@ -239,6 +298,7 @@ function openSessionStream(
   res: ServerResponse,
   entry: SessionViewToken,
   interactive: SessionViewInteractiveOptions,
+  state: SessionSubmissions,
 ) {
   res.writeHead(200, {
     "Content-Type": "text/event-stream; charset=utf-8",
@@ -246,7 +306,6 @@ function openSessionStream(
     Connection: "keep-alive",
   });
   const address = createOfficeAddress(entry.platform, entry.conversationId);
-  const state = submissionsFor(entry);
   const isRunning = () => interactive.handler.isRunning(address, entry.sessionKey);
 
   let writes = Promise.resolve();
@@ -269,7 +328,7 @@ function openSessionStream(
   };
   const refresh = (type: "snapshot" | "refresh", active: boolean) =>
     send(
-      refreshTimeline(entry, type, active).catch(
+      refreshTimeline(entry, type, active, interactive).catch(
         (): SessionStreamEvent => ({
           type: "error",
           message: "Session no longer available",
@@ -320,14 +379,26 @@ async function handleSessionMessageRequest(
   if (!token || !text) return reject(400, "Missing token or text.");
   const target = await resolveSessionRequestTarget(sessionViewTokenStore, token, body.session);
   if (!target.ok) return reject(target.status, target.message);
-  const { entry } = target;
+  const { entry, state } = target;
   const requested = body.sessionKey?.trim();
   if (requested && requested !== entry.sessionKey) return reject(400, "Session target mismatch.");
+  if (
+    matchCommand(text, chatCommands) ||
+    matchAdmin(text) ||
+    isRetiredNewCommand(text) ||
+    (matchMagicWord(text) && matchCommand(text, stopCommands, { stripMention: true }))
+  )
+    return reject(400, "Send commands in the original chat app, not in Session View.");
   const bot = interactive.botsByPlatform[entry.platform];
   if (!bot) return reject(503, `No bot configured for ${entry.platform}.`);
 
   const conversationKind = bot.conversationKindOf(entry.conversationId);
   const ts = `viewer:${createHash("sha256").update(entry.token).digest("hex")}:${body.submissionId}`;
+  const { interruptedViewer } = interactive;
+  if (!interruptedViewer) return reject(503, "Session view messages are unavailable.");
+  const interrupted = await interruptedViewer(state, ts);
+  if (!(await entry.current())) return reject(400, "Session link no longer available.");
+  if (interrupted) return reject(409, interruptedMessage);
   const { users } = bot.getMessagingInfo();
   const actor = entry.platformUserId;
   const user = entry.platformUserName
@@ -355,6 +426,11 @@ async function handleSessionMessageRequest(
       thread: threadSuffixOf(entry.sessionKey) ?? undefined,
       kind: conversationKind,
       type: "session_view",
+      viewerSubmission: Object.freeze({
+        scope: state.scope,
+        instance: state.instance,
+        current: state.current,
+      }),
       occurrence: ts,
       nativeId: ts,
       actor,
@@ -365,18 +441,24 @@ async function handleSessionMessageRequest(
       bot,
     });
   if (!commit) return reject(503, "Session view messages are unavailable.");
-  const state = submissionsFor(entry);
   const revision = state.start(body.submissionId);
-  void commit().then(
-    () => state.finish(),
-    (error) => {
-      state.finish("Session message failed");
-      reportSessionError(error, entry, "interactive_message", "Session view message failed", {
-        messageId: ts,
-        textLength: text.length,
-      });
-    },
-  );
+  const report = (error: unknown) => {
+    reportSessionError(error, entry, "interactive_message", "Session view message failed", {
+      messageId: ts,
+      textLength: text.length,
+    });
+    return "Session message failed";
+  };
+  void commit()
+    .catch(report)
+    .then(async (failure) => {
+      if (await state.interrupted(interruptedViewer, ts)) return interruptedMessage;
+      return typeof failure === "string" ? failure : undefined;
+    })
+    .then(
+      (message) => state.finish(message),
+      (error) => state.finish(report(error)),
+    );
 
   res.setHeader("Mikan-Submission-Revision", revision);
   json(res, 202, { ok: true, accepted: true });
@@ -406,11 +488,12 @@ async function refreshTimeline(
   entry: SessionViewToken,
   type: "snapshot" | "refresh",
   running: boolean,
+  interactive: SessionViewInteractiveOptions,
 ): Promise<SessionStreamEvent> {
-  const model = await loadSessionViewModel(entry);
+  const model = await loadSessionViewModel(entry, interactive);
   return {
     type,
-    timelineHtml: renderTimelineItems(model.items),
+    timelineHtml: renderTimelineItems(model),
     entryCount: model.entryCount,
     running,
   };
@@ -435,9 +518,14 @@ markdown.renderer.rules.link_open = (tokens, idx, options, env, self) => {
     : self.renderToken(tokens, idx, options);
 };
 
-function renderTimelineItems(items: SessionViewItem[]): string {
-  return items.length > 0
-    ? items.map(renderItem).join("\n")
+function renderTimelineItems({ items, interrupted }: SessionViewModel): string {
+  const timeline = items.map(renderItem);
+  if (interrupted)
+    timeline.push(
+      `<div class="system-event" role="alert"><span class="event-text">${esc(interruptedMessage)}</span></div>`,
+    );
+  return timeline.length > 0
+    ? timeline.join("\n")
     : `<div class="system-event"><span class="event-dot"></span><span class="event-text">No messages yet — send one to the bot, then refresh.</span></div>`;
 }
 
@@ -521,12 +609,19 @@ function renderMarkdownBlock(text: string, variant: "user" | "assistant"): strin
   return `<div class="msg-body markdown-body markdown-${variant}">${markdown.render(text)}</div>`;
 }
 
-export async function loadSessionViewModel(token: SessionViewToken) {
+export async function loadSessionViewModel(
+  token: SessionViewToken,
+  interactive?: SessionViewInteractiveOptions,
+) {
+  const state = await submissions.get(token);
+  if (!state) throw new SessionLinkUnavailable();
+  const interrupted = await interactive?.interruptedViewer?.(state);
   const lines = await token.inspectSession({ offset: 0, limit: Number.MAX_SAFE_INTEGER });
   const titles = { user: "User", assistant: "Assistant", tool: "Tool result" };
   return {
     sessionKey: token.sessionKey,
     title: "Session",
+    interrupted,
     entryCount: lines.length,
     items: lines.map(({ kind, text }) => ({ kind, title: titles[kind], body: text })),
   };

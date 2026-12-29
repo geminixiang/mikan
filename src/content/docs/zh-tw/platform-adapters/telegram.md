@@ -1,6 +1,6 @@
 ---
 title: Telegram 接入
-description: 設定 BotFather privacy、long polling、reply-scoped sessions、commands、files 與 HTML responses。
+description: 設定 BotFather privacy、long polling、reply-scoped sessions、commands、files 與 回覆格式。
 ---
 
 ## 設定
@@ -31,15 +31,15 @@ Adapter 處理：
 
 群組回覆和論壇主題是同一個聊天室中的分支。
 
-| 情境           | Session identity           |
-| -------------- | -------------------------- |
-| 私訊或群組頂層 | `chatId`                   |
-| 群組回覆       | `chatId:repliedMessageId`  |
-| 論壇主題       | `chatId:message_thread_id` |
+| 情境           | Session identity                   |
+| -------------- | ---------------------------------- |
+| 私訊或群組頂層 | `chatId`                           |
+| 群組回覆       | `chatId:repliedMessageId`          |
+| 論壇主題       | `chatId:topic-<message_thread_id>` |
 
 ## 回覆與附件
 
-回應使用 Telegram HTML mode。支援的格式包括 `<b>`、`<i>`、`<code>`、`<pre>` 與 `<a href="...">`。若 Telegram 拒絕產生的 markup，mikan 會使用 escaped HTML 重試。Responder 也支援 typing status、message edits、reply targets 與檔案上傳。
+群組回覆使用 Telegram 的格式化訊息呈現 Markdown。長回覆拆分後，每一部分都發到原主題或回覆同一則上層訊息。私訊回覆使用純文字。斷線後，同一個機器人重新連線時可以繼續傳送已規劃的私訊回覆中尚未送出的部分。嘗試傳送但未獲確認的部分不會重送。再次提出請求前，請先檢查聊天紀錄。
 
 收到的 photos 與 documents 會透過 Telegram file API，以其他 adapter 共用的同一個 helper，用 `attachment-<uuid>-<index>-<sanitized-name>` 下載到該對話 office 的 `/workspace` 目錄。Voice、audio、video、stickers 與 polls 等其他 media types 不會當成同等的 inbound attachments 處理。
 

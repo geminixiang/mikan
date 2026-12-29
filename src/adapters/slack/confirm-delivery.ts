@@ -53,12 +53,10 @@ const cardRefusals = new Set([
   "restricted_action_thread_only_channel",
 ]);
 const rendererRefusals = new Set([
-  "block_mismatch",
   "markdown_text_conflict",
   "msg_too_long",
   "posting_to_channel_denied",
   "send_on_behalf_not_allowed",
-  "thread_not_found",
 ]);
 
 export function rejectedWrite(
