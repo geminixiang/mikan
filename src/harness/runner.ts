@@ -56,7 +56,7 @@ interface RunnerContext extends Pick<CreateRunnerOptions, "sessionKey" | "office
 async function prepareRunContext(
   runner: RunnerContext,
   input: RunInput,
-  platformScope: Submission["platformScope"],
+  { platformScope, taskFence }: Submission,
 ) {
   const { message, platform, responder } = input;
   const { office, execution, session } = runner;
@@ -69,6 +69,8 @@ async function prepareRunContext(
   const triggerAttribution = resolveTriggerAttribution(message);
   const systemPrompt = buildSystemPrompt({
     paths: pathContext,
+    conversationKind: message.conversationKind,
+    personalToolNames: taskFence?.personalTools?.map((tool) => tool.name),
     memory,
     platform,
     ...conversationSkillLoad,
@@ -198,10 +200,15 @@ async function presentTurn(
   let presentation: RunPresentation | undefined;
   let live = true;
   try {
-    const prepared = await prepareRunContext(runner, input, submission.platformScope);
+    const prepared = await prepareRunContext(runner, input, submission);
     if (signal?.aborted) return { stopReason: "aborted" };
     const { sessionConversation, triggerAttribution } = prepared;
     presentation = activateRunPresentation(runState, {
+      liveSlackDm:
+        message.address.platform === "slack" &&
+        message.conversationKind === "direct" &&
+        submission.taskFence?.resume === false &&
+        submission.taskFence.personalContext !== undefined,
       responder,
       sessionConversation,
       userName: message.userName,

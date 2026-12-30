@@ -68,6 +68,13 @@ export function enrollmentPages(origin: string, clock: () => number, issueLinkTo
       pages.set(path, page);
       return origin + path;
     },
+    offerState(scope: string) {
+      for (const item of pages.values()) {
+        if (item.offer?.scope === scope && item.expiresAt > clock() && item.isCurrent())
+          return item.offer.state;
+      }
+      return undefined;
+    },
     async offer(scope: string, page: Page, send: (url: string) => Promise<void>) {
       prune();
       for (const active of pages.values()) if (active.offer?.scope === scope) return false;

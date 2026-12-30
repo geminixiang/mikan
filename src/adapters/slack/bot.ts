@@ -707,7 +707,7 @@ export class SlackMessagingBot implements MessagingBot {
       continuesInterruptedRuns: true,
       showsSuggestedReplies: true,
       formattingGuide:
-        '## Slack Formatting\nWrite standard Markdown/GFM: **bold**, _italic_, ~~strike~~, `code`, fenced code blocks, [links](url), lists, and pipe tables (rendered as native Slack tables).\nDo NOT use Slack mrkdwn syntax like *single-asterisk bold* or <url|label> links.\n## Slack Rendering\n- The Slack adapter renders responses natively from standard Markdown. Answer in normal Markdown/GFM.\n- Markdown pipe tables are rendered as native Slack tables.\n- For interactive elements (buttons, select menus), use the slack_blockkit tool; user interactions arrive as "[Slack action] <action_id>: <value>" messages.\n',
+        '## Slack Formatting\nWrite standard Markdown/GFM: **bold**, _italic_, ~~strike~~, `code`, fenced code blocks, [links](url), lists, and pipe tables (rendered as native Slack tables).\nDo NOT use Slack mrkdwn syntax like *single-asterisk bold* or <url|label> links.\n## Slack Rendering\n- The Slack adapter renders responses natively from standard Markdown. Answer in normal Markdown/GFM.\n- Markdown pipe tables are rendered as native Slack tables.\n- Use slack_blockkit only for custom UI, never for sign-in or managed approvals; user interactions arrive as "[Slack action] <action_id>: <value>" messages.\n',
       channels: this.getAllChannels().map((c) => ({ id: c.id, name: c.name })),
       users: this.getAllUsers().map((u) => ({
         id: u.id,

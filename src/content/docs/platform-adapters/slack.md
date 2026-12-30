@@ -41,6 +41,8 @@ In internal Slack channels, mikan can send the requester a GitHub task card in t
 
 ## Replies and formatting
 
+In a live DM, Mikan distinguishes personal work from shared-channel work and checks the local GitHub link state for the turn. A link does not prove access to a particular repository. On short answers, _Text only · No tools called_ means this turn produced text without invoking a tool. It does not describe earlier turns. A promise in the answer is not a login: look for the actual sign-in card, then check the account confirmation in your DM.
+
 The agent writes standard Markdown/GFM (the platform-neutral response source). The adapter renders it through Slack's native `markdown` block, so Slack itself translates the Markdown — bold, italic, strikethrough, inline and fenced code, links, nested lists, and blockquotes — into rich text. Legacy Slack-style `<url|label>` links are converted to `[label](url)` before rendering. Markdown pipe tables render as native Slack table blocks.
 
 The Slack adapter also supports:

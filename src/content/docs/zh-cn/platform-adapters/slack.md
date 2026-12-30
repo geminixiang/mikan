@@ -41,6 +41,8 @@ Slack 有明确的频道和话题模型，因此会话 key 也相应分开：
 
 ## 回复和格式
 
+Mikan 会区分私信和共享频道，处理私信时会检查本地 GitHub 账号关联状态。账号已关联并不代表能读取指定的私有仓库。短回复中的 _Text only · No tools called_ 表示本轮只有文字，没有调用工具，不代表之前的操作结果。文字承诺不等于登录，请以实际登录卡片和私信中的账号确认结果为准。
+
 代理编写标准 Markdown/GFM（即平台中立的响应源）。适配器通过 Slack 原生的 `markdown` block 渲染它，因此由 Slack 自己把 Markdown——粗体、斜体、删除线、行内与围栏代码、链接、嵌套列表和引用块——转换成富文本。旧式 Slack 风格的 `<url|label>` 链接会在渲染前转换为 `[label](url)`。Markdown 竖线表格会渲染为原生 Slack 表格 block。
 
 Slack 适配器还支持：

@@ -499,6 +499,36 @@ async function loginSetup(kernel: Kernel, service: string) {
     return unavailable;
   }
 }
+function pendingLogin(kernel: Kernel, scope: string, service: string) {
+  const { store, options } = kernel;
+  if (!store.hasEnrollment(scope, service)) return;
+  const pending = store.row(scope, service, "pending");
+  if (pending && !store.consents.has(pending.version)) return;
+  const confirmation = store.row(scope, service, "confirmation");
+  const until = pending
+    ? readIntent(pending.body)?.expiresAt
+    : confirmation && JSON.parse(confirmation.body).until;
+  if (!until) return "unavailable";
+  if (options.clock() >= until) return;
+  return pending ? "waiting for browser authorization" : "waiting for account confirmation";
+}
+function loginState(kernel: Kernel, work: object, service: string) {
+  const admission = kernel.options.ownerAdmission?.(work);
+  if (
+    !admission?.liveOffice ||
+    !admission.current() ||
+    !enrollmentCurrent(kernel) ||
+    !validConnectorId(service)
+  )
+    return "unavailable";
+  const owner = { person: admission.person, office: admission.liveOffice };
+  const scope = officeKey({ ...owner, peer: owner.person.user });
+  if (!scope) return "unavailable";
+  const offer = kernel.pages.offerState(JSON.stringify([scope, service]));
+  if (offer) return offer === "ready" ? "sign-in button sent" : "sign-in in progress";
+  if (ownerRecord(kernel.store, owner, service)) return "linked";
+  return pendingLogin(kernel, scope, service) ?? "not linked";
+}
 function loginOffer(kernel: Kernel, scope: string, service: string, receipt: Enrollment) {
   const { store, options } = kernel;
   const generation = () =>
@@ -514,15 +544,9 @@ function loginOffer(kernel: Kernel, scope: string, service: string, receipt: Enr
       "The previous login could not be verified. Ask the operator to check OpenConnector.";
     if (!isCurrent()) return unavailable;
     if (!linked) {
-      if (!store.hasEnrollment(scope, service)) return;
-      const pending = store.row(scope, service, "pending");
-      if (pending && !store.consents.has(pending.version)) return;
-      const confirmation = store.row(scope, service, "confirmation");
-      const until = pending
-        ? readIntent(pending.body)?.expiresAt
-        : confirmation && JSON.parse(confirmation.body).until;
-      if (!until) return unavailable;
-      if (options.clock() >= until) return;
+      const state = pendingLogin(kernel, scope, service);
+      if (!state) return;
+      if (state === "unavailable") return unavailable;
       return `A ${serviceLabel(service)} login is already in progress. Finish it in this DM.`;
     }
     const [id, alias, tenant, principal, proof] = linked.binding;
@@ -1179,6 +1203,7 @@ function loginHandlers(kernel: Kernel) {
       ),
     githubCurrent: (installation: string, user: string, office: string, version: string) =>
       kernel.store.github.valid(JSON.stringify(["slack", installation, user, office]), version),
+    loginState: (work: object, service: string) => loginState(kernel, work, service),
     requestLogin: (work: object, service: string) => requestLogin(kernel, work, service),
   };
 }

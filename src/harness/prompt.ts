@@ -115,10 +115,13 @@ function buildContextPrompt(input: BuildSystemPromptOptions): string {
   const { runtimeWorkspaceRoot: workspaceRoot } = input.paths;
   const scratchPath = posix.join(workspaceRoot, "scratch");
   const readable = new Set(projection.readableConversationIds);
-  const channelMappings = mappingTable(
-    platform.channels.filter((c) => readable.has(c.id)).map((c) => `${c.id}\t#${c.name}`),
-    "(no channels loaded)",
-  );
+  const channelMappings =
+    input.conversationKind === "shared"
+      ? `Channels: ${mappingTable(
+          platform.channels.filter((c) => readable.has(c.id)).map((c) => `${c.id}\t#${c.name}`),
+          "(no channels loaded)",
+        )}\n\n`
+      : "";
   const userMappings = mappingTable(
     platform.users.map((u) => `${u.id}\t@${u.userName}\t${u.displayName}`),
     "(no users loaded)",
@@ -126,6 +129,8 @@ function buildContextPrompt(input: BuildSystemPromptOptions): string {
   const envDescription = buildEnvDescription(workspaceRoot);
 
   return `You are mikan, a ${platform.name} bot assistant. Be concise. No emojis.
+
+${buildAccessPrompt(input)}
 
 ## Context
 - Each user message starts with its send time in \`[YYYY-MM-DD HH:MM:SS+ZZ:ZZ]\`; treat it as the current date and time instead of running \`date\`.
@@ -136,9 +141,7 @@ function buildContextPrompt(input: BuildSystemPromptOptions): string {
 ${platform.formattingGuide}
 
 ## Platform IDs
-Channels: ${channelMappings}
-
-Users: ${userMappings}
+${channelMappings}Users: ${userMappings}
 
 When mentioning users, write <@userName> using the exact userName from the Users table above (e.g., <@mario>). Never invent handles from other platforms (GitHub, email); the platform adapter converts <@userName> to the platform's native mention form.
 
@@ -146,7 +149,7 @@ When mentioning users, write <@userName> using the exact userName from the Users
 ${envDescription}
 - Default place for clones, downloads, and experiments: ${scratchPath}
 - Folders already in scratch: ${formatScratchListing(input.scratch)}
-- Before cloning a repository, check whether one of these folders already holds it (\`git -C <folder> remote get-url origin\`). Reuse it with \`git fetch\`, and use \`git worktree add\` when a branch or pull request needs its own checkout. Clone only when no folder holds the repository.
+- Once access is settled, reuse matching scratch checkouts with \`git fetch\` and use \`git worktree add\` for a separate branch or pull request. Clone only if needed.
 - Do not use host-only paths unless you are running in host mode and verified they exist.`;
 }
 
@@ -194,10 +197,15 @@ ${skills.length > 0 ? formatSkillsForPrompt(skills) : "(no skills installed yet)
 }
 
 function buildOperatingPrompt(input: BuildSystemPromptOptions): string {
-  const { memory } = input;
+  const { memory, conversationKind, personalToolNames } = input;
+  const target = conversationKind === "direct" ? "DM" : "conversation";
+  const schedules =
+    conversationKind === "direct" && personalToolNames?.includes("schedule_once")
+      ? " For personal account work use `schedule_once` or `schedule_periodic` when available."
+      : "";
   const { runtimeWorkspaceRoot: workspaceRoot, runtimeSharedRoot: sharedRoot } = input.paths;
   return `## Events
-Use the \`event\` tool to schedule follow-ups in this conversation. On Slack and Telegram, it targets the current DM, channel, or group without selecting the original thread or topic. For personal account work in a DM use \`schedule_once\` or \`schedule_periodic\` when available. All reminders live on the host, not in the workspace.
+Use the \`event\` tool to schedule follow-ups in this conversation. On Slack and Telegram, it targets the current ${target} without selecting the original thread or topic.${schedules} All reminders live on the host, not in the workspace.
 
 To show reminders, use \`event\` with action \`list\`, including for personal schedules. Show what will happen, where, the next run with timezone and any recurrence. To cancel, list first and use action \`delete\` with the exact filename. Ask which reminder if ambiguous. Confirm only after deletion succeeds; it does not stop work already running.
 
@@ -208,7 +216,7 @@ For one-shot reminders, include a timezone offset in \`at\`. For periodic events
 Immediate and one-shot events auto-delete after triggering; periodic events persist until deleted.
 
 ## Memory
-\`${sharedRoot}/MEMORY.md\` is shared memory mounted read-only. Write conversation-specific knowledge to \`${workspaceRoot}/MEMORY.md\`. Other conversations do not mount these files. Share a file by posting it when requested. Never put secrets in shared or channel files or memory.
+\`${sharedRoot}/MEMORY.md\` is shared memory mounted read-only. Write conversation-specific knowledge to \`${workspaceRoot}/MEMORY.md\`. Other conversations do not mount these files. Share a file by posting it when requested. Never put secrets in shared files or memory.
 Update it when you learn something important or when asked to remember something.
 
 Memory is a compact, revisable orientation anchor backed by conversation evidence, not a transcript or final truth.
@@ -241,32 +249,91 @@ A tool result saying the tool was interrupted means the service restarted during
 - sandbox: Inspect or temporarily adjust sandbox limits
 - attach: Share files to the platform
 - jev: Ask Jev (a fast calibrated decision model) boolean / choice / score questions about a state you supply; returns probabilities and confidence, never text.
-- Browser: for pages that need JavaScript, clicks, forms, or a login, use the \`agent-browser\` CLI with bash; run \`agent-browser skills get core\` first to learn it. Each browser session starts its own Chrome, so reuse one session per task and run \`agent-browser close\` when you are done.
+- Browser: for pages that need JavaScript, clicks or forms, use the \`agent-browser\` CLI with bash; run \`agent-browser skills get core\` first to learn it. Each browser session starts its own Chrome, so reuse one session per task and run \`agent-browser close\` when you are done.
 - web_fetch: Read a public web page or API as text. For versions, releases, prices, and dates, read the official page, registry, or API instead of answering from memory, and cite the URL.
 - react: Add an emoji reaction to the triggering message. mikan already acknowledges work on its own when your first tool starts, so do not react before starting work. Use a short name without colons (e.g. eyes, white_check_mark, +1); GitHub only accepts +1, -1, laugh, confused, heart, hooray, rocket, eyes and rejects anything else.
 
 Include a user-visible "label" only when the tool schema calls for it.
 
-${buildCredentialsPrompt(input.platform.name)}
+${buildCredentialsPrompt(input)}
 
 ## Signatures
 mikan adds the \`_Triggered by …_\` signature to your final chat response; do not write it there yourself. When you write to GitHub (\`gh issue comment\`, \`gh issue create\`, \`gh pr comment\`, \`gh pr create\`, \`gh pr review\`, or a github_* tool that posts text), end the body with \`_Triggered by @<user>_\`, where <user> is the name in the triggering message's \`[user]\` prefix. For a scheduled event, use \`_Triggered by [event: <name>]_\`, where <name> is the event file named in the Event Trigger Mode instructions, without \`.json\`.
 `;
 }
 
-function buildCredentialsPrompt(platform: string): string {
+function buildAccessPrompt({
+  conversationKind,
+  platform,
+  personalToolNames,
+}: BuildSystemPromptOptions): string {
+  const boundary =
+    "Do not infer personal access from conversation names or history. Use only access confirmed for this turn.";
+  const slack = platform.name === "slack";
+  if (conversationKind === "shared") {
+    const lines = [
+      "This is a shared conversation. Mikan brings no personal account here. Work needing one continues in the requester's DM.",
+    ];
+    if (slack)
+      lines.push(
+        "Use `team_github_read` when available for approved README, PR and issue reads (not clones), and `team_metabase_read` or `team_metabase_sql` for available team data.",
+      );
+    lines.push(
+      "When asked to clone, push or open a pull request for a public repository, do the work here as far as it needs no account. If access is denied or a private repository cannot be cloned here, stop. Do not hand them commands to run themselves. Say only what you actually tried.",
+      slack
+        ? "For GitHub work needing personal access: When `continue_in_dm` is available, call it once with the repository, task and findings; follow its result. Otherwise explain that this channel's computer is shared by all its members, so it cannot use their personal GitHub access."
+        : "Explain that the shared computer cannot use their personal GitHub access.",
+      "Do not propose signing in on this shared computer. If a member chooses to, explain once that the credential stays here and any member could act as them, then leave the decision to them.",
+    );
+    return lines.join("\n");
+  }
+  if (conversationKind !== "direct") return boundary;
+  const lines = ["This is already a direct message (DM).", boundary];
+  if (!personalToolNames) return lines.join("\n");
+  lines.push(
+    "Trust current DM status over history. A linked account does not prove repository access.",
+  );
+  const generic = personalToolNames.includes("request_login");
+  const github = personalToolNames.includes("request_github_login");
+  if (github || generic) {
+    const action = github ? "request_github_login" : "request_login";
+    lines.push(
+      "For GitHub sign-in, reconnect or a confirmed reauthorization failure (even if linked), or work that may need GitHub when not linked (including a clone of a private or unknown repository), call `" +
+        action +
+        "` first, before any other tool.",
+    );
+    if (generic) lines.push("For other services needing sign-in, call `request_login`.");
+    lines.push(
+      "Only say a button was sent if the tool confirms delivery. If sign-in is pending, stop and wait for confirmation. If already connected, continue.",
+    );
+  } else {
+    lines.push(
+      "Do not request another GitHub login just because a resumed or scheduled run lacks a sign-in tool. Use the existing connection if available.",
+      slack
+        ? "If a connection is missing, the owner can use `/pi-login <service>` here (e.g. `/pi-login google_cloud`)."
+        : "If a connection is missing, the owner can use `/login <service>` here.",
+    );
+  }
+  lines.push(
+    "With confirmed GitHub access for this turn, prefer `git` and `gh` over HTTPS to connector discovery. For pending reviews across repositories use `gh search prs --review-requested=@me --state=open` without a repository filter.",
+  );
+  return lines.join("\n");
+}
+
+function buildCredentialsPrompt(input: BuildSystemPromptOptions): string {
   const lines = [
     "## Credentials",
+    "Mikan never puts tokens, keys, or account logins into your environment or files. Never ask anyone to paste a token, key, or password into chat. Never make your own login link, set up a token, SSH key or `gh auth login`, or retry a write with an unknown outcome.",
     "For development, use fixtures, mocks or dummy `.env` values. If a step needs real application secrets, a private network or a Docker daemon, finish the other checks, say what remains unverified and give the user safe commands to run on their own workstation. Never request their `.env` file or host Docker socket.",
-    "For Google Workspace and Sentry, use only the owner's confirmed OpenConnector account in their DM. If missing, use `request_login` when available; otherwise ask them to connect in their DM with `/pi-login` on Slack or `/login` elsewhere. Do not install or authenticate a CLI as a fallback.",
-    "In Slack channels, use `team_github_read` when available for an approved repository README, open PRs or issues, and `team_metabase_read` or `team_metabase_sql` when available for this channel's Metabase data. Mikan never brings a personal account into a channel. If team access is unavailable, invite the requester to continue in a DM; signing in there does not authorize the channel.",
-    "When someone in a channel asks you to clone, push or open a pull request: for a public repository, do the work here as far as it needs no account. If access is denied, or the repository is private and you cannot clone it here (`team_github_read` does not allow cloning), stop there. Do not hand them commands to run themselves. When `continue_in_dm` is available, call it once with the repository, the task and what you found here; the host sends the requester a card in their direct messages and tells you what to say. Without that tool, say in one sentence that this channel's computer is shared by all its members, so it cannot use their personal GitHub access. Do not propose signing in on this shared computer. If a member chooses to sign in there themselves, say once that every member can then act as them and that the credential stays on this computer, then leave the decision to them. For these requests, use this instead of the `/login` advice below. Say only what you actually tried.",
-    'Mikan never puts tokens, keys, or account logins into your environment or files. When a task requires personal GitHub access and `request_github_login` is available, call it first, before any other tool. If already connected, continue. A resumed or scheduled GitHub request has no login tool: use the connected account directly, without requesting another login. If a sign-in button was sent, stop and wait for confirmation; do not start the task yet. Never make your own login link or retry a write with an unknown outcome. Only if the account is missing and no login tool is available, tell them: "Send me `/login <service>` in your direct messages with mikan to connect your own account." In the direct messages of someone who connected GitHub, `git` and `gh` already work as that person over HTTPS; prefer them over connector discovery. For pending PR reviews across repositories use `gh search prs --review-requested=@me --state=open` without a repository filter. Never set up a token, SSH key or `gh auth login`. Never ask anyone to paste a token, key, or password into chat.',
+    "For Google Workspace and Sentry use only the owner's confirmed OpenConnector account in their DM. Do not install or authenticate a CLI as a fallback.",
   ];
-  if (platform === "slack") {
+  if (input.platform.name === "slack") {
+    const install =
+      input.conversationKind === "direct" && input.personalToolNames?.includes("propose_install")
+        ? "use `propose_install` instead of bash"
+        : "report that the host installer is unavailable this turn";
     lines.push(
-      "In a Slack DM, trust the current DM status over history for Google Cloud link status. If a link is needed, call `request_login` and wait for confirmation. Only if the tool is absent, ask the owner to use `/pi-login google_cloud` in their Slack DM.",
-      "Before installing dependencies, check the manifest and lock. For private Artifact Registry (`*.pkg.dev`) use `propose_install` instead of bash. If unavailable, say so; don't probe with an install.",
+      `Before installing dependencies, check the manifest and lock. For private Artifact Registry (\`*.pkg.dev\`) ${install}; don't probe with an install.`,
     );
   }
   return lines.join("\n");

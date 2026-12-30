@@ -456,7 +456,7 @@ test.each(["before marker", "before prompt", "during tool"])(
     office.ensure();
     const installations = officeInstallations(workspace, installSessionStorage);
     const entered = vi.fn();
-    const reply = vi.fn(async () => {});
+    const reply = vi.fn(async (_text: string) => {});
     const placed = cut === "during tool";
     const prompt = vi.spyOn(MikanAgentSession.prototype, "prompt");
     const resume = vi.spyOn(MikanAgentSession.prototype, "continueInterrupted");
@@ -580,6 +580,7 @@ test.each(["before marker", "before prompt", "during tool"])(
         expect(prompt).not.toHaveBeenCalled();
         expect(resume).toHaveBeenCalledTimes(Number(placed));
         expect(reply).toHaveBeenCalledTimes(Number(placed));
+        if (placed) expect(reply.mock.calls[0]![0]).not.toContain("Text only");
         expect(seen).toEqual(placed ? [["HISTORY-A"]] : []);
         const viewer = connectPublicListener("slack", native.connectViewer, () => "session-view");
         await viewer({
@@ -902,6 +903,7 @@ for (const platform of ["slack", "telegram"] as const) {
             ...runtimeServices(stateDir),
             models,
             personalTools: admittedWorkTools(journal, personalToolInvocations(), openJobs),
+            personalContext: (run, tools) => cloudContext(run, journal, tools),
             runnerFactory,
           },
           (install) => {
@@ -1027,6 +1029,7 @@ for (const platform of ["slack", "telegram"] as const) {
       ]);
       const text = replies[0]!.text;
       expect(text).not.toContain(command);
+      expect(text).not.toContain("Text only");
       if (restart) {
         expect(text).toBe(
           "A background job exited with code 17. I couldn't confirm delivery of the follow-up analysis. Check the original conversation and results before running it again.",
@@ -1076,6 +1079,7 @@ test.each([
     {
       ...runtimeServices(stateDir),
       models,
+      personalContext: (run, tools) => cloudContext(run, journal, tools),
       personalTools: (run) => {
         const tools = personal(run);
         packs.push(tools.map((t) => t.name));
@@ -1204,6 +1208,8 @@ test.each([
     );
     await commits.shift()!();
     expect(offer).toHaveBeenCalledTimes(mode === "mixed login" ? 2 : 1);
+    expect(replies.at(-1)).toContain("Waiting for confirmation");
+    expect(replies.at(-1)).not.toContain("Text only");
     expect(offer).toHaveBeenCalledWith("https://example.invalid", "github");
     if (mode === "mixed login")
       expect(offer).toHaveBeenCalledWith("https://example.invalid", "google_cloud");
@@ -1230,6 +1236,7 @@ test.each([
     tick();
     expect(commits).toHaveLength(0);
     expect(replies.at(-1)).toContain("Resumed PR review.");
+    expect(replies.at(-1)).not.toContain("Text only");
   } finally {
     await runtime.shutdown();
     journal.close();
@@ -1240,6 +1247,7 @@ async function approvalSlack(available = () => true) {
   const handlers = new Map<string, (args: SlackSocketEventArgs) => unknown>();
   const dispatch = vi.fn();
   const posted: { ts: string; text: string; blocks: unknown[] }[] = [];
+  const replies = new Map<string, string>();
   let serial = 0;
   const source = await listenSlackReceipts({
     current: () => true,
@@ -1283,7 +1291,15 @@ async function approvalSlack(available = () => true) {
           const ts = "200." + String(++serial);
           if ("blocks" in input && Array.isArray(input.blocks) && typeof input.text === "string")
             posted.push({ ts, text: input.text, blocks: input.blocks });
+          else if ("text" in input && typeof input.text === "string") replies.set(ts, input.text);
           return { ok: true, channel: input.channel, ts };
+        },
+        update: async (input) => {
+          const { channel, ts } = input;
+          if (!replies.has(ts) || !("text" in input) || typeof input.text !== "string")
+            throw Error("Unexpected edit");
+          replies.set(ts, input.text);
+          return { ok: true, channel, ts };
         },
       },
     },
@@ -1320,7 +1336,7 @@ async function approvalSlack(available = () => true) {
       },
     });
   }
-  return { source, dispatch, posted, message, click };
+  return { source, dispatch, posted, replies, message, click };
 }
 
 test("native install approval: Pi tasks, crossed taps, replay and a reopened journal", async () => {
@@ -1448,6 +1464,8 @@ test("Pi shows current Cloud capabilities before acting and limits lookup to the
     join(stateDir, "lookup.sqlite"),
     storedOfficeRecords(stateDir, installSessionStorage, workspace),
     slack.source.evidence,
+    SessionStore.settledAnswer,
+    { disclosePrivateReply, planPrivateReply: privateResponseParts },
   );
   const engine = personalToolInvocations();
   const commits: (() => Promise<void>)[] = [];
@@ -1472,7 +1490,11 @@ test("Pi shows current Cloud capabilities before acting and limits lookup to the
       ...runtimeServices(stateDir),
       models,
       runnerFactory: localRunnerFactory(workspace, models),
-      personalContext: (run, tools) => cloudContext(run, journal, tools, { cloudAccount }),
+      personalContext: (run, tools) =>
+        cloudContext(run, journal, tools, {
+          cloudAccount,
+          loginState: () => (linked && run.conversationId === "D1" ? "linked" : "not linked"),
+        }),
       personalTools: (run) =>
         (loginEnabled ? personal : withoutLogin)(run).concat(
           cloudReadTools(run, journal, engine, {
@@ -1528,11 +1550,14 @@ test("Pi shows current Cloud capabilities before acting and limits lookup to the
   }
   try {
     const first = await beforeAction("100.1");
+    expect(first.currentStatus).toContain("GitHub: not linked");
+    expect([...slack.replies.values()]).toEqual(["_Text only · No tools called_\n\nOK"]);
     expect(first.currentStatus).toContain("no confirmed link");
     expect(first.currentStatus).toContain("service=google_cloud");
     expect(first.currentStatus).not.toContain("propose_install available");
     linked = true;
     const second = await beforeAction("100.2");
+    expect(second.currentStatus).toContain("GitHub: linked");
     expect(second.currentStatus).toContain("Google Cloud: linked");
     expect(second.currentStatus).toContain("propose_install available");
     expect(second.currentStatus).toContain("IAM not checked");
@@ -1550,6 +1575,7 @@ test("Pi shows current Cloud capabilities before acting and limits lookup to the
     ])
       expect(second.propose_install).toContain(detail);
     const sibling = await beforeAction("100.3", "D2");
+    expect(sibling.currentStatus).toContain("GitHub: not linked");
     expect(sibling.currentStatus).toContain("no confirmed link");
     expect(cloudAccount).toHaveBeenCalledWith(
       { platform: "slack", installation: "fixture", user: "U1" },
@@ -1573,6 +1599,9 @@ test("Pi shows current Cloud capabilities before acting and limits lookup to the
     faux.setResponses([ask, answer]);
     await slack.message("100.7");
     await commits.shift()!();
+    const lastReply = [...slack.replies.values()].at(-1);
+    expect(lastReply).toContain("Done.");
+    expect(lastReply).not.toContain("Text only");
     expect(readCloudRepository).toHaveBeenCalledOnce();
     expect(answers).toEqual([JSON.stringify({ name, format: "PYTHON" }), "unavailable"]);
   } finally {

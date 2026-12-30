@@ -207,11 +207,121 @@ describe("attach path validation", () => {
   });
 });
 
+const personalToolNames = [
+  "request_github_login",
+  "request_login",
+  "schedule_once",
+  "schedule_periodic",
+];
+
+describe("host conversation and access", () => {
+  const input = {
+    paths,
+    memory: "Previously linked GitHub.",
+    platform: {
+      ...PLATFORM,
+      channels: [{ id: "C123", name: "engineering" }],
+      users: [{ id: "U1", userName: "alex", displayName: "Alex" }],
+    },
+    skills: [],
+    projection: { readableConversationIds: ["C123"] },
+    scratch: { folders: ["widgets"], omitted: 0 },
+  };
+
+  test("a verified DM prioritizes sign-in over scratch checks and requires delivery evidence", () => {
+    const prompt = buildSystemPrompt({ ...input, conversationKind: "direct", personalToolNames });
+    expect(prompt).toContain("This is already a direct message (DM).");
+    expect(prompt).toContain("U1\t@alex\tAlex");
+    expect(prompt).not.toMatch(
+      /Channels:|#engineering|shared computer|team_github|team_metabase|continue_in_dm|in your direct messages/,
+    );
+    expect(prompt).toContain("GitHub sign-in");
+    expect(prompt).toContain("reconnect or a confirmed reauthorization failure");
+    expect(prompt).toContain("even if linked");
+    expect(prompt).toContain("including a clone");
+    expect(prompt).toContain("call `request_github_login` first, before any other tool");
+    expect(prompt.indexOf("request_github_login")).toBeLessThan(
+      prompt.indexOf("Folders already in scratch"),
+    );
+    expect(prompt).not.toMatch(/Before cloning|remote get-url|or a login, use the `agent-browser`/);
+    expect(prompt).toContain("Only say a button was sent if the tool confirms delivery.");
+    expect(prompt).toContain("wait for confirmation");
+    expect(prompt).toContain("`git` and `gh` over HTTPS");
+    expect(prompt).toContain("`request_login`");
+    expect(prompt).not.toContain("/pi-login");
+  });
+
+  test.each([
+    { turn: "viewer", names: undefined },
+    { turn: "scheduled", names: ["schedule_once", "schedule_periodic"] },
+  ])("a $turn DM is direct but not evidence of a login", ({ names }) => {
+    const prompt = buildSystemPrompt({
+      ...input,
+      conversationKind: "direct",
+      personalToolNames: names,
+    });
+    expect(prompt).toContain("This is already a direct message (DM).");
+    expect(prompt).toContain("Do not infer personal access");
+    if (!names) expect(prompt).not.toMatch(/schedule_once|gh search prs|pi-login/);
+    expect(prompt).not.toMatch(
+      /propose_install|#engineering|team_github|continue_in_dm|request_github_login|request_login|use the connected account directly|already work as that person/,
+    );
+  });
+
+  test.each(["slack", "telegram"] as const)(
+    "a %s turn with only generic sign-in follows that action",
+    (name) => {
+      const prompt = buildSystemPrompt({
+        ...input,
+        platform: { ...input.platform, name },
+        conversationKind: "direct",
+        personalToolNames: ["request_login"],
+      });
+      expect(prompt).toContain("call `request_login` first");
+      expect(prompt).not.toMatch(/request_github_login|pi-login|\/login/);
+    },
+  );
+
+  test("direct turns without tools distinguish missing access from an absent login action", () => {
+    const prompt = buildSystemPrompt({
+      ...input,
+      conversationKind: "direct",
+      personalToolNames: [],
+    });
+    expect(prompt).toContain("/pi-login <service>");
+    expect(prompt).toContain("Do not request another GitHub login");
+    expect(prompt).not.toContain("request_github_login");
+  });
+  test("a DM-like ID or label does not establish a route or grant access", () => {
+    const unknown = {
+      ...input,
+      platform: { ...PLATFORM, channels: [{ id: "D123", name: "DM:alex" }] },
+      projection: { readableConversationIds: ["D123"] },
+    };
+    const prompt = buildSystemPrompt(unknown);
+    expect(prompt).toContain("Do not infer personal access");
+    expect(prompt).not.toMatch(/already a direct message|request_github_login|request_login/);
+    const shared = buildSystemPrompt({ ...unknown, conversationKind: "shared" });
+    expect(shared).toContain("This is a shared conversation.");
+    expect(shared).toContain("team_github_read");
+    expect(shared).toContain("team_metabase_sql");
+    expect(shared).not.toMatch(
+      /already a direct message|request_github_login|request_login|current DM status/,
+    );
+    expect(shared).toContain("Never ask anyone to paste a token");
+    expect(shared).toContain("unknown outcome");
+    expect(shared).toContain("confirmed OpenConnector account");
+    expect(shared).toContain("don't probe with an install");
+  });
+});
+
 describe("Google Cloud guidance", () => {
   function promptFor(name: string) {
     return buildSystemPrompt({
       paths,
       memory: "Previously linked Google Cloud.",
+      conversationKind: "direct",
+      personalToolNames: name === "slack" ? ["propose_install"] : ["schedule_once"],
       platform: { ...PLATFORM, name },
       skills: [],
       projection: promptProjection({ address: { conversationId: "D123" } }),
@@ -234,6 +344,7 @@ describe("Google Cloud guidance", () => {
   test("does not advertise Slack Cloud workflows on other platforms", () => {
     const prompt = promptFor("discord");
     expect(prompt).not.toContain("/pi-login google_cloud");
+    expect(prompt).toContain("`/login <service>` here");
     expect(prompt).not.toContain("propose_install");
     expect(prompt).not.toContain("describe_gar_repository");
   });
@@ -259,6 +370,8 @@ describe("sandbox environment description", () => {
     const office = workspace.office(createOfficeAddress("slack", "D123"));
     const prompt = buildSystemPrompt({
       paths,
+      conversationKind: "direct",
+      personalToolNames,
       memory: "",
       platform: PLATFORM,
       skills: [],
@@ -267,9 +380,7 @@ describe("sandbox environment description", () => {
     });
     const events = prompt.split("## Events\n")[1]?.split("\n## ")[0] ?? "";
     expect(events).toContain("`event` tool to schedule follow-ups");
-    expect(events).toContain(
-      "current DM, channel, or group without selecting the original thread or topic",
-    );
+    expect(events).toContain("current DM without selecting the original thread or topic");
     expect(events).toMatch(/self-contained/i);
     expect(events).not.toMatch(/do not inherit normal conversation history/i);
     expect(events).toContain("`schedule_once` or `schedule_periodic` when available");
@@ -334,11 +445,13 @@ describe("sandbox environment description", () => {
     expect(prompt).not.toContain("/public");
   });
 
-  test("tells the agent a run has no credentials and how a person connects their own account", () => {
+  test("keeps secrets off the computer and uses host tools for DM sign-in", () => {
     const workspace = createWorkspace({ root: workspaceDir, stateDir });
-    const office = workspace.office(createOfficeAddress("slack", "C123"));
+    const office = workspace.office(createOfficeAddress("slack", "D123"));
     const prompt = buildSystemPrompt({
       paths,
+      conversationKind: "direct",
+      personalToolNames,
       memory: "(no memory)",
       platform: PLATFORM,
       skills: [],
@@ -350,8 +463,8 @@ describe("sandbox environment description", () => {
     expect(prompt).toContain("fixtures, mocks or dummy `.env` values");
     expect(prompt).toContain("what remains unverified");
     expect(prompt).toContain("on their own workstation");
-    expect(prompt).toContain("`request_github_login` is available, call it first");
-    expect(prompt).toContain("Send me `/login <service>` in your direct messages");
+    expect(prompt).toContain("call `request_github_login` first");
+    expect(prompt).not.toContain("in your direct messages");
     expect(prompt).toContain("Never ask anyone to paste a token");
     expect(prompt).not.toContain("/run/mikan/credentials/");
     expect(prompt).not.toContain("environment variables of this run");
@@ -362,6 +475,7 @@ describe("sandbox environment description", () => {
     const office = workspace.office(createOfficeAddress("slack", "C123"));
     const prompt = buildSystemPrompt({
       paths,
+      conversationKind: "shared",
       memory: "(no memory)",
       platform: PLATFORM,
       skills: [],
@@ -477,6 +591,7 @@ describe("system prompt memory guidance", () => {
       },
       skills: [],
       projection,
+      conversationKind: "shared",
       scratch: NO_SCRATCH,
     });
 

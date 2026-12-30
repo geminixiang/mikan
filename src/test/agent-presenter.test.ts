@@ -1,4 +1,4 @@
-import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import type { ConversationResponder } from "../runtime/types.js";
 import {
@@ -93,12 +93,93 @@ function attachPresenter(
     await listener(event);
   }
 
-  return { emit, responder, runQueue, runState };
+  return { emit, responder, runQueue, runState, session };
 }
 
 afterEach(() => {
   vi.restoreAllMocks();
   vi.useRealTimers();
+});
+
+describe("Slack DM text-only receipt", () => {
+  async function reply({
+    liveSlackDm = true,
+    status = "completed",
+    toolCalls = 0,
+    priorCall = false,
+    failedTool = false,
+    cancelled = false,
+    text = "I've sent the login card.",
+  } = {}) {
+    const { responder, runState, runQueue, emit, session } = attachPresenter();
+    runQueue.dispose();
+    const presentation = activateRunPresentation(runState, {
+      responder,
+      liveSlackDm,
+      sessionConversation: "D1",
+      userName: "alice",
+      sessionUuid: "session-1",
+      triggerAttribution: undefined,
+      signal: cancelled ? AbortSignal.abort() : undefined,
+    });
+    const answer = fauxAssistantMessage(text);
+    Object.assign(session, {
+      model: fauxProvider().getModel(),
+      sessionStore: { getContextTokens: async () => 0 },
+      getLastRunStats: () => ({ status, toolCalls, usage: answer.usage }),
+      lastRunMessages: priorCall
+        ? [fauxAssistantMessage(fauxToolCall("request_github_login", {})), answer]
+        : [answer],
+    });
+    try {
+      if (failedTool) {
+        const tool = { toolName: "request_login", toolCallId: "opaque" };
+        await emit({ type: "tool_execution_start", ...tool, args: {} });
+        await emit({ type: "tool_execution_end", ...tool, result: { content: [] }, isError: true });
+      }
+      await emit({ type: "text_delta", delta: text });
+      await emit({ type: "message_end", message: answer });
+      await presentation.finish(session, {
+        name: "slack",
+        formattingGuide: "",
+        users: [],
+        channels: [],
+      });
+      return responder.replaceResponse.mock.calls;
+    } finally {
+      presentation.dispose();
+    }
+  }
+
+  test("only the final replacement distinguishes a promise from action, preserving suggestions", async () => {
+    const text = "I've sent the login card.\n↳ Try again";
+    expect(await reply({ text })).toEqual([
+      [text, { final: false }],
+      [
+        "_Text only · No tools called_\n\nI've sent the login card.",
+        { final: true, suggestions: ["Try again"] },
+      ],
+    ]);
+  });
+
+  test("never forces a continuation for an answer that already fills one Slack message", async () => {
+    const text = "x".repeat(35000);
+    expect((await reply({ text })).at(-1)?.[0]).toBe(text);
+  });
+
+  test.each([
+    { liveSlackDm: false },
+    { status: "failed" },
+    { status: "aborted" },
+    { cancelled: true },
+    { toolCalls: 1 },
+    { priorCall: true },
+    { failedTool: true },
+  ])("does not assert zero tools for %j", async (options) => {
+    const calls = await reply(options);
+    expect(calls.at(-1)?.[0]).toContain("I've sent the login card.");
+    expect(calls.at(-1)?.[0]).not.toContain("Text only");
+  });
 });
 
 describe("presenter event routing", () => {

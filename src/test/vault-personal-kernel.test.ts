@@ -1,7 +1,7 @@
 import { isRecord } from "../unknown-values.js";
 import { connectOwnerMcp } from "../harness/mcp.js";
 import { runTestTool } from "./tool-api.js";
-import { admittedWorkTools, admittedOwnerWork } from "../runtime/live-receipts.js";
+import { admittedWorkTools, admittedOwnerWork, cloudContext } from "../runtime/live-receipts.js";
 import { issueTestLink } from "./fixtures/host-links.js";
 import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -436,6 +436,7 @@ async function fixture(
     },
     github: receipt.github,
     vault: k,
+    currentPrompt: () => cloudContext(work, receipt.journal, [], k),
     pendingGitHub: k.pendingGitHub,
     openMcp: (candidate: object = work) => k.openOwnerMcp(candidate),
     anotherOwner: () => receipt.another("two"),
@@ -2208,6 +2209,27 @@ function loginPage(f: Awaited<ReturnType<typeof fixture>>, index = 0) {
     );
   return { f, url, submit };
 }
+test("DM account status follows actual GitHub sign-in, not claims from chat", async () => {
+  const { f, submit } = await githubPrompt("interactive");
+  const state = () => f.vault.loginState(f.work, "github");
+  expect(state()).toBe("sign-in button sent");
+  expect(f.currentPrompt()).toContain("GitHub: sign-in button sent");
+  expect(f.vault.loginState({}, "github")).toBe("unavailable");
+  expect(f.vault.loginState(f.work, "google_cloud")).toBe("not linked");
+  expect((await submit()).status).toBe(303);
+  expect(state()).toBe("waiting for browser authorization");
+  f.advance(2000);
+  await f.poll();
+  expect(state()).toBe("waiting for account confirmation");
+  await approvalCard(f, "github", 1).click();
+  expect(state()).toBe("linked");
+  expect(f.currentPrompt()).toContain("GitHub: linked");
+  await f.forget();
+  expect(state()).toBe("not linked");
+  await f.closeWork();
+  expect(state()).toBe("unavailable");
+});
+
 test("a DM tool offers GitHub without exposing the link or starting OAuth until the owner uses the form", async () => {
   const { f, url, submit } = await githubPrompt();
   expect((await f.page(new Request(url))).status).toBe(200);
@@ -2264,6 +2286,7 @@ test("GitHub prompts coalesce before the first Slack acknowledgement and ignore 
   expect((await submit("https://mikan.example.com", "x=1")).status).toBe(400);
   expect(f.starts()).toBe(0);
   const first = submit("https://mikan.example.com");
+  expect(f.vault.loginState(f.work, "github")).toBe("sign-in in progress");
   expect((await submit("https://mikan.example.com")).status).toBe(410);
   expect((await first).status).toBe(303);
   expect(f.starts()).toBe(1);

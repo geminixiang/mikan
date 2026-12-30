@@ -46,7 +46,7 @@ function ownerButtonTool(run: ReceiptRun, engine: PersonalInvocation): ToolRegis
     engine.wrap({
       name: "owner_button",
       description:
-        "Post a one-use confirmation button in this DM. A verified tap starts the named action.",
+        "Ask for a one-time reply in this DM. A verified tap starts a new turn with the action ID as input. This is not a sign-in link or an installer approval.",
       parameters: ownerButtonSchema,
       execute: async (args) => {
         const task = engine.currentTask(),
@@ -445,7 +445,9 @@ export function cloudContext(
   run: ReceiptRun,
   journal: Journal,
   tools: readonly ToolRegistration[],
-  vault?: Pick<RepositoryReader, "cloudAccount">,
+  vault?: Pick<RepositoryReader, "cloudAccount"> & {
+    loginState(work: object, service: string): string;
+  },
 ) {
   const receipt = issued.get(run);
   if (
@@ -466,7 +468,7 @@ export function cloudContext(
       ? "linked (repository IAM not checked)"
       : "no confirmed link available";
   return [
-    `Current DM — Google Cloud: ${status}. Installer: propose_install ${install ? (linked ? "available" : "requires a confirmed link") : "unavailable"}.`,
+    `Current private Slack DM. GitHub: ${vault?.loginState(run, "github") ?? "unavailable"} (host binding, not repository permissions). Google Cloud: ${status}. Installer: propose_install ${install ? (linked ? "available" : "requires a confirmed link") : "unavailable"}.`,
     "Host credentials are not available through gcloud auth list, ADC, shell commands or MCP list_connections. Empty results and 401s do not indicate a missing host login.",
     !linked && vault && login
       ? "For private GAR access call request_login with service=google_cloud and wait for confirmation."

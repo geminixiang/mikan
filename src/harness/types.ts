@@ -38,6 +38,8 @@ export interface RuntimeRoots {
   runtimeSharedRoot: string;
 }
 export interface BuildSystemPromptOptions {
+  conversationKind?: ConversationMessage["conversationKind"];
+  personalToolNames?: readonly string[];
   paths: RuntimeRoots;
   memory: string;
   platform: MessagingInfo;
@@ -91,6 +93,7 @@ export interface RunPresentation {
 }
 
 export interface RunPresentationContext {
+  liveSlackDm?: boolean;
   responder: TurnResponder;
   sessionConversation: string;
   userName: string | undefined;
@@ -114,6 +117,7 @@ export interface SessionEventHandlerParams {
 }
 
 export interface FinalizeRunResponseOptions {
+  textOnly?: boolean;
   triggerSessionLink?: string;
   platform?: string;
   model?: Model<Api>;

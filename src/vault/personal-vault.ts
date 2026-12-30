@@ -24,6 +24,7 @@ type Current = Pick<
   | "cloudReads"
   | "readCloudRepository"
   | "cloudAccount"
+  | "loginState"
   | "loginDecision"
   | "githubCurrent"
 >;
