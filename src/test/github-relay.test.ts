@@ -5,7 +5,7 @@ import { once } from "node:events";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, onTestFinished, test, vi } from "vitest";
-import { relay, relayConnections } from "../sandbox/github-attachment.js";
+import { relay, relayConnections } from "../sandbox/computer-relay.js";
 
 function frame(id: number, type: number, body: Uint8Array = Buffer.alloc(0)) {
   const header = Buffer.alloc(9);

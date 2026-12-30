@@ -8,7 +8,7 @@ Date: 2026-12-27
 
 ## Decision
 
-The host guards `google_cloud` downloads for [approved private installs](0052-approved-private-install.md). Cloud bindings require administration by-ID `verifiedEmail` (never public `displayName`) and stable `providerAccountId` subject. Confirmed Cloud records retain principal and a fifth per-generation keyed email marker, not plaintext in that tuple. Pre-mint and pre-dispatch checks verify the signed owner, current install grant and exact binding. A live DM turn alone is insufficient. Each token permits only the `download:google_cloud` proxy on one connection and blocks actions. The host bounds bytes, aborts after 120 seconds without progress (including a stalled writer), and journals revocation. The installer restricts the repository and content type and discards incomplete results. Package integrity still needs trusted digests.
+The host guards `google_cloud` downloads for [native package reads](0059-native-package-reads.md). Cloud bindings require administration by-ID `verifiedEmail` and a stable provider subject. Check the signed owner, generation, verified email marker, computer authorization and provider identity before issuing and using a scoped download grant. A live DM turn alone is insufficient. Each token permits only `download:google_cloud` on one connection and blocks actions. The host bounds transfers and tracks revocation. Package integrity still needs trusted digests.
 
 ## Compatibility
 

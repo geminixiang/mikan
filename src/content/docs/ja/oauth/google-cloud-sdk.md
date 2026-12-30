@@ -2,8 +2,8 @@
 title: Google Cloud
 ---
 
-DM で OpenConnector に個人アカウントを連携します。`/login` で使えるサービスを確認してください。
+自分の Slack DM で Google Cloud との連携を依頼するか、`/pi-login google_cloud` を送ります。確定する前に、アカウントと [Artifact Registry のアクセス範囲](/ja/sandbox/vault/#artifact-registry)を確認してください。連携中は **その DM のコンピューター上の全プロセス** が、管理者の許可したリポジトリからパッケージを読み取れます。インストールごとの承認はありません。
 
-対応する Google Cloud 操作は OpenConnector を使います。連携しても sandbox の `gcloud` は認証されず、Application Default Credentials は作られません。
+この連携では Cloud 全般へのアクセスは許可されず、`gcloud` へのログインや Application Default Credentials の設定も行いません。`/pi-login forget google_cloud` で新たな読み取りを停止できます。ダウンロード済みのファイルやキャッシュは残ることがあります。
 
 [個人アカウント](/ja/sandbox/vault/)と[2.0 アップグレード](/upgrade-2.0.0/)を参照してください。

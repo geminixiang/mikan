@@ -31,7 +31,8 @@ async function setup() {
   };
   const vault = {
     cloudReads: true,
-    cloudAccount: () => (state.generation ? { generation: state.generation } : undefined),
+    cloudAccount: () =>
+      state.generation ? { generation: state.generation, computerReads: false } : undefined,
     readCloudRepository: vi.fn(async () => result),
   };
   const tools = () => cloudReadTools(run, fx.journal, engine, vault);

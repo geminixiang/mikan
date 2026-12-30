@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 import { isRecord } from "../unknown-values.js";
 import {
-  forwardCloudDownload,
+  forwardGarDownload,
   forwardCloudRead,
   googleCloudService,
   prepareOpenConnector,
@@ -18,7 +18,8 @@ const principal = "subject-a";
 const scope = "p2:" + "a".repeat(64);
 const name = "projects/acme-project/locations/us-central1/repositories/npm";
 const readPath = `/v1/read/google_cloud/account-a/${name}`;
-const downloadPath = "/v1/download/google_cloud/account-a/files/example.tgz";
+const artifact = "us-npm.pkg.dev/acme-project/npm/example/-/example-1.tgz";
+const downloadPath = `/v1/download/google_cloud/account-a/${artifact}`;
 const expectedAccountHeader = "X-OO-Connector-Expected-Account";
 const metadata = { name, format: "NPM" };
 
@@ -52,6 +53,7 @@ async function setup(schema: object | null = { type: "object" }, download = fals
           ...(download && {
             "/v1/download/{service}/{connection}/{path}": {
               get: {
+                parameters: [{ in: "header", name: expectedAccountHeader }],
                 responses: {
                   200: {
                     content: { "application/octet-stream": { schema: { format: "binary" } } },
@@ -163,18 +165,16 @@ test.each([false, true])(
   },
 );
 
-test.each(["with subject", "legacy without subject"])("download header %s", async (mode) => {
+test("download always pins the account at dispatch", async () => {
   const { options, state, expectedAccounts } = await setup(undefined, true);
-  const { principal: _principal, ...withoutPrincipal } = options.connection;
-  const withSubject = mode === "with subject";
-  await forwardCloudDownload({
+  await forwardGarDownload({
     ...options,
-    connection: withSubject ? options.connection : withoutPrincipal,
-    segments: ["files", "example.tgz"],
-    maxBytes: 1,
+    segments: artifact.split("/"),
+    method: "GET",
+    start() {},
     async write() {},
   });
-  expect(expectedAccounts).toEqual([withSubject ? principal : null]);
+  expect(expectedAccounts).toEqual([principal]);
   expect(state).toMatchObject({ mints: 1, revocations: 1, tracked: 0 });
 });
 
@@ -192,20 +192,27 @@ test.each([undefined, "", " subject-a", "subject-a\n", "a b", "é", "a".repeat(2
   },
 );
 
-test("rejects an invalid supplied download account before mint", async () => {
-  const { options, state, expectedAccounts } = await setup(undefined, true);
-  await expect(
-    forwardCloudDownload({
-      ...options,
-      connection: { ...options.connection, principal: "subject-a\r" },
-      segments: ["files", "example.tgz"],
-      maxBytes: 1,
-      async write() {},
-    }),
-  ).rejects.toThrow("Invalid expected Cloud account");
-  expect(state.mints).toBe(0);
-  expect(expectedAccounts).toEqual([]);
-});
+test.each([undefined, "subject-a\r"])(
+  "rejects absent or invalid download subject before mint %#",
+  async (invalid) => {
+    const { options, state, expectedAccounts } = await setup(undefined, true);
+    const connection = { ...options.connection };
+    if (invalid === undefined) Reflect.deleteProperty(connection, "principal");
+    else connection.principal = invalid;
+    await expect(
+      forwardGarDownload({
+        ...options,
+        connection,
+        segments: artifact.split("/"),
+        method: "GET",
+        start() {},
+        async write() {},
+      }),
+    ).rejects.toThrow("Invalid expected Cloud account");
+    expect(state.mints).toBe(0);
+    expect(expectedAccounts).toEqual([]);
+  },
+);
 
 test.each([null, { type: "array" }, { format: "binary" }])(
   "requires the explicit JSON object read contract, not just a download contract (%j)",

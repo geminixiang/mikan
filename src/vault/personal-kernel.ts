@@ -1,10 +1,11 @@
+import type { GarGrant, GarOwner } from "./types.js";
 import { AccountPinRefused } from "./startup-diagnostic.js";
 import type { VerifiedInteraction } from "../identity/types.js";
 import { createHmac, randomUUID } from "node:crypto";
 import { githubComputerBindings, type ComputerAdmission } from "./github-computer-bindings.js";
 import {
   bindOwnerMcp,
-  forwardCloudDownload,
+  forwardGarDownload,
   forwardCloudRead,
   googleCloudService,
   validConnectorId,
@@ -30,7 +31,13 @@ import {
 const bindingFields = [Type.String(), Type.String(), Type.String(), Type.String()] as const;
 const connectionSchema = Type.Tuple([...bindingFields]);
 const cloudBinding = Type.Tuple([...bindingFields, Type.String()]);
-const confirmedSchema = Type.Union([connectionSchema, cloudBinding]);
+const computerConsent = "gar-computer-v1";
+const computerBinding = Type.Tuple([
+  ...bindingFields,
+  Type.String(),
+  Type.Literal(computerConsent),
+]);
+const confirmedSchema = Type.Union([connectionSchema, cloudBinding, computerBinding]);
 
 interface OwnerOffice {
   person: Owner;
@@ -49,13 +56,6 @@ interface Receipt extends Enrollment {
   origin: string;
   family: string;
   confirmation?: string;
-}
-export interface InstallAdmission extends OwnerOffice {
-  account: string;
-  generation: string;
-  allows(segments: readonly string[]): boolean;
-  current(): boolean;
-  onClose(close: () => Promise<void>): () => void;
 }
 interface OwnerAdmission {
   person: Owner;
@@ -77,7 +77,6 @@ export interface VaultReceipts {
 }
 export interface VaultHooks {
   ownerAdmission?(work: object): OwnerAdmission | undefined;
-  installAdmission?(holder: object): InstallAdmission | undefined;
   computerAdmission?(projection: object): ComputerAdmission | undefined;
   issueLinkToken: () => string;
   connectNotices(port: ReturnType<typeof enrollmentNotices>["delivery"]): {
@@ -259,10 +258,17 @@ async function requestOwnerConfirmation(
   const until = Math.min(intent.expiresAt, appExpiresAt, target.expiresAt);
   const { id, alias, ownerScope, principal, identity } = connection;
   const binding: Static<typeof connectionSchema> = [id, alias, ownerScope, principal];
-  const body = JSON.stringify({ binding, until, identity, destination });
+  const garComputer =
+    destination.platform === "slack" && service === googleCloudService
+      ? computerConsent
+      : undefined;
+  const body = JSON.stringify({ binding, until, identity, destination, garComputer });
+  const access = garComputer
+    ? " While linked, every process on this DM computer, including hooks and background jobs, can read private packages from operator-approved repositories using your account. Cached packages may remain after you unlink."
+    : "";
   const login = loginCommand(destination.platform);
   const message = identity
-    ? `Provider-verified account identifier: ${identity}. Confirm this is your ${service} account. In this DM send ${login} confirm ${family} ${version}. If it is not yours, send ${login} forget ${family}.`
+    ? `Provider-verified account identifier: ${identity}.${access} Confirm this is your ${service} account. In this DM send ${login} confirm ${family} ${version}. If it is not yours, send ${login} forget ${family}.`
     : `Account connected (identity not reported) for ${service}. If you completed this login, send ${login} confirm ${family} ${version} in this DM. Otherwise send ${login} forget ${family}.`;
   const updated = withImmediateTransaction(db, () => {
     const update = db.prepare(
@@ -341,7 +347,7 @@ async function confirmAccount(
   const unavailable = "No matching account confirmation is pending in this DM. Start /login again.";
   if (kernel.signal.aborted || !prior || prior.version !== receipt.confirmation) return unavailable;
   const { version } = prior;
-  const { binding, until, destination, identity } = JSON.parse(prior.body);
+  const { binding, until, destination, identity, garComputer } = JSON.parse(prior.body);
   if (
     !Value.Check(connectionSchema, binding) ||
     destination.peer !== receipt.peer ||
@@ -349,6 +355,9 @@ async function confirmAccount(
     kernel.options.clock() >= until
   )
     return unavailable;
+  const slackCloud = receipt.person.platform === "slack" && service === googleCloudService;
+  if (slackCloud && garComputer !== computerConsent)
+    return "This confirmation predates private package access. Run /pi-login google_cloud in this DM and confirm the new request.";
   const [id, alias, ownerScope, principal] = binding;
   if (store.scopes.existing(receipt.person) !== ownerScope) return unavailable;
   const detail = await kernel.intents.connection(id, service, ownerScope);
@@ -366,7 +375,7 @@ async function confirmAccount(
   if (service === googleCloudService) {
     if (!detail.identity) return unavailable;
     const proof = store.marker(scope, service, version, "verified-email", detail.identity);
-    confirmedBinding = [...binding, proof];
+    confirmedBinding = slackCloud ? [...binding, proof, computerConsent] : [...binding, proof];
   }
   const body = JSON.stringify(confirmedBinding);
   const confirmed = store.applyCommand(scope, receipt.occurrence, () => {
@@ -383,7 +392,7 @@ async function confirmAccount(
       destination,
       `Connected to ${service}${identity ? ` as ${identity}` : ""}.` +
         (service === googleCloudService && destination.proactive
-          ? " If you were setting up a project, reply here to continue. Installation still needs your approval."
+          ? " If you were setting up a project, reply here to continue."
           : ""),
     );
     return true;
@@ -507,13 +516,21 @@ function pendingLogin(kernel: Kernel, scope: string, service: string) {
   if (!store.hasEnrollment(scope, service)) return;
   const pending = store.row(scope, service, "pending");
   if (pending && !store.consents.has(pending.version)) return;
-  const confirmation = store.row(scope, service, "confirmation");
-  const until = pending
-    ? readIntent(pending.body)?.expiresAt
-    : confirmation && JSON.parse(confirmation.body).until;
+  const row = store.row(scope, service, "confirmation");
+  const confirmation = row && JSON.parse(row.body);
+  if (
+    service === googleCloudService &&
+    confirmation?.destination.platform === "slack" &&
+    confirmation.garComputer !== computerConsent
+  )
+    return;
+  const until = pending ? readIntent(pending.body)?.expiresAt : confirmation?.until;
   if (!until) return "unavailable";
   if (options.clock() >= until) return;
   return pending ? "waiting for browser authorization" : "waiting for account confirmation";
+}
+function needsComputerConsent(person: Owner, service: string, approved: boolean) {
+  return person.platform === "slack" && service === googleCloudService && !approved;
 }
 function loginState(kernel: Kernel, work: object, service: string) {
   const admission = kernel.options.ownerAdmission?.(work);
@@ -529,7 +546,11 @@ function loginState(kernel: Kernel, work: object, service: string) {
   if (!scope) return "unavailable";
   const offer = kernel.pages.offerState(JSON.stringify([scope, service]));
   if (offer) return offer === "ready" ? "sign-in button sent" : "sign-in in progress";
-  if (ownerRecord(kernel.store, owner, service)) return "linked";
+  const record = ownerRecord(kernel.store, owner, service);
+  if (record)
+    return needsComputerConsent(owner.person, service, record.computerReads)
+      ? "computer access needs confirmation"
+      : "linked";
   return pendingLogin(kernel, scope, service) ?? "not linked";
 }
 function loginOffer(kernel: Kernel, scope: string, service: string, receipt: Enrollment) {
@@ -567,7 +588,11 @@ function loginOffer(kernel: Kernel, scope: string, service: string, receipt: Enr
             proof))
     )
       return unavailable;
-    if (detail.status === "reauth_required") return;
+    if (
+      detail.status === "reauth_required" ||
+      needsComputerConsent(receipt.person, service, linked.binding[5] === computerConsent)
+    )
+      return;
     return `${serviceLabel(service)} is already connected. Do not request another login.`;
   }
   return {
@@ -991,39 +1016,70 @@ function mountOwnerMcp(kernel: Kernel) {
     };
   };
 }
-type DownloadRequest = Pick<
-  Parameters<typeof forwardCloudDownload>[0],
-  "segments" | "signal" | "write" | "maxBytes"
->;
 function ownerRecord(store: Kernel["store"], { person, office }: OwnerOffice, service: string) {
   const scope = officeKey({ person, peer: person.user, office });
   if (!scope) return;
   const record = store.confirmed(scope, service);
-  if (!record || record.binding.length !== (service === googleCloudService ? 5 : 4)) return;
+  if (
+    !record ||
+    (service === googleCloudService ? record.binding.length < 5 : record.binding.length !== 4)
+  )
+    return;
   const [id, alias, ownerScope, principal, proof] = record.binding;
   if (ownerScope !== store.scopes.existing(person)) return;
   return {
     scope,
     version: record.version,
     proof,
+    computerReads: record.binding[5] === computerConsent,
     connection: { id, alias, scope: ownerScope, principal, service },
   };
 }
 type CloudGuard = Omit<Parameters<typeof forwardCloudRead>[0], "name">;
 interface CloudLease {
-  admission: Pick<OwnerAdmission, "person" | "current" | "onClose">;
+  admission: Pick<OwnerAdmission, "person" | "current"> & Partial<Pick<OwnerAdmission, "onClose">>;
+  beforeSend?(): Promise<boolean>;
   found: NonNullable<ReturnType<typeof ownerRecord>>;
   signal: AbortSignal;
 }
+function currentCloudBinding(store: Kernel["store"], person: Owner, found: CloudLease["found"]) {
+  return (
+    store.current() &&
+    !store.consents.pendingFor(person) &&
+    store.scopes.existing(person) === found.connection.scope &&
+    store.row(found.scope, googleCloudService, "confirmed")?.version === found.version
+  );
+}
+async function verifyCloudConnection(
+  kernel: Kernel,
+  found: CloudLease["found"],
+  signal: AbortSignal,
+) {
+  const { scope, version, proof, connection } = found;
+  const detail = await kernel.intents.connection(
+    connection.id,
+    googleCloudService,
+    connection.scope,
+    signal,
+  );
+  return (
+    detail?.principal === connection.principal &&
+    detail.alias === connection.alias &&
+    !!detail.identity &&
+    kernel.store.marker(scope, googleCloudService, version, "verified-email", detail.identity) ===
+      proof
+  );
+}
 async function withCloudLease<T>(
-  { store, intents, leases, signal, deployment }: Kernel,
+  kernel: Kernel,
   request: CloudLease & ({ kind: "download" } | { kind: "cloud-read"; current(): boolean }),
   forward: (guard: CloudGuard) => Promise<T>,
 ) {
   const service = googleCloudService;
+  const { store, leases, signal, deployment } = kernel;
   const { kind, admission, found } = request;
-  const { scope, version, proof, connection } = found;
-  const { id, alias, scope: ownerScope, principal } = connection;
+  const { scope, connection } = found;
+  const { id, scope: ownerScope, principal } = connection;
   const key = JSON.stringify([scope, service]);
   const controller = new AbortController();
   const lifetime = AbortSignal.any([controller.signal, request.signal, signal]);
@@ -1031,12 +1087,9 @@ async function withCloudLease<T>(
     !lifetime.aborted &&
     admission.current() &&
     (request.kind === "download" || request.current()) &&
-    store.current() &&
-    !store.consents.pendingFor(admission.person) &&
-    store.scopes.existing(admission.person) === ownerScope &&
-    store.row(scope, service, "confirmed")?.version === version;
+    currentCloudBinding(store, admission.person, found);
   let revoke: (() => Promise<void>) | undefined;
-  const detach = admission.onClose(async () => {
+  const detach = admission.onClose?.(async () => {
     controller.abort();
     await revoke?.();
   });
@@ -1048,14 +1101,8 @@ async function withCloudLease<T>(
       current,
       async verify(scopeToCheck, idToCheck) {
         if (scopeToCheck !== ownerScope || idToCheck !== id || !current()) return false;
-        const detail = await intents.connection(id, service, ownerScope, lifetime);
-        return (
-          current() &&
-          detail?.principal === principal &&
-          detail.alias === alias &&
-          !!detail.identity &&
-          store.marker(scope, service, version, "verified-email", detail.identity) === proof
-        );
+        if (!(await verifyCloudConnection(kernel, found, lifetime)) || !current()) return false;
+        return !request.beforeSend || ((await request.beforeSend()) && current());
       },
       trackRevoke(remove) {
         revoke = remove;
@@ -1066,11 +1113,98 @@ async function withCloudLease<T>(
         };
       },
     });
-    if (kind === "cloud-read" && !current()) throw Error("Cloud read retired");
+    if (!current()) throw Error(kind === "cloud-read" ? "Cloud read retired" : "Download retired");
     return result;
   } finally {
     detach?.();
   }
+}
+function grantPeerCheck(computer: ComputerAdmission) {
+  let checking: Promise<boolean> | undefined;
+  return () =>
+    (checking ??= computer.verify().finally(() => {
+      checking = undefined;
+    }));
+}
+function garComputerOwners(kernel: Kernel) {
+  const { options, store, deployment, leases } = kernel;
+  const generations = new Map<string, Pick<GarGrant, "signal" | "current">>();
+  function generation(person: Owner, found: CloudLease["found"]) {
+    const { scope, version } = found;
+    const previous = generations.get(version);
+    if (previous) return previous;
+    const controller = new AbortController();
+    const signal = AbortSignal.any([kernel.signal, controller.signal]);
+    const current = () => !signal.aborted && currentCloudBinding(store, person, found);
+    const lifetime = { signal, current };
+    generations.set(version, lifetime);
+    reserveLease(
+      leases,
+      JSON.stringify([scope, googleCloudService]),
+    )({
+      kind: "download",
+      async revoke() {
+        controller.abort();
+        generations.delete(version);
+      },
+    });
+    return lifetime;
+  }
+  return (projection: object): GarOwner | undefined => {
+    if (kernel.signal.aborted || !deployment.cloudDownloads) return;
+    const computer = options.computerAdmission?.(projection);
+    if (
+      !computer ||
+      computer.person.platform !== "slack" ||
+      store.consents.pendingFor(computer.person)
+    )
+      return;
+    const found = ownerRecord(store, computer, googleCloudService);
+    if (!found?.computerReads) return;
+    const { person } = computer;
+    const { signal, current } = generation(person, found);
+    return {
+      async open(caller) {
+        const verifyPeer = grantPeerCheck(computer);
+        const opening = AbortSignal.any([signal, caller]);
+        const active = () => !opening.aborted && current();
+        if (!active() || !(await verifyPeer()) || !active()) return;
+        if (!(await verifyCloudConnection(kernel, found, opening)) || !active()) return;
+        const roots = await deployment.garRoots(opening);
+        if (!roots.length || !active()) return;
+        return {
+          signal,
+          current,
+          roots,
+          async download(request) {
+            const { method, start, write } = request;
+            const segments = [...request.segments];
+            if (
+              !current() ||
+              segments.length < 4 ||
+              !roots.includes(`https://${segments.slice(0, 3).join("/")}`)
+            )
+              throw Error("Unapproved download");
+            return withCloudLease(
+              kernel,
+              {
+                kind: "download",
+                found,
+                admission: { person, current: () => !signal.aborted },
+                signal: AbortSignal.any([signal, request.signal]),
+                beforeSend: async () =>
+                  (await verifyPeer()) &&
+                  !request.signal.aborted &&
+                  current() &&
+                  (await request.beforeSend()),
+              },
+              (guard) => forwardGarDownload({ ...guard, segments, method, start, write }),
+            );
+          },
+        };
+      },
+    };
+  };
 }
 function cloudAccess(kernel: Kernel) {
   const { options, store, signal, deployment } = kernel;
@@ -1080,39 +1214,12 @@ function cloudAccess(kernel: Kernel) {
     const found = ownerRecord(store, { person, office }, service);
     if (!found) return;
     const { id, alias } = found.connection;
-    return { account: id, generation: found.version, label: alias };
-  }
-  async function downloadCloud(holder: object, request: DownloadRequest) {
-    const admission = options.installAdmission?.(holder);
-    if (
-      !admission ||
-      admission.person.platform !== "slack" ||
-      !admission.current() ||
-      signal.aborted
-    )
-      throw Error("No install admission");
-    const { person, office } = admission;
-    const found = ownerRecord(store, { person, office }, service);
-    if (!found) throw Error("Missing Cloud binding");
-    const artifact = request.segments.at(-1) ?? "";
-    if (
-      found.connection.id !== admission.account ||
-      found.version !== admission.generation ||
-      !(artifact.endsWith(".tgz") || artifact.endsWith(".whl")) ||
-      !admission.allows(request.segments)
-    )
-      throw Error("Unapproved download");
-    return withCloudLease(
-      kernel,
-      { kind: "download", admission, found, signal: request.signal },
-      (guard) =>
-        forwardCloudDownload({
-          ...guard,
-          segments: request.segments,
-          maxBytes: request.maxBytes,
-          write: request.write,
-        }),
-    );
+    return {
+      account: id,
+      generation: found.version,
+      label: alias,
+      computerReads: found.computerReads,
+    };
   }
   async function readCloudRepository(
     work: object,
@@ -1143,10 +1250,10 @@ function cloudAccess(kernel: Kernel) {
     );
   }
   return {
+    garOwnerFor: garComputerOwners(kernel),
     cloudDownloads: deployment.cloudDownloads,
     cloudReads: deployment.cloudReads,
     cloudAccount,
-    downloadCloud,
     readCloudRepository,
   };
 }

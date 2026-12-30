@@ -332,6 +332,18 @@ test.each([
       },
       { action_id: `mikan.${prefix}.cancel`, value: version },
     ]);
+    if (service === "google_cloud") {
+      for (const detail of [
+        "every process",
+        "hooks",
+        "background",
+        "operator-approved",
+        "read",
+        "Unlink",
+        "cached",
+      ])
+        expect(prompt.text).toContain(detail);
+    } else expect(prompt.text).not.toContain("Artifact Registry");
     if (!resume) expect(prompt.text).not.toContain("continue");
     if (service !== "github") expect(prompt.text).not.toContain("GitHub");
     const decide = vi.fn(async (actual: Parameters<typeof slack.delivery>[0]) => {

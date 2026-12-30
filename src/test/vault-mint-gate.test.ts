@@ -1,7 +1,7 @@
 import { isRecord } from "../unknown-values.js";
 import { test, expect, vi } from "vitest";
 import {
-  forwardCloudDownload,
+  forwardGarDownload,
   prepareOpenConnector,
   googleCloudService,
 } from "../vault/connector-binding/transport.js";
@@ -20,6 +20,12 @@ function barrier() {
 }
 const scope = "p2:" + "a".repeat(64),
   id = "account-a";
+const npm = "us-npm.pkg.dev/acme-project/npm";
+const python = "us-python.pkg.dev/acme-project/py";
+const tarball = `${npm}/a/-/a-1.tgz`;
+const wheel = `${python}/files/a-1.0.0-py3-none-any.whl`;
+const simple = `${python}/simple/my-lib/`;
+const scoped = `${npm}/@bound%2fname`;
 const policy = {
   scope,
   allowConnect: false,
@@ -36,7 +42,8 @@ async function setup(format = "binary") {
     get: 0,
     del: 0,
     status: 200,
-    expectedPath: "files/a.tgz",
+    expectedPath: tarball,
+    bodyMiB: 0,
     headers: new Headers({ "content-type": "application/octet-stream" }),
     live: true,
     lost: false,
@@ -65,8 +72,18 @@ async function setup(format = "binary") {
             : {
                 "/v1/download/{service}/{connection}/{path}": {
                   get: {
+                    parameters:
+                      format === "unpinned"
+                        ? []
+                        : [{ in: "header", name: "X-OO-Connector-Expected-Account" }],
                     responses: {
-                      200: { content: { "application/octet-stream": { schema: { format } } } },
+                      200: {
+                        content: {
+                          "application/octet-stream": {
+                            schema: { format: format === "unpinned" ? "binary" : format },
+                          },
+                        },
+                      },
                     },
                   },
                 },
@@ -97,6 +114,7 @@ async function setup(format = "binary") {
         path !== "/v1/download/google_cloud/account-a/" + state.expectedPath ||
         init?.method !== "GET" ||
         init.redirect !== "manual" ||
+        new Headers(init.headers).get("X-OO-Connector-Expected-Account") !== "alice" ||
         new Headers(init.headers).get("authorization") !== expectedAuth
       )
         throw Error("bad request");
@@ -108,6 +126,12 @@ async function setup(format = "binary") {
       return new Response(
         new ReadableStream({
           start(c) {
+            if (state.bodyMiB) {
+              const chunk = new Uint8Array(1024 * 1024);
+              for (let i = 0; i < state.bodyMiB; i++) c.enqueue(chunk);
+              c.close();
+              return;
+            }
             c.enqueue(Uint8Array.of(1));
             if (!state.hold) {
               c.enqueue(Uint8Array.of(2));
@@ -132,11 +156,12 @@ async function setup(format = "binary") {
   };
   const deployment = await prepareOpenConnector(config);
   const chunks: number[] = [];
-  const options: Parameters<typeof forwardCloudDownload>[0] = {
+  const options: Parameters<typeof forwardGarDownload>[0] = {
     deployment,
-    connection: { scope, id, service: googleCloudService },
-    segments: ["files", "a.tgz"],
-    maxBytes: 128,
+    connection: { scope, id, service: googleCloudService, principal: "alice" },
+    segments: tarball.split("/"),
+    method: "GET",
+    start() {},
     signal: controller.signal,
     current: () => state.live,
     verify: async (s, i) => state.verified && s === scope && i === id,
@@ -155,7 +180,7 @@ async function setup(format = "binary") {
     chunks,
     config,
     deployment,
-    run: () => forwardCloudDownload(options),
+    run: () => forwardGarDownload(options),
     controller,
     revoke: () => revoke(),
     cancelled: () => cancelled,
@@ -171,7 +196,7 @@ test("exact isolated grant and normal cleanup", async () => {
   expect(f.chunks).toEqual([1, 2]);
   expect(f.state).toMatchObject({ mint: 1, get: 1, del: 1 });
 });
-test.each(["old", "text"])("unsupported spec %s never mints", async (kind) => {
+test.each(["old", "text", "unpinned"])("unsupported spec %s never mints", async (kind) => {
   const f = await setup(kind);
   expect(f.deployment.cloudDownloads).toBe(false);
   expect((await setup()).deployment.cloudDownloads).toBe(true);
@@ -189,13 +214,13 @@ test("unverified, malformed, retired and traversal never mint", async () => {
     { scope, id: "other" },
   ])
     await expect(
-      forwardCloudDownload({
+      forwardGarDownload({
         ...f.options,
-        connection: { ...connection, service: googleCloudService },
+        connection: { ...f.options.connection, ...connection },
       }),
     ).rejects.toThrow();
   for (const p of ["..", "%2f", "//host", "file?q", ""])
-    await expect(forwardCloudDownload({ ...f.options, segments: [p] })).rejects.toThrow();
+    await expect(forwardGarDownload({ ...f.options, segments: [p] })).rejects.toThrow();
   f.state.live = false;
   await expect(f.run()).rejects.toThrow();
   expect(f.state.mint).toBe(0);
@@ -219,7 +244,8 @@ test.each([
 test.each([302, 401, 403, 404, 429, 503])("reject %i once without delivery", async (status) => {
   const f = await setup();
   f.state.status = status;
-  await expect(f.run()).rejects.toThrow();
+  if (status >= 400) expect(await f.run()).toBe(status);
+  else await expect(f.run()).rejects.toThrow();
   expect(f.chunks.length).toBe(0);
   expect(f.state).toMatchObject({ mint: 1, del: 1, get: 1 });
 });
@@ -305,6 +331,7 @@ test("revoke stops a backpressured sink before it commits a chunk", async () => 
 test.each([
   ["content-type", "text/html", 0],
   ["content-encoding", "gzip", 0],
+  ["content-range", "bytes 0-1/10", 0],
   ["content-length", "99", 2],
   ["content-length", "1", 1],
   ["content-length", "0", 0],
@@ -324,21 +351,24 @@ test("accept an exact declared length", async () => {
   expect(f.chunks).toEqual([1, 2]);
 });
 test.each([
-  ["files/a.tgz", "application/gzip", true],
-  ["files/a.tgz", "application/x-gzip", true],
-  ["files/a.tgz", "application/zip", false],
-  ["files/a.tgz", "application/gzip; charset=binary", false],
-  ["files/a-1.0.0-py3-none-any.whl", "application/zip", true],
-  ["files/a-1.0.0-py3-none-any.whl", "application/gzip", false],
-  ["project/repo/simple/my-lib/", "text/html", false],
-  ["project/repo/@bound%2fname", "application/json", false],
+  [tarball, "application/gzip", true],
+  [tarball, "application/x-gzip", true],
+  [tarball, "application/zip", false],
+  [tarball, "application/gzip; charset=binary", false],
+  [wheel, "application/zip", true],
+  [wheel, "application/gzip", false],
+  [simple, "text/html", true],
+  [simple, "application/vnd.pypi.simple.v1+html", true],
+  [simple, "application/json", false],
+  [scoped, "application/json", true],
+  [scoped, "text/html", false],
 ] as const)(
   "%s as %s is delivered only for its own artifact type",
   async (path, type, delivered) => {
     const f = await setup();
     f.state.expectedPath = path;
-    f.state.headers.set("content-type", type);
-    const transfer = forwardCloudDownload({ ...f.options, segments: path.split("/") });
+    f.state.headers.set("x-oo-connector-content-type", type);
+    const transfer = forwardGarDownload({ ...f.options, segments: path.split("/") });
     if (delivered) await transfer;
     else await expect(transfer).rejects.toThrow("Download rejected");
     expect(f.chunks).toEqual(delivered ? [1, 2] : []);
@@ -346,20 +376,32 @@ test.each([
   },
 );
 
-test.each([0, -1, 1.5, Infinity, NaN])(
-  "invalid byte budget %s fails before mint",
-  async (maxBytes) => {
-    const f = await setup();
-    await expect(forwardCloudDownload({ ...f.options, maxBytes })).rejects.toThrow();
-    expect(f.state.mint).toBe(0);
-  },
-);
-test.each([true, false])("limits bytes with declared length: %s", async (declared) => {
+test.each([
+  [tarball, 64],
+  [wheel, 64],
+  [simple, 8],
+  [scoped, 8],
+] as const)("limits declared and streamed bytes of %s to %i MiB", async (path, limit) => {
   const f = await setup();
-  if (declared) f.state.headers.set("content-length", "2");
-  await expect(forwardCloudDownload({ ...f.options, maxBytes: 1 })).rejects.toThrow();
-  expect(f.chunks).toEqual(declared ? [] : [1]);
-  expect(f.state.del).toBe(1);
+  f.state.expectedPath = path;
+  f.options.segments = path.split("/");
+  if (path === simple || path === scoped)
+    f.state.headers.set(
+      "x-oo-connector-content-type",
+      path === simple ? "text/html" : "application/json",
+    );
+  f.state.bodyMiB = limit + 1;
+  let bytes = 0;
+  f.options.write = async (chunk) => {
+    bytes += chunk.byteLength;
+  };
+  f.state.headers.set("content-length", String((limit + 1) * 1024 * 1024));
+  await expect(f.run()).rejects.toThrow("Download rejected");
+  expect(bytes).toBe(0);
+  f.state.headers.delete("content-length");
+  await expect(f.run()).rejects.toThrow("Oversized download");
+  expect(bytes).toBe(limit * 1024 * 1024);
+  expect(f.state.del).toBe(2);
 });
 test("stall while waiting for the next chunk cancels the stream and retires the grant", async () => {
   const f = await setup();
@@ -399,17 +441,20 @@ test("active transfers can take more than two minutes without expiring", async (
   }
 });
 
-test.each([
-  "project/repo/@bound%2fname",
-  "project/repo/@bound%2Fname",
-  "project/repo/simple/my-lib/",
-])("preserves the original package request %s", async (path) => {
-  const f = await setup();
-  f.state.expectedPath = path;
-  await forwardCloudDownload({ ...f.options, segments: path.split("/") });
-  expect(f.chunks).toEqual([1, 2]);
-  expect(f.state.del).toBe(1);
-});
+test.each([scoped, scoped.replace("%2f", "%2F"), simple])(
+  "preserves the original package request %s",
+  async (path) => {
+    const f = await setup();
+    f.state.expectedPath = path;
+    f.state.headers.set(
+      "x-oo-connector-content-type",
+      path === simple ? "text/html" : "application/json",
+    );
+    await forwardGarDownload({ ...f.options, segments: path.split("/") });
+    expect(f.chunks).toEqual([1, 2]);
+    expect(f.state.del).toBe(1);
+  },
+);
 test.each([
   "project/repo/@bound%252fname",
   "project/repo/@bound%2f..",
@@ -439,7 +484,7 @@ test.each([
   "project/simple/repo/name/",
 ])("denies ambiguous package request %s before mint", async (path) => {
   const f = await setup();
-  await expect(forwardCloudDownload({ ...f.options, segments: path.split("/") })).rejects.toThrow();
+  await expect(forwardGarDownload({ ...f.options, segments: path.split("/") })).rejects.toThrow();
   expect(f.state.mint).toBe(0);
 });
 

@@ -27,7 +27,7 @@ function artifact(url, request) {
   if (
     !entry ||
     url.search ||
-    request.method !== "GET" ||
+    (request.method !== "GET" && request.method !== "HEAD") ||
     request.headers.get("authorization") !== "Bearer " + access ||
     request.headers.has("cookie")
   )
@@ -39,6 +39,8 @@ function artifact(url, request) {
     return new Response("<html>sign in</html>", { headers: { "content-type": "text/html" } });
   const bytes = readFileSync(join(root, "artifacts", entry.file));
   const declared = bytes.length + (mode === "truncate" ? 1 : 0);
+  const headers = { "content-type": entry.type, "content-length": String(declared) };
+  if (request.method === "HEAD") return new Response(null, { headers });
   const held = mode === "hold";
   const body = new ReadableStream({
     async start(controller) {
@@ -54,9 +56,7 @@ function artifact(url, request) {
       stats.cancelled++;
     },
   });
-  return new Response(body, {
-    headers: { "content-type": entry.type, "content-length": String(declared) },
-  });
+  return new Response(body, { headers });
 }
 globalThis.fetch = async (input, init) => {
   const request = new Request(input, init);
@@ -107,7 +107,16 @@ const runtime = await createConnectorRuntime({
   assets: { catalogDir: join(root, "catalog"), migrationDirectory: join(checkout, "migrations") },
 });
 const server = serve({
-  fetch: (request) => runtime.fetch(request),
+  fetch(request, { outgoing }) {
+    if (
+      /^\/v1\/(read|download)\/google_cloud\//.test(new URL(request.url).pathname) &&
+      request.headers.get("X-OO-Connector-Expected-Account") !== account.sub
+    )
+      stats.unexpected++;
+    return runtime.fetch(request, () => {
+      outgoing.destroy();
+    });
+  },
   hostname: "127.0.0.1",
   port: 0,
 });

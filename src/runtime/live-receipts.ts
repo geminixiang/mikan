@@ -46,7 +46,7 @@ function ownerButtonTool(run: ReceiptRun, engine: PersonalInvocation): ToolRegis
     engine.wrap({
       name: "owner_button",
       description:
-        "Ask for a one-time reply in this DM. A verified tap starts a new turn with the action ID as input. This is not a sign-in link or an installer approval.",
+        "Ask for a one-time reply in this DM. A verified tap starts a new turn with the action ID as input. This is not a sign-in link.",
       parameters: ownerButtonSchema,
       execute: async (args) => {
         const task = engine.currentTask(),
@@ -313,83 +313,12 @@ export function admittedOwnerWork(journal: Journal, candidate: object) {
     },
   };
 }
-const proposalSchema = Type.Object(
-  {
-    manager: Type.Union([Type.Literal("npm"), Type.Literal("uv")]),
-    directory: Type.String({
-      maxLength: 160,
-      pattern: "^(?:[.]|[a-zA-Z0-9_][a-zA-Z0-9_.-]*(?:/[a-zA-Z0-9_][a-zA-Z0-9_.-]*)*)$",
-    }),
-    source: Type.Optional(Type.String({ maxLength: 200 })),
-  },
-  { additionalProperties: false },
-);
-function installProposal(
-  run: ReceiptRun,
-  receipt: ActiveReceipt,
-  engine: PersonalInvocation,
-): ToolRegistration[] {
-  const { prepareInstallOffer, computer } = receipt;
-  if (
-    !prepareInstallOffer ||
-    !computer ||
-    !receipt.liveOffice ||
-    run.platform !== "slack" ||
-    run.recovered ||
-    run.fileInputOnly
-  )
-    return [];
-  return [
-    engine.wrap({
-      name: "propose_install",
-      description: [
-        "For private Google Artifact Registry packages, request DM owner approval here instead of running uv sync, uv sync --locked or npm ci in bash. Requires a linked Google Cloud account and one operator-approved repository.",
-        "Use manager=uv for pyproject.toml + uv.lock (locked wheels, no project install) or npm for package.json + package-lock.json (no scripts). Set directory relative to the workspace root, e.g. scratch/app or .",
-        "Normally omit source to detect it from the lock. Otherwise give the exact HTTPS root, e.g. https://us-central1-python.pkg.dev/project/repository (no /simple) or https://us-central1-npm.pkg.dev/project/repository.",
-        "First install only. Never delete .venv or node_modules. Use a clean project directory or ask permission before moving .venv aside. A proposal is not an install; wait for the host result.",
-      ].join(" "),
-      parameters: proposalSchema,
-      async execute(args, _api, context) {
-        const task = engine.currentTask();
-        const current = await verifyWorkInvocation(engine, run);
-        const active = () =>
-          !!current?.() && !context.abortSignal?.aborted && !receipt.retired.aborted;
-        if (task === undefined || !active() || !Value.Check(proposalSchema, args))
-          throw Error("Invalid install proposal");
-        const intent = Object.freeze({
-          manager: args.manager,
-          directory: args.directory,
-          source: args.source ?? "",
-        });
-        if (
-          !(await computer.verify()) ||
-          !active() ||
-          receipt.prepareInstallOffer !== prepareInstallOffer
-        )
-          throw Error("Inactive proposal");
-        const post = prepareInstallOffer(
-          intent,
-          active,
-          receipt.journal.ownsPrivateWork.bind(receipt.journal, run.workId),
-        );
-        receipt.prepareInstallOffer = undefined;
-        const text = await registerOnce(
-          run,
-          task,
-          JSON.stringify(["propose_install", intent]),
-          async () => {
-            await post();
-            return "Confirmation requested; not installed.";
-          },
-        );
-        return textToolResult(text);
-      },
-    }),
-  ];
-}
 interface RepositoryReader {
   cloudReads: boolean;
-  cloudAccount(person: Person, office: string): { generation: string } | undefined;
+  cloudAccount(
+    person: Person,
+    office: string,
+  ): { generation: string; computerReads: boolean } | undefined;
   readCloudRepository(
     work: object,
     name: string,
@@ -429,7 +358,7 @@ export function cloudReadTools(
     engine.wrap({
       name: "describe_gar_repository",
       description:
-        "Read the name and format of one operator-approved npm or Python repository in Google Artifact Registry using the linked account in this DM. Supply its resource name, e.g. projects/acme-lab/locations/us-central1/repositories/tools. This does not grant package access.",
+        "Read the name and format of one operator-approved npm or Python repository in Google Artifact Registry using the linked account in this DM. Supply its resource name, e.g. projects/acme-lab/locations/us-central1/repositories/tools. This lookup is not required for installation and does not grant package access.",
       parameters: repositorySchema,
       async execute(args, _api, context) {
         if (!Value.Check(repositorySchema, args) || !isGarRepositoryName(args.name))
@@ -474,19 +403,23 @@ export function cloudContext(
     !receipt.current()
   )
     return;
-  const linked = !!vault?.cloudAccount(run.owner, receipt.liveOffice);
+  const account = vault?.cloudAccount(run.owner, receipt.liveOffice);
+  const linked = account?.computerReads;
   const login = tools.some((t) => t.name === "request_login");
-  const install = tools.some((t) => t.name === "propose_install");
   const status = !vault
     ? "unavailable"
     : linked
-      ? "linked (repository IAM not checked)"
-      : "no confirmed link available";
+      ? "linked (repository IAM not checked). Linking does not guarantee package access. On managed Artifact Registry hosts, Mikan only allows reads under operator-approved paths"
+      : account
+        ? login
+          ? "NOT connected for package access. The old login covers repository descriptions only; computer access needs confirmation. For private packages call request_login with service=google_cloud now, not uv or npm"
+          : "computer access needs confirmation"
+        : "no confirmed link available";
   return [
-    `Current private Slack DM. GitHub: ${vault?.loginState(run, "github") ?? "unavailable"} (host binding, not repository permissions). Google Cloud: ${status}. Installer: propose_install ${install ? (linked ? "available" : "requires a confirmed link") : "unavailable"}.`,
+    `Current private Slack DM. GitHub: ${vault?.loginState(run, "github") ?? "unavailable"} (host binding, not repository permissions). Google Cloud: ${status}.`,
     "Host credentials are not available through gcloud auth list, ADC, shell commands or MCP list_connections. Empty results and 401s do not indicate a missing host login.",
     !linked && vault && login
-      ? "If the project needs private GAR packages, call request_login with service=google_cloud before propose_install or any install command. After Google Cloud confirmation the owner must reply here to continue. This does not apply to GitHub confirmation."
+      ? "If the project needs private GAR packages, call request_login with service=google_cloud before installing. After Google Cloud confirmation the owner must reply here to continue. This does not apply to GitHub confirmation."
       : "",
   ]
     .filter(Boolean)
@@ -508,7 +441,6 @@ export function admittedWorkTools(
     if (!admission || admission.journal !== journal || !run.current()) return [];
     const occurrence = admission.reportOrigin;
     return ownerButtonTool(run, engine).concat(
-      installProposal(run, admission, engine),
       registeredWorkTools(run, admission.work, engine, handles, {
         openJobs,
         cloudOnly: admission.cloudOnly,
@@ -538,7 +470,6 @@ interface AdmittedReceipt extends ReceiptContext {
   unconfirmed?: string;
   failureFallback?: string;
   githubOrigin?: string;
-  prepareInstallOffer?: LiveDelivery["prepareInstallOffer"];
   directMessage?: boolean;
   authorized?: () => boolean;
   offerLogin?: LiveDelivery["offerLogin"];
@@ -779,8 +710,6 @@ function activeReceipt(
     retired,
     reportOrigin: receipt.directMessage ? work.anchor.occurrenceId : receipt.githubOrigin,
     cloudOnly: !!receipt.githubOrigin,
-    prepareInstallOffer:
-      receipt.directMessage || receipt.githubOrigin ? receipt.prepareInstallOffer : undefined,
     liveOffice:
       receipt.directMessage || (receipt.githubOrigin && receipt.offerLogin)
         ? work.anchor.privateOfficeId
@@ -978,12 +907,7 @@ async function admitDmInput(
     return;
   }
   if (staged && !staged.finishAttachments(input.attachments)) return;
-  return {
-    work,
-    input,
-    prepareInstallOffer:
-      hasAttachments || input.attachments.length ? undefined : delivery.prepareInstallOffer,
-  };
+  return { work, input };
 }
 export function mountLiveReceipts<H, C>(options: LiveReceiptOptions<H, C>) {
   const { source, journal, attestDM, bindAdmission, persistenceFor } = options;
@@ -1194,9 +1118,9 @@ async function dispatchRegistered(dispatch: RegisteredDispatch) {
     if (work.settle(unconfirmed) && unconfirmed) await outbox.send(work.replyId);
     return;
   }
-  const setup =
+  const offerLogin =
     github && registered && !recovered && native.platform === "slack"
-      ? bound.githubSetup
+      ? bound.offerCloudLogin
       : undefined;
   if (github && registered && recovered && !work.hasEngine()) recovered = false;
   return finishExecution({
@@ -1206,8 +1130,7 @@ async function dispatchRegistered(dispatch: RegisteredDispatch) {
     recovered,
     authorized: () => authorized() === true,
     githubOrigin: github ? registered?.occurrence : undefined,
-    offerLogin: setup?.offerLogin,
-    prepareInstallOffer: setup?.prepareInstallOffer,
+    offerLogin,
     input: { text: recovered ? "" : registered!.text, attachments: [] },
     unconfirmed,
     failureFallback: recovered

@@ -14,7 +14,9 @@ description: 了解 mikan 如何连接平台适配器、对话办公室、会话
 
 ## 哪些数据会保留？
 
-每个 Office 有一个主[会话](/zh-cn/sessions/)和一台持久计算机。话题共享文件，不自动同步所有聊天记录。只有经过验证的私信话题能从已确认的回复处分支。每次非个人周期[通知](/zh-cn/events/)使用新会话。后台任务与批准的私有依赖安装使用临时容器。 GitHub 代码审查话题沿用该 PR 的会话。
+每个 Office 有一个主[会话](/zh-cn/sessions/)和一台持久计算机。话题共享文件，不自动同步所有聊天记录。只有经过验证的私信话题能从已确认的回复处分支。每次非个人周期[通知](/zh-cn/events/)使用新会话。`start_job` 在临时容器中运行命令。GitHub 代码审查话题沿用该 PR 的会话。
+
+在经过身份验证的 Slack 私信中，`uv` 和 `npm` 直接在存放项目的那台计算机上运行。关联 Google Cloud 以访问 [Artifact Registry](/zh-cn/sandbox/vault/#artifact-registry) 后，只要关联还有效，这台计算机上的所有进程（包括构建钩子和后台进程）都能从管理员允许的仓库读取软件包。Google OAuth 令牌不会传给这台计算机。
 
 `/workspace` 可读写，不挂载其他 Office。`/shared` 下只提供只读共享记忆和技能。配置、会话记录与托管凭证留在主机上。使用 `mikan office list` 查询 Office，备份时一起保存主机状态和工作文件。
 

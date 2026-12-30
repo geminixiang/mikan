@@ -18,7 +18,7 @@ export class ActorExecutionResolver {
   constructor(
     private provisioner:
       | (Pick<DockerContainerManager, "provision" | "markUsed"> &
-          Partial<Pick<DockerContainerManager, "engine" | "retain" | "bindGithubEnv">>)
+          Partial<Pick<DockerContainerManager, "engine" | "retain" | "bindGithubEnv" | "garEnv">>)
       | undefined,
     private readonly recordReadiness?: (
       platform: string,
@@ -137,7 +137,11 @@ export class ActorExecutionResolver {
       engine: this.provisioner?.engine,
       container,
       cwd: plan.roots.runtimeWorkspaceRoot,
-      guestEnv: async () => guestEnv?.(),
+      guestEnv: async () => {
+        const github = await guestEnv?.();
+        const gar = this.provisioner?.garEnv?.(key);
+        return gar ? { ...github, ...gar } : github;
+      },
       ensureReady: provision,
       markUsed: () => {
         read();

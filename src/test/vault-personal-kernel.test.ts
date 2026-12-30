@@ -1,3 +1,5 @@
+import { createHmac } from "node:crypto";
+import type { GarDownload, GarGrant } from "../vault/types.js";
 import { isRecord } from "../unknown-values.js";
 import { connectOwnerMcp } from "../harness/mcp.js";
 import { runTestTool } from "./tool-api.js";
@@ -13,7 +15,10 @@ import { openInstallationSigningKey } from "../vault/signing-key.js";
 import { privateReceiptFixture } from "./fixtures/vault-private-receipt.js";
 
 import { enrollmentNoticeDelivery } from "../runtime/reply-outbox.js";
-import { githubComputerBindings } from "../vault/github-computer-bindings.js";
+import {
+  githubComputerBindings,
+  type ComputerAdmission,
+} from "../vault/github-computer-bindings.js";
 
 type ComputerGrant = NonNullable<
   Awaited<
@@ -31,6 +36,8 @@ function barrier() {
 }
 
 const repository = "projects/acme-project/locations/us-central1/repositories/packages";
+const npmRoot = "https://us-npm.pkg.dev/acme-project/npm";
+const pyRoot = "https://us-python.pkg.dev/acme-project/py";
 const cloudSpec = {
   "/v1/read/{service}/{connection}/{path}": {
     get: {
@@ -39,6 +46,7 @@ const cloudSpec = {
   },
   "/v1/download/{service}/{connection}/{path}": {
     get: {
+      parameters: [{ in: "header", name: "X-OO-Connector-Expected-Account" }],
       responses: {
         200: { content: { "application/octet-stream": { schema: { format: "binary" } } } },
       },
@@ -92,7 +100,7 @@ async function fixture(
   at?: { stateDir: string; signingKey: Uint8Array; accounts?: Map<string, FixtureAccount> },
   family = "sentry",
   question?: string,
-  mode?: "interactive",
+  mode?: "interactive" | "telegram",
   schemas: object | null = {
     RuntimeTokenCreateRequest: { properties: { expectedAccounts: { type: "array" } } },
     RuntimeTokenSummary: { properties: { expectedAccounts: { type: "array" } } },
@@ -112,6 +120,7 @@ async function fixture(
   if (!at) onTestFinished(() => rmSync(stateDir, { recursive: true, force: true }));
   const oc = openConnectorFixture();
   const download = vi.fn(cloudReply);
+  const gar = { roots: `${npmRoot}\r\n ${pyRoot} \n${npmRoot}`, sent: [] as string[] };
   const reads: (string | null)[] = [];
   const submitted = barrier();
   const release = barrier();
@@ -166,6 +175,7 @@ async function fixture(
           service,
           configured: disabled !== "client",
           missingFields: [],
+          extra: { garRepositories: gar.roots, garReadRepositories: npmRoot + "-read" },
           oauthSource: { mode: "local" },
         })),
       );
@@ -183,8 +193,13 @@ async function fixture(
         format: account.id === ownerA.id ? "NPM" : "PYTHON",
       });
     }
-    if (path === `/v1/download/google_cloud/${ownerA.id}/files/a.tgz` && init?.method === "GET")
+    if (path.startsWith(`/v1/download/google_cloud/${ownerA.id}/`)) {
+      const expected = new Headers(init?.headers).get("X-OO-Connector-Expected-Account");
+      gar.sent.push(`${init?.method} ${path}`);
+      if (expected !== accounts.get(ownerA.id)?.providerAccountId)
+        return new Response(null, { status: 403 });
       return download();
+    }
     if (init?.method === "DELETE" && !path.startsWith("/api/runtime-tokens/"))
       nonTokenDeletes.push(path);
     if (holdSelection && ["/v1/connections", "/v1/apps"].includes(path) && init?.method === "GET") {
@@ -317,12 +332,13 @@ async function fixture(
   const receipt = await privateReceiptFixture(
     at ? mkdtempSync(join(stateDir, "receipt-")) : stateDir,
     question,
-    mode ? { office: "DM-one" } : undefined,
+    mode === "interactive" ? { office: "DM-one" } : undefined,
   );
-  const person = { platform: "slack", installation: "acme", user: "one" };
+  const platform = mode === "telegram" ? "telegram" : "slack";
+  const person = { platform, installation: "acme", user: "one" };
   const actual = {};
   const work = receipt.actual;
-  let office = mode ? "DM-one" : "dm-one";
+  let office = mode === "interactive" ? "DM-one" : "dm-one";
   let kind = "direct";
   let origin = "own_message";
   let command = "enroll";
@@ -349,27 +365,26 @@ async function fixture(
   const commandAdmitted = barrier();
   let receive!: (handle: object) => Promise<string | undefined>;
   let ownerAdmission = (candidate: object) => admittedOwnerWork(receipt.journal, candidate);
-  type InstallGrant = NonNullable<
-    ReturnType<NonNullable<Parameters<typeof mountPersonalVault>[0]["installAdmission"]>>
-  >;
-  const installs = new WeakMap<object, InstallGrant>();
+  const projections = new WeakMap<object, ComputerAdmission>();
   const k = await mountPersonalVault({
-    installAdmission: (holder) => installs.get(holder),
-    ownerAdmission: (candidate) => ownerAdmission?.(candidate),
+    ownerAdmission(candidate) {
+      const admission = ownerAdmission(candidate);
+      return mode === "telegram" && admission ? { ...admission, person } : admission;
+    },
     readLoginDecision: receipt.github.read,
     issuerIdentity: "fixture-issuer",
     computerAdmission: (projection) =>
       projection === actual
         ? { person: { ...person }, office, verify: async () => matched }
-        : undefined,
+        : projections.get(projection),
     issueLinkToken: issueTestLink,
     ...config,
     connectNotices: enrollmentNoticeDelivery(
-      mode
+      mode === "interactive"
         ? [receipt.github.recovery]
         : [
             {
-              platform: "slack",
+              platform,
               installation: "acme",
               locate: async (dm) => ({
                 peer: dm.slice(3),
@@ -410,30 +425,7 @@ async function fixture(
   };
   return {
     close,
-    install(change: Partial<InstallGrant> = {}) {
-      const account = k.cloudAccount({ ...person }, office);
-      if (!account) throw Error("No confirmed Cloud account");
-      const closers = new Set<() => Promise<void>>();
-      const holder = {};
-      installs.set(holder, {
-        person: { ...person },
-        office,
-        account: account.account,
-        generation: account.generation,
-        allows: () => true,
-        current: () => true,
-        onClose(retire) {
-          closers.add(retire);
-          return () => closers.delete(retire);
-        },
-        ...change,
-      });
-      return {
-        holder,
-        account,
-        close: () => Promise.all([...closers].map((retire) => retire())),
-      };
-    },
+    cloudAccount: () => k.cloudAccount(person, office),
     github: receipt.github,
     vault: k,
     currentPrompt: () => cloudContext(work, receipt.journal, [], k),
@@ -465,6 +457,13 @@ async function fixture(
         oc.accounts[i] = { ...account, alias: "shared" };
     },
     computer: () => k.githubOwnerFor(actual),
+    gar,
+    garOwner(verify?: ComputerAdmission["verify"]) {
+      if (!verify) return k.garOwnerFor(actual);
+      const projection = {};
+      projections.set(projection, { person: { ...person }, office, verify });
+      return k.garOwnerFor(projection);
+    },
     dueFires: receipt.journal.acceptDueFires,
     postedButtons: receipt.postedButtons,
     prompts: receipt.prompts,
@@ -650,11 +649,19 @@ test.each([
 async function cloudFixture() {
   const f = await fixture(undefined, undefined, undefined, "google_cloud");
   const bytes: number[] = [];
-  const read = async (holder?: object, afterWrite?: () => Promise<void>, path = "files/a.tgz") =>
-    f.vault.downloadCloud(holder ?? f.install().holder, {
-      segments: path.split("/"),
-      signal: new AbortController().signal,
-      maxBytes: 2,
+  const open = async () => {
+    const grant = await f.garOwner()?.open(new AbortController().signal);
+    if (!grant) throw Error("No confirmed GAR grant");
+    return grant;
+  };
+  const read = async (
+    grant?: GarGrant,
+    afterWrite?: () => Promise<void>,
+    signal = new AbortController().signal,
+  ) =>
+    (grant ?? (await open())).download({
+      ...garRequest(npmRoot + "/pkg/-/pkg-1.tgz"),
+      signal,
       async write(chunk) {
         bytes.push(...chunk);
         await afterWrite?.();
@@ -677,8 +684,309 @@ async function cloudFixture() {
     await first.promise;
     return { done, release: resume.resolve };
   }
-  return { ...f, bytes, read, account, parkWriter };
+  return { ...f, bytes, open, read, account, parkWriter };
 }
+
+function garRequest(resource: string) {
+  return {
+    segments: resource.slice("https://".length).split("/"),
+    signal: new AbortController().signal,
+    method: "GET",
+    beforeSend: vi.fn(async () => true),
+    start: vi.fn<GarDownload["start"]>(),
+    write: vi.fn<GarDownload["write"]>(async () => {}),
+  } satisfies GarDownload;
+}
+function garReply(type?: string, length = 2, head = false) {
+  const headers = new Headers({
+    "content-type": "application/octet-stream",
+    "content-length": String(length),
+  });
+  if (type) headers.set("X-OO-Connector-Content-Type", type);
+  return new Response(head ? null : Uint8Array.of(1, 2), { headers });
+}
+async function restorePriorConsent(stateDir: string, phase: "confirmed" | "confirmation") {
+  const { endpoint } = await import("./fixtures/open-connector/dispatch.js");
+  const db = new DatabaseSync(join(stateDir, "personal-vault.sqlite"));
+  try {
+    const row = db
+      .prepare(
+        "SELECT scope,version,body FROM generations JOIN families USING(version) WHERE family='google_cloud' AND phase=?",
+      )
+      .get(phase)!;
+    const data = JSON.parse(String(row.body));
+    if (phase === "confirmation") delete data.garComputer;
+    const body = JSON.stringify(phase === "confirmed" ? data.slice(0, 5) : data);
+    const payload = [
+      "v2",
+      "fixture-issuer",
+      endpoint,
+      row.scope,
+      "google_cloud",
+      row.version,
+      phase,
+      body,
+    ];
+    const marker =
+      "v2." +
+      createHmac("sha256", Buffer.alloc(32, 7)).update(JSON.stringify(payload)).digest("base64url");
+    db.prepare("UPDATE families SET body=?,marker=? WHERE version=?").run(
+      body,
+      marker,
+      String(row.version),
+    );
+  } finally {
+    db.close();
+  }
+}
+test("a signed pre-computer Cloud link keeps metadata access but requires fresh DM consent for downloads", async () => {
+  const f = await cloudFixture();
+  await f.enroll();
+  await restorePriorConsent(f.stateDir, "confirmed");
+  expect(f.garOwner()).toBeUndefined();
+  expect(f.cloudAccount()).toMatchObject({ account: "account-a", computerReads: false });
+  expect(
+    await f.vault.readCloudRepository(f.work, repository, new AbortController().signal, () => true),
+  ).toEqual({ name: repository, format: "NPM" });
+  expect(f.vault.loginState(f.work, "google_cloud")).not.toBe("linked");
+  expect(await f.vault.requestLogin(f.work, "google_cloud")).toContain("button sent");
+  expect(f.garOwner()).toBeUndefined();
+  expect((await loginPage(f).submit()).status).toBe(303);
+  f.advance(2000);
+  await f.poll();
+  await f.confirm();
+  expect(f.cloudAccount()?.computerReads).toBe(true);
+  await f.read();
+  expect(f.bytes).toEqual([1, 2]);
+});
+test("a signed pre-computer Slack Cloud confirmation cannot grant access, and a new login need not wait for expiry", async () => {
+  const f = await cloudFixture();
+  await f.enroll(false);
+  await restorePriorConsent(f.stateDir, "confirmation");
+  expect(await f.confirm()).toContain("/pi-login google_cloud");
+  expect(f.cloudAccount()).toBeUndefined();
+  expect(f.garOwner()).toBeUndefined();
+  expect(await f.vault.requestLogin(f.work, "google_cloud")).toContain("button sent");
+});
+
+test("a Telegram Cloud login remains linked without Slack computer consent or a new login offer", async () => {
+  const f = await fixture(undefined, undefined, undefined, "google_cloud", undefined, "telegram");
+  await f.enroll(false);
+  expect(f.notices.at(-1)).not.toContain("DM computer");
+  expect(f.vault.loginState(f.work, "google_cloud")).toBe("waiting for account confirmation");
+  await f.confirm();
+  expect(f.vault.loginState(f.work, "google_cloud")).toBe("linked");
+  expect(f.cloudAccount()).toMatchObject({ account: "account-a", computerReads: false });
+  expect(f.garOwner()).toBeUndefined();
+  await expect(f.vault.requestLogin(f.work, "google_cloud")).rejects.toThrow(
+    "No verified Slack login request",
+  );
+  expect(f.prompts).toHaveLength(0);
+});
+
+test("only the verified Slack computer can open a confirmed GAR generation with the local download roots", async () => {
+  const f = await cloudFixture();
+  await f.enroll(false);
+  expect(f.garOwner()).toBeUndefined();
+  expect(f.notices.at(-1)).toContain("every process on this DM computer");
+  expect(f.notices.at(-1)).toContain("Cached packages may remain after you unlink");
+  await f.confirm();
+  expect(f.vault.garOwnerFor(f.work)).toBeUndefined();
+  const owner = f.garOwner()!;
+  const signal = new AbortController().signal;
+  const grant = (await owner.open(signal))!;
+  expect(grant.roots).toEqual([npmRoot, pyRoot]);
+  for (const path of [
+    npmRoot + "-read/pkg",
+    npmRoot + "/../pkg",
+    npmRoot + "/@bound%252fname",
+    pyRoot + "/simple/pkg?x/",
+  ])
+    await expect(grant.download(garRequest(path))).rejects.toThrow();
+  expect(f.mintAccounts).toEqual([]);
+  for (const roots of [
+    "",
+    npmRoot + "/",
+    npmRoot + "\nhttps://example.com/acme-project/repo",
+    npmRoot + "?q=x",
+  ]) {
+    f.gar.roots = roots;
+    expect(await owner.open(signal)).toBeUndefined();
+  }
+  f.gar.roots = npmRoot;
+  f.sibling();
+  expect(await owner.open(signal)).toBeUndefined();
+  await expect(grant.download(garRequest(npmRoot + "/pkg"))).rejects.toThrow();
+  expect(f.gar.sent).toEqual([]);
+});
+test("a denied GAR projection cannot borrow a later peer check before its first open", async () => {
+  const f = await cloudFixture();
+  await f.enroll();
+  const denied = vi.fn(async () => false);
+  const valid = vi.fn(async () => true);
+  const first = f.garOwner(denied)!;
+  const second = f.garOwner(valid)!;
+  const signal = new AbortController().signal;
+  expect(await first.open(signal)).toBeUndefined();
+  expect(denied).toHaveBeenCalledOnce();
+  expect(valid).not.toHaveBeenCalled();
+  expect(await second.open(signal)).toBeDefined();
+  expect(f.mintAccounts).toEqual([]);
+});
+
+test("GAR projections share a generation lifetime, never each other’s admission", async () => {
+  const f = await cloudFixture();
+  await f.enroll();
+  const first = vi.fn(async () => true);
+  const second = vi.fn(async () => true);
+  const owner = f.garOwner(first)!;
+  const req = garRequest(pyRoot + "/files/pkg.whl");
+  const opening = owner.open(req.signal);
+  const other = f.garOwner(second)!;
+  expect(other).not.toBe(owner);
+  const old = (await opening)!;
+  const fresh = (await other.open(req.signal))!;
+  expect(old.signal).toBe(fresh.signal);
+  first.mockResolvedValue(false);
+  await expect(old.download(req)).rejects.toThrow();
+  expect(f.mintAccounts).toEqual([]);
+  expect(req.beforeSend).not.toHaveBeenCalled();
+  await fresh.download(req);
+  expect(first).toHaveBeenCalledTimes(2);
+  expect(second).toHaveBeenCalledTimes(3);
+  expect(f.gar.sent).toHaveLength(1);
+  await f.forget();
+  expect(old.signal.aborted).toBe(true);
+  expect(fresh.current()).toBe(false);
+});
+
+test("only overlapping peer lookups share a flight; engine stamps and later lookups stay independent", async () => {
+  const f = await cloudFixture();
+  await f.enroll();
+  const verify = vi.fn(async () => true);
+  const grant = (await f.garOwner(verify)!.open(new AbortController().signal))!;
+  const stale = garRequest(pyRoot + "/files/old.whl");
+  const active = garRequest(pyRoot + "/files/pkg.whl");
+  stale.beforeSend.mockResolvedValue(false);
+  verify.mockClear().mockImplementation(async () => {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    return true;
+  });
+  await Promise.all([expect(grant.download(stale)).rejects.toThrow(), grant.download(active)]);
+  expect(verify).toHaveBeenCalledTimes(2);
+  expect(stale.beforeSend).toHaveBeenCalledTimes(1);
+  expect(active.beforeSend).toHaveBeenCalledTimes(2);
+  expect(f.mintAccounts).toHaveLength(1);
+  verify.mockRejectedValueOnce(Error("peer unavailable")).mockResolvedValueOnce(false);
+  await expect(grant.download(active)).rejects.toThrow("peer unavailable");
+  await expect(grant.download(active)).rejects.toThrow();
+  expect(verify).toHaveBeenCalledTimes(4);
+  expect(f.gar.sent).toHaveLength(1);
+});
+
+test("GAR preserves raw paths, content type, HEAD and errors but not upstream error bodies", async () => {
+  const f = await cloudFixture();
+  await f.enroll();
+  const grant = (await f.garOwner()!.open(new AbortController().signal))!;
+  for (const [path, type] of [
+    [npmRoot + "/@bound%2fname", "application/json"],
+    [npmRoot + "/@bound%2Fname", "application/vnd.npm.install-v1+json"],
+    [pyRoot + "/simple/my-lib/", "text/html"],
+    [pyRoot + "/simple/my-lib/", "application/vnd.pypi.simple.v1+json"],
+    [pyRoot + "/files/pkg.whl", undefined],
+    [npmRoot + "/pkg/-/pkg-1.tgz", undefined],
+  ] as const) {
+    const req = garRequest(path);
+    f.download.mockReturnValueOnce(garReply(type));
+    await grant.download(req);
+    expect(req.start).toHaveBeenCalledWith(type ?? "application/octet-stream", 2);
+    expect(req.write).toHaveBeenCalledTimes(1);
+    expect(req.beforeSend).toHaveBeenCalledTimes(2);
+    expect(f.gar.sent.at(-1)).toBe(
+      "GET /v1/download/google_cloud/account-a/" + req.segments.join("/"),
+    );
+  }
+  const req = garRequest(pyRoot + "/files/pkg.whl");
+  f.download.mockReturnValueOnce(garReply(undefined, 42, true));
+  await grant.download({ ...req, method: "HEAD" });
+  expect(req.start).toHaveBeenCalledWith("application/octet-stream", 42);
+  expect(f.gar.sent.at(-1)).toMatch(/^HEAD /);
+  f.download.mockReturnValueOnce(new Response("upstream failure", { status: 404 }));
+  expect(await grant.download(req)).toBe(404);
+  expect(req.start).toHaveBeenCalledTimes(1);
+  expect(req.write).not.toHaveBeenCalled();
+  expect(await f.tokenIds()).toEqual([]);
+});
+test("GAR checks cancellation and pins the provider even after final verification", async () => {
+  const f = await cloudFixture();
+  await f.enroll();
+  const owner = f.garOwner()!;
+  const req = garRequest(pyRoot + "/files/pkg.whl");
+  expect(await owner.open(AbortSignal.abort())).toBeUndefined();
+  const grant = (await owner.open(req.signal))!;
+  await expect(grant.download({ ...req, signal: AbortSignal.abort() })).rejects.toThrow();
+  expect(f.mintAccounts).toEqual([]);
+  req.beforeSend.mockResolvedValueOnce(true).mockImplementationOnce(async () => {
+    f.account().providerAccountId = "bob";
+    return true;
+  });
+  expect(await grant.download(req)).toBe(403);
+  expect(req.start).not.toHaveBeenCalled();
+  expect(req.write).not.toHaveBeenCalled();
+  expect(await owner.open(req.signal)).toBeUndefined();
+  expect(await f.tokenIds()).toEqual([]);
+  await f.close();
+  expect(grant.signal.aborted).toBe(true);
+});
+test("GAR metadata needs the OC-validated MIME and bounded length before sending headers", async () => {
+  const f = await cloudFixture();
+  await f.enroll();
+  const grant = (await f.garOwner()!.open(new AbortController().signal))!;
+  const req = garRequest(pyRoot + "/simple/name/");
+  for (const response of [
+    garReply(),
+    garReply("application/json"),
+    garReply("text/html", 8 * 1024 * 1024 + 1),
+  ]) {
+    f.download.mockReturnValueOnce(response);
+    await expect(grant.download(req)).rejects.toThrow();
+  }
+  expect(req.start).not.toHaveBeenCalled();
+  expect(await f.tokenIds()).toEqual([]);
+});
+test("GAR refuses stale peer, provider and generation, and aborts a blocked writer on unlink", async () => {
+  const f = await cloudFixture();
+  await f.enroll();
+  const owner = f.garOwner()!;
+  const grant = (await owner.open(new AbortController().signal))!;
+  const req = garRequest(pyRoot + "/files/pkg.whl");
+  req.beforeSend.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+  await expect(grant.download(req)).rejects.toThrow();
+  const account = f.account();
+  account.verifiedEmail = "changed@example.com";
+  await expect(grant.download(req)).rejects.toThrow();
+  expect(f.gar.sent).toEqual([]);
+  await f.enroll();
+  expect(grant.signal.aborted).toBe(true);
+  expect(grant.current()).toBe(false);
+  expect(await owner.open(req.signal)).toBeUndefined();
+  const fresh = (await f.garOwner()!.open(req.signal))!;
+  const first = barrier();
+  const resume = barrier();
+  req.write.mockImplementationOnce(async () => {
+    first.resolve();
+    await resume.promise;
+  });
+  const done = expect(fresh.download(req)).rejects.toThrow();
+  await first.promise;
+  await f.forget();
+  await done;
+  resume.resolve();
+  expect(fresh.signal.aborted).toBe(true);
+  await expect(fresh.download(req)).rejects.toThrow();
+  expect(f.gar.sent).toHaveLength(1);
+  expect(await f.tokenIds()).toEqual([]);
+});
 
 test("forget during Cloud resolution retires only that DM, even after same-account reconnection", async () => {
   const f = await fixture(undefined, undefined, undefined, "google_cloud");
@@ -714,61 +1022,23 @@ test("forget during Cloud resolution retires only that DM, even after same-accou
   expect(await f.tokenIds()).toEqual([]);
 });
 
-test("Cloud download requires DM confirmation and a host-registered install grant", async () => {
+test("GAR rejects unrelated work, owner and office even after DM confirmation", async () => {
   const f = await cloudFixture();
-  await f.enroll(false);
-  await expect(f.read()).rejects.toThrow("No confirmed Cloud account");
-  await f.confirm();
-  await expect(f.read(f.work)).rejects.toThrow("No install admission");
-  await expect(f.read({ ...f.install().holder })).rejects.toThrow("No install admission");
-  await expect(f.read(await f.anotherOwner())).rejects.toThrow("No install admission");
+  await f.enroll();
+  expect(f.vault.garOwnerFor(await f.anotherOwner())).toBeUndefined();
+  f.setReceipt({ office: "dm-two" });
+  expect(f.garOwner()).toBeUndefined();
+  f.asOwner("two");
+  f.setReceipt({ office: "dm-one" });
+  expect(f.garOwner()).toBeUndefined();
   expect(f.download).not.toHaveBeenCalled();
   expect(f.tokenDeletes).toHaveLength(0);
-  await f.read();
-  expect(f.bytes).toEqual([1, 2]);
-  expect(f.download).toHaveBeenCalledTimes(1);
-  expect(f.mintAccounts).toEqual([undefined]);
-  expect(await f.tokenIds()).toEqual([]);
 });
 
-test.each([
-  ["another connection", { account: "account-b" }, undefined],
-  ["another generation", { generation: "stale" }, undefined],
-  ["a path outside the approved source", { allows: () => false }, undefined],
-  ["a retired grant", { current: () => false }, undefined],
-  [
-    "another owner's DM",
-    { person: { platform: "slack", installation: "acme", user: "two" } },
-    undefined,
-  ],
-  ["another office", { office: "dm-two" }, undefined],
-  ["package metadata", {}, "project/repo/@bound%2fname"],
-  ["a simple index", {}, "project/repo/simple/my-lib/"],
-] as const)("an install grant cannot download with %s", async (_name, change, path) => {
+test("a login awaiting its provider pauses GAR reads before mint and between chunks", async () => {
   const f = await cloudFixture();
   await f.enroll();
-  await expect(f.read(f.install(change).holder, undefined, path)).rejects.toThrow();
-  expect(f.download).not.toHaveBeenCalled();
-  expect(f.tokenDeletes).toHaveLength(0);
-  expect(await f.tokenIds()).toEqual([]);
-});
-
-test("an install grant is pinned to the generation its owner approved", async () => {
-  const f = await cloudFixture();
-  await f.enroll();
-  const approved = f.install();
-  await f.read(approved.holder);
-  await f.enroll();
-  expect(f.install().account.generation).not.toBe(approved.account.generation);
-  await expect(f.read(approved.holder)).rejects.toThrow("Unapproved download");
-  expect(f.download).toHaveBeenCalledTimes(1);
-  expect(await f.tokenIds()).toEqual([]);
-});
-
-test("a login awaiting its provider pauses an approved install before mint and between chunks", async () => {
-  const f = await cloudFixture();
-  await f.enroll();
-  const approved = f.install();
+  const approved = await f.open();
   const parked = await f.parkWriter();
   f.useFamily("sentry");
   const link = await f.requestEnrollment();
@@ -788,36 +1058,42 @@ test("a login awaiting its provider pauses an approved install before mint and b
   expect(f.bytes).toEqual([1]);
   expect(await f.tokenIds()).toEqual([]);
   const revoked = f.tokenDeletes.length;
-  await expect(f.read(approved.holder)).rejects.toThrow("Download retired");
-  expect(() => f.install()).toThrow("No confirmed Cloud account");
+  await expect(f.read(approved)).rejects.toThrow("Unapproved download");
+  expect(f.cloudAccount()).toBeUndefined();
   expect(f.download).toHaveBeenCalledTimes(1);
   expect(f.tokenDeletes).toHaveLength(revoked);
 });
 
-test("closing an install grant retires its stream before the next chunk", async () => {
+test("cancelling a GAR request retires its stream before the next chunk", async () => {
   const f = await cloudFixture();
   await f.enroll();
-  const grant = f.install();
+  const grant = await f.open();
+  const controller = new AbortController();
   const first = barrier(),
     resume = barrier();
   const done = expect(
-    f.read(grant.holder, () => {
-      first.resolve();
-      return resume.promise;
-    }),
+    f.read(
+      grant,
+      () => {
+        first.resolve();
+        return resume.promise;
+      },
+      controller.signal,
+    ),
   ).rejects.toThrow();
   await first.promise;
-  await grant.close();
+  controller.abort();
+  await done;
+  expect(grant.current()).toBe(true);
   expect(await f.tokenIds()).toEqual([]);
   resume.resolve();
-  await done;
   expect(f.bytes).toEqual([1]);
 });
 
 test("Cloud download rejects a registered job even after the owner confirms", async () => {
   const f = await cloudFixture();
   await f.enroll();
-  await expect(f.read(await f.registeredJob())).rejects.toThrow();
+  expect(f.vault.garOwnerFor(await f.registeredJob())).toBeUndefined();
   expect(f.download).not.toHaveBeenCalled();
   expect(f.tokenDeletes).toHaveLength(0);
 });
@@ -833,8 +1109,9 @@ test.each([
 ])("Cloud download rejects stale or missing evidence #%# before mint", async (change) => {
   const f = await cloudFixture();
   await f.enroll();
+  const grant = await f.open();
   Object.assign(f.account(), change);
-  await expect(f.read()).rejects.toThrow();
+  await expect(f.read(grant)).rejects.toThrow();
   expect(f.download).not.toHaveBeenCalled();
   expect(f.tokenDeletes).toHaveLength(0);
   expect(await f.tokenIds()).toEqual([]);
@@ -2440,6 +2717,17 @@ test("numeric GitHub identities require explicit confirmation without promising 
   expect(f.github.resumed).toEqual([]);
 });
 
+test("a pre-computer Slack Cloud button prompts for fresh consent instead of linking", async () => {
+  const { f, click } = await approvalFixture("google_cloud");
+  await restorePriorConsent(f.stateDir, "confirmation");
+  const loginDecision = vi.fn(f.vault.loginDecision);
+  f.github.connect({ ...f.vault, loginDecision });
+  await click();
+  await expect(loginDecision.mock.results[0]?.value).resolves.toContain("/pi-login google_cloud");
+  expect(f.cloudAccount()).toBeUndefined();
+  expect(f.garOwner()).toBeUndefined();
+});
+
 test("a live DM tool connects verified Cloud only after the original owner's generic confirmation, without a resume", async () => {
   const { f, click } = await approvalFixture("google_cloud");
   expect(JSON.stringify(f.prompts[1])).toContain("alice@example.com");
@@ -2473,7 +2761,7 @@ test.each(["expire", "cancel"])(
     if (mode === "expire") f.advance(600001);
     else await click("cancel");
     await click();
-    expect(() => f.install()).toThrow("No confirmed Cloud account");
+    expect(f.cloudAccount()).toBeUndefined();
     expect(f.pendingGitHub("acme")).toEqual([]);
   },
 );
@@ -2497,9 +2785,9 @@ test("lost Cloud confirmation acknowledgement falls back privately, without repo
   expect(next.prompts).toEqual([]);
   expect(next.messages.at(-1)?.text).toContain(`confirm google_cloud ${version}`);
   await click("confirm", {}, next.github);
-  expect(() => next.install()).toThrow("No confirmed Cloud account");
+  expect(next.cloudAccount()).toBeUndefined();
   await next.confirm(version);
-  expect(next.install().account.generation).toBe(version);
+  expect(next.cloudAccount()!.generation).toBe(version);
   expect(next.pendingGitHub("acme")).toEqual([]);
 });
 
@@ -2512,7 +2800,7 @@ test("an unverified Cloud account never gets a confirmation button", async () =>
   expect(f.prompts).toHaveLength(1);
   expect(f.messages.at(-1)?.text).toContain("Nothing was activated");
   expect(f.messages.at(-1)?.text).not.toContain("/login");
-  expect(() => f.install()).toThrow("No confirmed Cloud account");
+  expect(f.cloudAccount()).toBeUndefined();
 });
 
 test.each(["sentry", "custom_oauth"])(
@@ -2552,7 +2840,7 @@ test("one live message can offer and redeem distinct services but coalesces dupl
   await cards[0]!.click("cancel", { value: cards[1]!.version });
   await cards[1]!.click("cancel", { value: cards[0]!.version });
   for (const card of cards) await card.click();
-  expect(f.install().account.account).toBe("google_cloud-account-a");
+  expect(f.cloudAccount()!.account).toBe("google_cloud-account-a");
   expect(await f.openMcp()).toBeDefined();
   expect(f.pendingGitHub("acme")).toEqual([]);
 });
@@ -2608,16 +2896,16 @@ test.each(["missing", "switched", "inactive", "email"])(
 test("an exact reauth-required Cloud binding changes only after a fresh owner gesture", async () => {
   const f = await fixture(undefined, undefined, undefined, "google_cloud");
   await f.enroll();
-  const prior = f.install().account;
+  const prior = f.cloudAccount()!;
   f.accounts.get("account-a")!.status = "reauth_required";
   expect(await f.vault.requestLogin(f.work, "google_cloud")).toContain("button sent");
-  expect(f.install().account).toEqual(prior);
+  expect(f.cloudAccount()).toEqual(prior);
   expect((await loginPage(f).submit()).status).toBe(303);
-  expect(() => f.install()).toThrow("No confirmed Cloud account");
+  expect(f.cloudAccount()).toBeUndefined();
   f.advance(2000);
   await f.poll();
   await f.confirm();
-  expect(f.install().account.generation).not.toBe(prior.generation);
+  expect(f.cloudAccount()!.generation).not.toBe(prior.generation);
 });
 
 test.each(["recovered", "switched"])(

@@ -17,7 +17,6 @@ import type {
   SlackSocketEventArgs,
   SlackWebApi,
   SlackMessagingBotOptions,
-  InstallHost,
 } from "./types.js";
 import { createHash } from "node:crypto";
 import {
@@ -35,11 +34,9 @@ interface PersonalSlashRouting {
 }
 import type { renderSlackBlocks } from "./blocks.js";
 
-import { installAction, installConfirmation } from "./install-confirmation.js";
 import { handoffActions, type DmHandoffs } from "./dm-handoff.js";
 interface SlackReceiptTransport {
   handoffs?: DmHandoffs;
-  installHost?: InstallHost;
   stream?: (channel: string, thread: string, peer: string, installation: string) => PrivateStream;
   messagingInfo?: () => NativeDisplay;
   renderReply?: (text: string, buttons?: readonly string[]) => ReturnType<typeof renderSlackBlocks>;
@@ -194,7 +191,6 @@ function slackDiagnostic(
 function slackRecovery(
   installation: string,
   { web, current, workSignal, renderReply, stream, messagingInfo }: SlackReceiptTransport,
-  approvals: ReceiptListeners["approvals"],
 ) {
   const currentRoute = () => current?.(installation) !== false;
   return {
@@ -252,18 +248,9 @@ function slackRecovery(
       const diagnosticThread = thread ?? (isSlackMessageTs(incoming) ? incoming : null);
       return {
         peer,
-        githubSetup:
+        offerCloudLogin:
           current && isSlackMessageTs(incoming)
-            ? {
-                offerLogin: loginSender({ web, installation, current }, channel, thread, peer),
-                prepareInstallOffer: approvals?.offer({
-                  installation,
-                  channel,
-                  thread,
-                  owner: peer,
-                  occurrence: incoming,
-                }),
-              }
+            ? loginSender({ web, installation, current }, channel, thread, peer)
             : undefined,
         confirmLogin: loginConfirmationSender({ web, current, installation }, channel, thread),
         stream: thread ? stream?.(channel, thread, peer, installation) : undefined,
@@ -332,15 +319,19 @@ function loginConfirmationSender(route: Installation, channel: string, thread: s
   return (account: string | undefined, version: string, fallback: string, service: string) => {
     const { name, actions } = loginPresentation(service);
     const resume = service === "github" && !!account;
-    const prompt = account
+    let prompt = account
       ? `Is ${account} your ${name} account? Confirm only if you signed in.`
       : `${name} didn't identify the account. Confirm only if you just signed in with your own account.`;
+    if (resume) prompt += " Mikan will continue the original request if safe.";
+    if (service === "google_cloud")
+      prompt +=
+        "\nMikan will manage access to configured Artifact Registry hosts. On this DM computer, every process (including install hooks and background jobs) can use your account to read packages only from operator-approved paths your account can access. Unlink to stop these reads or use your own CLI credentials instead. Packages may stay cached.";
     return postLoginCard(
       route,
       interactiveCard(
         { channel, thread },
         fallback,
-        resume ? `${prompt} Mikan will continue the original request if safe.` : prompt,
+        prompt,
         plainButton(resume ? "Confirm and continue" : "Confirm", actions.confirm, {
           style: "primary",
           value: version,
@@ -513,7 +504,6 @@ interface ReceiptListeners {
   transport: SlackReceiptTransport;
   installation: string;
   botUser: string;
-  approvals: ReturnType<typeof installConfirmation> | undefined;
   intake: ReturnType<typeof bindSlackIntake>;
   capture: CaptureDirect;
 }
@@ -541,7 +531,6 @@ function ownerActionListener(
   const {
     transport: { web, handoffs },
     installation,
-    approvals,
     capture,
   } = options;
   return async (args: SlackSocketEventArgs) => {
@@ -594,19 +583,17 @@ function ownerActionListener(
       return;
     const login = loginDecisionAction(a.action_id);
     if (login && (!/^[0-9a-f-]{36}$/.test(a.value) || !channel.startsWith("D"))) return;
-    const hosted = a.action_id === installAction || handoffActions.includes(a.action_id);
+    const handoff = handoffActions.includes(a.action_id);
     const button =
-      login || hosted
+      login || handoff
         ? { actionId: a.action_id, value: a.value }
         : nativeOwnerButton(`${a.action_id}:${a.value}`);
     if (!button) return;
     const peer = await verifiedPeer({ web, installation, channel });
     if (!peer || peer !== body.user.id || (login && !options.transport.current?.(installation)))
       return;
-    if (hosted) {
+    if (handoff) {
       const route = { installation, channel, owner: peer, thread };
-      if (a.action_id === installAction)
-        return void approvals?.confirm(route, body.message, a.value);
       return handoffs?.click(route, message, a.action_id, a.value, (text, handoffOccurrence) =>
         capture(
           { channel, peer, occurrence: handoffOccurrence, origin: "own_message" },
@@ -632,7 +619,7 @@ function ownerActionListener(
 }
 
 function installReceiptListeners(options: ReceiptListeners) {
-  const { transport, installation, botUser, approvals, capture } = options;
+  const { transport, installation, botUser, capture } = options;
   const { socket, web, slash, ordinaryAction, ordinaryChannel, download } = transport;
   if (slash) socket.on("slash_commands", personalSlashListener(options, slash));
   if (ordinaryAction) {
@@ -685,16 +672,6 @@ function installReceiptListeners(options: ReceiptListeners) {
       {
         thread,
         text,
-        prepareInstallOffer:
-          fromOwner && files?.length === 0
-            ? approvals?.offer({
-                installation,
-                channel,
-                thread,
-                owner: user,
-                occurrence: ts,
-              })
-            : undefined,
         ...(fromOwner
           ? ownerPrompts(options, channel, thread, privatePeer)
           : { offerLogin: undefined, replyWithButton: undefined }),
@@ -755,16 +732,12 @@ function personalSlashListener(
 }
 
 export async function listenSlackReceipts(transport: SlackReceiptTransport) {
-  const { web, installIntake, installHost, current, ordinaryAction } = transport;
+  const { web, installIntake, current } = transport;
   const auth = await web.auth.test();
   const installation = auth.team_id;
   const botUser = auth.user_id;
   if (!auth.ok || !installation?.trim() || !botUser?.trim())
     throw new Error("Slack intake requires an authenticated installation");
-  const approvals =
-    installHost && ordinaryAction && current
-      ? installConfirmation(installHost, web.chat, () => current(installation))
-      : undefined;
   const interactions = new WeakMap<
     VerifiedInteraction,
     { facts: EdgeFacts; delivery: NativeDelivery }
@@ -772,7 +745,7 @@ export async function listenSlackReceipts(transport: SlackReceiptTransport) {
   const intake = bindSlackIntake(installIntake, current);
   let installed = false;
   return Object.freeze({
-    recovery: slackRecovery(installation, transport, approvals),
+    recovery: slackRecovery(installation, transport),
     evidence: (handle: VerifiedInteraction) => interactions.get(handle)?.facts,
     delivery: (handle: VerifiedInteraction) => interactions.get(handle)?.delivery,
     install(receive: (handle: VerifiedInteraction) => Promise<void>) {
@@ -820,7 +793,7 @@ export async function listenSlackReceipts(transport: SlackReceiptTransport) {
         });
         await receive(h);
       };
-      installReceiptListeners({ transport, installation, botUser, approvals, intake, capture });
+      installReceiptListeners({ transport, installation, botUser, intake, capture });
     },
   });
 }

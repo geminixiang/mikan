@@ -1,5 +1,4 @@
-import { isInstanceId } from "./oci.js";
-import { SandboxBridges } from "./bridges.js";
+import { checkProjection, checkStamp } from "./computer-egress.js";
 import { materializeWorkspace } from "../office/projection.js";
 import { openGithubComputer, type GithubPrincipal } from "./github-computer.js";
 import { githubGuestAccount, githubGuestEnv, githubGuestInstall } from "./github-guest.js";
@@ -25,8 +24,6 @@ export function githubPullTitle(status: number, body: Buffer, repository: string
     return undefined;
   }
 }
-export const engineEgressFormat =
-  "{{.Id}}\t{{.State.Running}}\t{{.State.StartedAt}}\t{{range $name,$net := .NetworkSettings.Networks}}{{$name}}={{$net.NetworkID}}/{{$net.EndpointID}};{{end}}";
 export class GithubComputerProvisioning {
   private readonly registrations = new Map<string, Registration>();
   constructor(
@@ -40,19 +37,7 @@ export class GithubComputerProvisioning {
     if (plan.kind !== "direct") return;
     const owner = this.installation.ownerFor(options.projection);
     if (!owner || owner.gitSupported === false || !owner.linked()) return;
-    const mounts = options.mounts ?? [];
-    if (
-      plan.address.conversationId !== options.conversationId ||
-      plan.key !== key ||
-      mounts.length !== plan.mounts.length ||
-      plan.mounts.some(
-        (m, i) =>
-          m.source !== mounts[i]?.source ||
-          m.target !== mounts[i]?.target ||
-          !!m.readOnly !== !!mounts[i]?.readOnly,
-      )
-    )
-      throw new Error("Foreign computer projection");
+    checkProjection(key, options, plan);
     return owner.current() && !owner.signal.aborted ? owner : undefined;
   }
   async ensure(key: string, id: string, owner: GithubComputerOwner | undefined) {
@@ -129,20 +114,8 @@ export class GithubComputerProvisioning {
   async attach(key: string, id: string, owner: GithubComputerOwner) {
     const generation = owner.generation?.();
     const stamp = await this.inspect(key);
-    const [instance, running, started, endpoint, extra] = stamp.split("\t");
-    const prefix = SandboxBridges.networkName(key) + "=";
-    if (
-      !isInstanceId(id) ||
-      instance !== id ||
-      running !== "true" ||
-      !Date.parse(started ?? "") ||
-      extra !== undefined ||
-      !endpoint?.startsWith(prefix) ||
-      !/^[a-f0-9]{64}\/[a-f0-9]{64};$/.test(endpoint.slice(prefix.length)) ||
-      !owner.current() ||
-      owner.signal.aborted
-    )
-      throw new Error("Unverified egress computer");
+    checkStamp(key, id, stamp);
+    if (!owner.current() || owner.signal.aborted) throw new Error("Unverified egress computer");
     const computer = openGithubComputer({
       instance: stamp,
       observe: () => this.inspect(key),

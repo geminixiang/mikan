@@ -47,7 +47,7 @@ A message is not proof that a tool is allowed. The host builds the [turn submiss
 | May this run use a personal account?       | [Vault](../src/vault/personal-vault.ts)                                                         | Revalidate the binding. A computer, a transcript or an old receipt is not a live grant.                                                         |
 
 On shutdown, stop admission and polling before draining work. Keep dependencies
-alive for existing work, then close private installs and the vault. A late
+alive for existing work, then close the vault. A late
 [Slack recovery scan](../src/test/native-ingress.test.ts) must not install a
 listener or restart polling after shutdown begins.
 
@@ -61,4 +61,4 @@ One office owns a main Pi conversation and one managed computer. Threads use the
 
 Mikan keeps the data, the caller and the destination distinct. See [Office authorization](office-policy.md) for what each surface grants. In particular, a channel-to-DM handoff starts only on the requester's confirmation. Sharing a verified PR back is a second choice tied to the original request, not the most recent repository.
 
-The Office computer persists across turns. A [private dependency install](adr/0052-approved-private-install.md) instead runs in a disposable installer. OpenConnector issues scoped access through host-side code, not a managed credential copied into either guest.
+The Office computer persists across turns. Native package managers run there. [Package reads](adr/0059-native-package-reads.md) use the linked personal account through a host relay; Mikan never copies its credentials into the guest.

@@ -8,7 +8,7 @@ status: accepted
 
 A linked owner may ask for the name and format of one operator-approved npm or Python repository. Mikan offers `describe_gar_repository` for live Slack DM work with a confirmed Cloud binding and a compatible issuer. The host verifies the invocation, peer and account generation. Send the confirmed provider account ID to OC for comparison with the credential at dispatch. A connection can be reconnected under the same ID. Check again before returning the answer: a provider can finish an earlier request after revocation.
 
-Use a scoped OC GET with one connection and `read:google_cloud`, no actions, and a separate repository list. Do not reuse [installation approval](0052-approved-private-install.md), infer read permission from package access, or enable [general Cloud MCP](0049-cloud-owner-mcp-boundary.md). A generic action would also require addressing wildcard action grants and cached responses after policy changes.
+Use a scoped OC GET with one connection and `read:google_cloud`, no actions, and a separate repository list. Do not reuse [package grants](0059-native-package-reads.md), infer read permission from package access, or enable [general Cloud MCP](0049-cloud-owner-mcp-boundary.md). A generic action would also require addressing wildcard action grants and cached responses after policy changes.
 
 For this lookup the host needs two fields. Going through a CLI adds a container, a listener and another place to check cancellation without adding information. Keep native `gcloud` as a compatibility test, not a required runtime or an automatic login. The host never proxies arbitrary sandbox commands.
 
@@ -22,7 +22,7 @@ Use an authenticated OC build supporting verified Cloud identities and the scope
 
 ## Rollback
 
-Remove the read list to stop new lookups. Let active requests finish or cancel them, then reconcile outstanding runtime grants before replacing OC. Existing installer settings need not change.
+Remove the read list to stop new lookups. Let active requests finish or cancel them, then reconcile outstanding runtime grants before replacing OC. Download roots need not change.
 
 ## Evidence
 

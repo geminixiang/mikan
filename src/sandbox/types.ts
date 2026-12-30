@@ -1,3 +1,4 @@
+import type { GarOwnerFor } from "./gar-computer.js";
 import type { materializeWorkspace } from "../office/projection.js";
 import type { openGithubComputer, GithubComputerOwner } from "./github-computer.js";
 export interface GithubEgressInstallation {
@@ -61,7 +62,7 @@ export interface SandboxResourceController {
 }
 
 export interface ProvisionOptions {
-  projection?: Parameters<GithubEgressInstallation["ownerFor"]>[0];
+  projection?: Parameters<typeof materializeWorkspace>[0];
   mounts?: ContainerMount[];
   conversationId?: string;
 }
@@ -70,6 +71,7 @@ export interface DockerContainerManagerOptions {
   networkPool?: string;
   workspaceRoot?: string;
   githubEgress?: GithubEgressInstallation;
+  garOwnerFor?: GarOwnerFor;
   engine?: string;
   limits?: ResourceLimits;
   execFileImpl?: DockerExecFile;

@@ -5,11 +5,9 @@ description: 在私信中管理个人 OpenConnector 账户。
 
 个人账户是可选功能。聊天、工作区文件和提醒不需要 OpenConnector。 [OpenConnector: `OPENCONNECTOR_ENDPOINT`, `OPENCONNECTOR_ADMIN_TOKEN`, `LINK_URL`](/sandbox/vault/#enable-personal-accounts)
 
-在 Slack 私信里说「帮我登录 Google Cloud」，或说出其他已配置个人 OAuth 的服务名称，Mikan 就能发送私人登录按钮。在浏览器授权后回到原对话，核对账号，再确认或取消。如果无法确认按钮是否送达，请按私信指引操作。不要把凭据或登录链接粘贴到聊天中。
+在 Slack 私信里说「帮我登录 GitHub」，或说出其他已配置个人 OAuth 的服务名称，Mikan 就能发送私人登录按钮。在浏览器授权后回到原对话，核对账号，再确认或取消。如果无法确认按钮是否送达，请按私信指引操作。不要把凭据或登录链接粘贴到聊天中。
 
-登录不等于批准操作。只有符合条件的 GitHub 请求可以自动继续。其他服务登录后，请告诉 Mikan 下一步做什么。安装私有依赖仍须另行批准。
-
-例如，请 Mikan 克隆私有仓库并准备环境。确认 GitHub 账号后，如果项目需要 Artifact Registry 私有软件包，Mikan 可以在同一私信中提供 Google Cloud 登录按钮。确认 Cloud 账号后，请在原处回复“继续安装”。若 Cloud 已关联，Mikan 可以直接提出安装申请。批准前请核对目录和软件包来源。首次安装需要干净的目标目录，请先保留已有的 `.venv` 或 `node_modules`，再决定如何处理。
+只有符合条件的 GitHub 请求可以自动继续。例如，请 Mikan 克隆私有仓库并准备环境。确认 GitHub 账号后，Mikan 可以克隆仓库，并提示你登录 Google Cloud 以获取[私有软件包](#artifact-registry)。请先了解私信计算机的读取权限，再确认 Cloud 账号，然后在同一消息串中回复「继续配置环境」。Mikan 不会再次克隆仓库。
 
 不加服务名即可查看已在本机配置的 OAuth 服务，不会启动授权。[配置和连接 GitHub（英文）](/sandbox/vault/#configure-a-provider-oauth-app)
 
@@ -21,17 +19,30 @@ description: 在私信中管理个人 OpenConnector 账户。
 
 个人 vault 首次启用时会生成签名密钥。请随 `~/.mikan/personal-vault/` 一起安全备份。密钥丢失后，mikan 会隔离旧授权并生成新密钥；请在私信中重新运行 `/login`。
 
-在 Slack 私信中使用 `/pi-login google_cloud` 关联并确认帐号后，可以问「`projects/acme-lab/locations/us-central1/repositories/tools` 是 npm 还是 Python 仓库？」请换成实际资源全名。只查询名称和格式，不会让沙箱中的 gcloud 登录或授权安装。需要 Google IAM 权限，且管理员须[单独启用查询](/sandbox/vault/#artifact-registry-in-slack-dms)。
+## Artifact Registry
 
-## 安装私有依赖
+如果项目已配置 Google Artifact Registry，就可以在 Slack 个人私信中直接使用 `uv` 或 `npm`，无须关联 GitHub。
 
-沙箱返回 `401` 并不表示私信中的账号未关联。在自己的电脑登录不会授权远程环境。请在 Slack 私信中指定项目目录，让 Mikan 安装锁定的依赖。管理员须在 `extra.garRepositories` 中允许该仓库的完整根网址，仅有元数据查询权限并不足够。
+**确认前请注意**：关联 Google Cloud 期间，私信计算机上的所有进程都能从管理员明确允许且你的账号有权访问的仓库读取软件包，包括其他项目、构建钩子、安装脚本和后台进程。安装时不会逐次请求批准。频道不会获得此权限，Google OAuth 令牌也不会传给沙箱。
 
-核对项目、账号、来源和锁文件后再批准。安装器仅支持首次安装：`uv sync --locked` 只用 wheel，`npm ci` 不执行安装脚本。不会覆盖已有的 `.venv` 或 `node_modules`。请使用新的工作副本，不要为通过检查而删除环境。确认卡片不代表安装完成，请等待主机报告结果。
+### 安装私有依赖
 
-点击 **Confirm installation** 后，请在同一私信或消息串中查看受理通知和后续结果。Slack 的加载动画不代表安装已开始。确认卡五分钟后失效。若未收到结果，再次申请前请先检查项目和原对话。
+1. 在经过身份验证的 Slack 个人私信中说「帮我登录 Google Cloud」，或发送 `/pi-login google_cloud`。在浏览器中授权后，回到原私信核对并确认账号。如果你在安装还需逐次批准时就已关联，请发送 `/pi-login google_cloud` 并重新确认。
+2. 在同一消息串中回复项目目录和要执行的操作。确认账号后即可读取软件包，但之前的请求不会自动恢复。
+   - **Python：**「在 `scratch/demo` 中先运行 `uv lock`，再运行 `uv sync --locked --extra web --group dev`。」请换成项目实际使用的可选依赖和依赖组名称。可以在已有的 `.venv` 中反复同步。
+   - **npm：**「在 `scratch/app` 中运行 `npm install`。」如果想按锁文件全新安装，改用 `npm ci`。它会先删除已有的 `node_modules`。
 
-直接说「帮我把 scratch/demo 的环境装好」。Mikan 可以从锁文件识别单个私有仓库，供你核对后批准，不必手动提供网址。主机管理的 Cloud 账号不会出现在 `gcloud auth list` 或通用 MCP 连接列表。若之前安装失败留下了不完整的 `.venv`，请先检查；你可以明确要求把它移到未使用的路径再安装。移动后的脚本可能仍指向原路径。
+OpenConnector 支持读取 Python 的 simple 索引和 wheel，以及 npm 的软件包元数据和 tarball。不支持 Python 源码发行包，也不保证能读取单独的 `.whl.metadata` 文件。
+
+仅凭 `401` 不能判断账号是否已关联。请检查 `/pi-login` 的结果、项目配置的仓库网址和你的仓库权限。
+
+关联不会登录 `gcloud`，不会创建 Application Default Credentials，也不提供通用的 Cloud 访问权限。如果要用自己的凭据直接登录同一主机名下的仓库，**请先发送 `/pi-login forget google_cloud` 解除关联**。此后不能再通过 Mikan 读取新内容，但已下载的文件和缓存不会被清除。
+
+### 查询仓库格式
+
+可以问「`projects/acme-lab/locations/us-central1/repositories/tools` 是 npm 还是 Python 仓库？」请提供资源全名，使用标准项目 ID，不要使用项目编号或带域名的 ID。此查询只返回仓库名称和格式。
+
+[管理员设置（英文）](/sandbox/vault/#operator-setup)：`google_cloud` 的 `extra.garRepositories`（读取软件包）和 `extra.garReadRepositories`（查询仓库名称和格式）相互独立。在各列表中每行填写一个准确的仓库 HTTPS 根网址，末尾不加 `/` 或 `/simple`。留空即禁用对应操作。用户还须具备相应的 Google IAM 权限。
 
 ## Workspace 和 Sentry 账号核验
 

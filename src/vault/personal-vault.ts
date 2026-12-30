@@ -132,12 +132,13 @@ export function createPersonalVault(config: Config) {
     close() {
       return (closing ??= stop());
     },
+    garOwnerFor: (projection: object) => enrollment()?.garOwnerFor(projection),
     githubOwnerFor: mount ? (projection: object) => active?.githubOwnerFor(projection) : undefined,
     available: () => !!active,
     teamPolicy<T>(lookup: (team: string, channel: string) => T) {
       return (team: string, channel: string) => active && lookup(team, channel);
     },
-    require(): Pick<Mounted, "readTeamGitHub" | "callTeamMetabase" | "downloadCloud"> {
+    require(): Pick<Mounted, "readTeamGitHub" | "callTeamMetabase"> {
       if (!active) throw Error("OpenConnector unavailable");
       return active;
     },

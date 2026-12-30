@@ -1,6 +1,6 @@
 import type { ActionsBlock, Button, SectionBlock } from "@slack/types";
 
-export function plainSection(text: string): SectionBlock {
+function plainSection(text: string): SectionBlock {
   return { type: "section", text: { type: "plain_text", text } };
 }
 

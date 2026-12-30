@@ -1,6 +1,7 @@
 import base64, hashlib, io, json, os, sys, tarfile, zipfile
 
 out = sys.argv[1]
+registries = sys.argv[2:]
 
 
 def wheel(file, name, requires, script):
@@ -26,6 +27,14 @@ def wheel(file, name, requires, script):
     with zipfile.ZipFile(os.path.join(out, file), "w", compression=zipfile.ZIP_STORED) as archive:
         for path, data in files.items():
             archive.writestr(path, data)
+    if not registries:
+        return
+    py_source, _ = registries
+    with open(os.path.join(out, file), "rb") as artifact:
+        digest = hashlib.sha256(artifact.read()).hexdigest()
+    with open(os.path.join(out, name + ".html"), "w") as page:
+        url = f"{py_source}/{name}/{file}#sha256={digest}"
+        page.write(f'<!DOCTYPE html><html><body><a href="{url}">{file}</a></body></html>')
 
 
 def tarball(file, package, extra):
@@ -37,10 +46,26 @@ def tarball(file, package, extra):
             info.size = len(data)
             info.mode = mode
             archive.addfile(info, io.BytesIO(data))
+    if not registries:
+        return
+    _, npm_source = registries
+    name, version = package["name"], package["version"]
+    with open(os.path.join(out, file), "rb") as artifact:
+        digest = hashlib.sha512(artifact.read()).digest()
+    scope = name.rpartition("/")[0]
+    package["dist"] = {
+        "integrity": "sha512-" + base64.b64encode(digest).decode(),
+        "tarball": f"{npm_source}/{name}/-/{scope + '/' if scope else ''}{file}",
+    }
+    with open(os.path.join(out, file + ".json"), "w") as page:
+        json.dump({"name": name, "dist-tags": {"latest": version}, "versions": {version: package}}, page)
 
 
 wheel("acme_demo-1.0.0-py3-none-any.whl", "acme-demo", ["transitonly==1.0.0"], "stagepy")
 wheel("transitonly-1.0.0-py3-none-any.whl", "transitonly", [], None)
+if registries:
+    wheel("check_group-1.0.0-py3-none-any.whl", "check-group", [], None)
+    wheel("check_extra-1.0.0-py3-none-any.whl", "check-extra", [], None)
 tarball(
     "demo-1.0.0-RC.1.tgz",
     {

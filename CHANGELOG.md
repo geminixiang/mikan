@@ -11,21 +11,18 @@ change in a minor release.
 
 ## [Unreleased]
 
+### Changed
+
+- In verified Slack DMs, link Google Cloud again to enable native `uv` and `npm` reads on the computer. All programs there can read packages from configured repositories while linked. Build scripts can run and downloaded files persist after unlink. This replaces disposable first installs and their approval cards. Upgrade the paired connector first.
+
 ### Added
 
 - Ask Mikan in a Slack DM to connect Google Cloud or another configured personal OAuth service. Use the private sign-in button and confirm the account back in the same conversation. The existing login commands still work.
 
 ### Fixed
 
-- Accept Slack’s single-line fallback for installation cards while still checking the exact displayed review. Notify the DM owner when a request is accepted, a bound card fails validation or a recent approval has expired.
-
-- After GitHub confirmation in a Slack DM, Mikan can offer Google Cloud sign-in for private dependencies or request a separate installation approval if Cloud is already connected. Confirming Cloud tells you how to continue without replaying the clone.
-
 - Distinguish Slack DMs from shared channels before the model acts. Show the current GitHub sign-in state to the agent, and mark short live DM answers that used no tools so a text reply is not mistaken for an action.
-
-- Show the agent the current Slack DM’s managed Google Cloud link and installer availability. Detect a single Artifact Registry source from uv and npm lockfiles and show it on the approval card. An empty native credential list does not imply that the DM needs another login.
-
-- A private install refused before Slack receives a confirmation request no longer hides the DM answer behind an unknown-outcome warning. The agent can correct the proposal without posting a second card.
+- After GitHub confirmation in a Slack DM, Mikan can offer Google Cloud sign-in for private dependencies. Cloud confirmation tells you how to continue without replaying the clone. An empty native credential list does not imply that the DM needs another login.
 
 ## [2.0.0-beta.12]
 

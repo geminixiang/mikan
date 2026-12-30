@@ -4,23 +4,28 @@ import https from "node:https";
 import net, { type AddressInfo } from "node:net";
 import { expect, onTestFinished, test, vi } from "vitest";
 import { createRelayLeaf } from "../sandbox/github-leaf.js";
-import { installRelay } from "../sandbox/install-relay.js";
+import { garRelay } from "../sandbox/install-relay.js";
 
 const host = "us-central1-npm.pkg.dev";
 const artifact = "/acme-lab-1234/internal/@acme/demo/-/demo-1.0.0.tgz";
-type Download = Parameters<typeof installRelay>[0]["download"];
-async function fixture(download: Download, budget = 1024, hostname = host) {
+type Download = (
+  segments: readonly string[],
+  write: (chunk: Uint8Array, signal: AbortSignal) => Promise<void>,
+  signal: AbortSignal,
+) => Promise<void>;
+async function fixture(download: Download, hostname = host) {
   const leaf = createRelayLeaf(hostname);
   const controller = new AbortController();
-  let spent = 0;
   const server = net.createServer(
-    installRelay({
-      host: hostname,
-      repository: ["acme-lab-1234", "internal"],
+    garRelay({
+      roots: new Set([`https://${hostname}/acme-lab-1234/internal`]),
       leaf,
       signal: controller.signal,
-      spend: (bytes) => (spent += bytes) <= budget,
-      download,
+      beforeSend: async () => true,
+      async download({ segments, write, signal, start }) {
+        start("application/octet-stream");
+        await download(segments, write, signal);
+      },
     }),
   );
   server.listen(0, "127.0.0.1");
@@ -108,7 +113,6 @@ test.each([
   ["a query", artifact + "?alt=media", {}],
   ["another Host header", artifact, { headers: { host: "us-central1-python.pkg.dev" } }],
   ["another server name", artifact, { servername: "evil.example", rejectUnauthorized: false }],
-  ["a HEAD", artifact, { method: "HEAD" }],
   ["a POST", artifact, { method: "POST" }],
   ["a request body", artifact, { headers: { "content-length": "1" } }],
   ["an Authorization header", artifact, { headers: { authorization: "Bearer guest" } }],
@@ -141,14 +145,7 @@ test("a download that fails after its first chunk truncates the response", async
   expect("ab".startsWith(reply.body)).toBe(true);
 });
 
-test("the install byte budget stops a stream between chunks", async () => {
-  const f = await fixture(two, 3);
-  const reply = await f.request();
-  expect(reply.failed).toBe(true);
-  expect("ab".startsWith(reply.body)).toBe(true);
-});
-
-test("retiring the install closes its connections and reaches the download", async () => {
+test("retiring the relay closes its connections and reaches the download", async () => {
   let cancelled = false;
   let enter!: () => void;
   const entered = { promise: new Promise<void>((resolve) => (enter = resolve)) };
@@ -171,7 +168,7 @@ test("uv's username-only GAR placeholder never becomes a credential or crosses t
   const download = vi.fn(two);
   const python = "us-central1-python.pkg.dev";
   const path = "/acme-lab-1234/internal/files/demo-1.0-py3-none-any.whl";
-  const f = await fixture(download, 1024, python);
+  const f = await fixture(download, python);
   const basic = (s: string) => "Basic " + Buffer.from(s).toString("base64");
   const allowed = basic("oauth2accesstoken:");
   for (const authorization of [

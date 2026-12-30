@@ -1,6 +1,6 @@
 import { createServer as httpServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { createServer as httpsServer } from "node:https";
-import { bindSocketLifetime } from "./socket-lease.js";
+import { bindSocketLifetime, requestGate } from "./socket-lease.js";
 import type { Socket } from "node:net";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -20,29 +20,7 @@ interface Leaf {
 }
 const limit = 4 * 1024 * 1024;
 const gitLimit = 128 * 1024 * 1024;
-const maxActive = 6;
-const maxWaiting = 128;
 let buffered = 0;
-export function requestGate() {
-  let active = 0;
-  const waiting: (() => void)[] = [];
-  return {
-    async enter() {
-      if (active < maxActive) {
-        active++;
-        return true;
-      }
-      if (waiting.length >= maxWaiting) return false;
-      await new Promise<void>((resolve) => waiting.push(resolve));
-      return true;
-    },
-    leave() {
-      const next = waiting.shift();
-      if (next) next();
-      else active--;
-    },
-  };
-}
 async function receive(
   computer: Computer,
   gate: ReturnType<typeof requestGate>,

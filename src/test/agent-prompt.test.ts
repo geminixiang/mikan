@@ -313,7 +313,7 @@ describe("host conversation and access", () => {
     expect(shared).toContain("Never ask anyone to paste a token");
     expect(shared).toContain("unknown outcome");
     expect(shared).toContain("confirmed OpenConnector account");
-    expect(shared).toContain("don't probe with an install");
+    expect(shared).not.toMatch(/pkg\.dev|Google Cloud sign-in|propose_install/);
   });
 });
 
@@ -323,7 +323,7 @@ describe("Google Cloud guidance", () => {
       paths,
       memory: "Previously linked Google Cloud.",
       conversationKind: "direct",
-      personalToolNames: name === "slack" ? ["propose_install"] : ["schedule_once"],
+      personalToolNames: ["schedule_once"],
       platform: { ...PLATFORM, name },
       skills: [],
       projection: promptProjection({ address: { conversationId: "D123" } }),
@@ -331,15 +331,20 @@ describe("Google Cloud guidance", () => {
     });
   }
 
-  test("defers account state and install details to current tools", () => {
+  test("uses the project’s native setup without assuming access from history", () => {
     const prompt = promptFor("slack");
     expect(prompt).toContain("current DM status");
     expect(prompt).toContain("`/pi-login google_cloud`");
     expect(prompt).toContain("manifest and lock");
     expect(prompt).toContain("*.pkg.dev");
-    expect(prompt).toContain("`propose_install` instead of bash");
+    expect(prompt).toContain(
+      "Denied metadata does not prove a package is missing or that IAM denied access",
+    );
+    for (const detail of ["CI", "docs", "uv", "npm", "extras", "editable", "checks"])
+      expect(prompt).toContain(detail);
+    expect(prompt).toContain("A linked account does not prove repository access");
+    expect(prompt).not.toMatch(/propose_install|host installer|instead of bash/);
     expect(prompt).not.toContain("Google Cloud: linked");
-    expect(prompt).not.toContain("uv sync");
     expect(prompt).toContain('"label" only when');
   });
 
@@ -347,7 +352,7 @@ describe("Google Cloud guidance", () => {
     const prompt = promptFor("discord");
     expect(prompt).not.toContain("/pi-login google_cloud");
     expect(prompt).toContain("`/login <service>` here");
-    expect(prompt).not.toContain("propose_install");
+    expect(prompt).not.toContain("*.pkg.dev");
     expect(prompt).not.toContain("describe_gar_repository");
   });
 });

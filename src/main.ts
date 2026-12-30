@@ -91,8 +91,7 @@ import {
 import { interruptedTranscripts, personalToolInvocations } from "./sessions/session-store.js";
 import { connectOwnerMcp } from "./harness/mcp.js";
 import { createPersonalVault } from "./vault/personal-vault.js";
-import { installAdmission, privateInstalls } from "./runtime/private-install.js";
-import { freeInstallBytes, sweepInstallStages } from "./office/install-stage.js";
+import { sweepInstallStages } from "./office/install-stage.js";
 import { mutateOfficeSkill } from "./infrastructure/skill-tree.js";
 import { withWorkspaceBrowser } from "./infrastructure/workspace-browser.js";
 import { describeSkillDocuments } from "./harness/skills.js";
@@ -300,6 +299,7 @@ const provisioner = new DockerContainerManager(sandbox.image, {
   limits: sandboxLimits,
   workspaceRoot: workspace.root,
   networkPool: readEnv("SANDBOX_NETWORK_POOL"),
+  garOwnerFor: vault.garOwnerFor,
   githubEgress: vault.githubOwnerFor && githubEgressInstallation(vault.githubOwnerFor),
 });
 try {
@@ -447,22 +447,6 @@ const localWorkTools = admittedWorkTools(
   vault.requestLogin,
   (source) => slackMessagingBot?.handoffs?.reporter(source),
 );
-const installs = privateInstalls({
-  workspaceRoot: () => workspace.root,
-  office(channel) {
-    try {
-      const { key, dir } = workspace.office(createOfficeAddress("slack", channel));
-      return { key, dir };
-    } catch {
-      return undefined;
-    }
-  },
-  available: () => !!vault.current?.cloudDownloads,
-  cloudAccount: (person, office) => vault.current?.cloudAccount(person, office),
-  downloadCloud: async (holder, request) => vault.require().downloadCloud(holder, request),
-  installer: (options) => provisioner.installer(options),
-  freeBytes: freeInstallBytes,
-});
 let eventScheduler: EventScheduler | undefined;
 const eventsForOffice = (office: Office) =>
   new OfficeEventStore(office.eventFiles(), eventScheduler, journal.pendingSchedule);
@@ -577,7 +561,6 @@ if (hasSlack) {
       journal.claimPublic(JSON.stringify(["slack-personal-command", installation, occurrence])),
     receiptJournal: bindSlackReceiptJournal(receiptFiles.files),
     ...native.platform("slack"),
-    installHost: installs,
     handoff: {
       pull: ({ channel: dm, installation, owner }, repository, number) =>
         provisioner.githubPullTitle(
@@ -747,7 +730,6 @@ const shutdown = createProcessShutdownHandler({
         },
       },
       { name: "conversation work", run: () => drainConversationWork(intakeStop, handler) },
-      { name: "private installs", run: () => installs.close() },
       { name: "personal vault", run: vault.close },
     ]);
   },
@@ -766,7 +748,6 @@ await vault.start(
     issueLinkToken: hostLinks.issue,
     computerAdmission: (projection) => verifiedComputerAdmission(journal, projection),
     ownerAdmission: (work) => admittedOwnerWork(journal, work),
-    installAdmission,
   },
   intake.signal,
 );

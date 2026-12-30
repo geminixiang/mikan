@@ -1,41 +1,35 @@
 import { execFile, fork, spawn } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import {
   copyFileSync,
-  existsSync,
-  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
-  readdirSync,
   realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { promisify } from "node:util";
-import { expect, onTestFinished, test, vi } from "vitest";
-import type { InstallHost } from "../src/adapters/slack/types.js";
-import {
-  freeInstallBytes,
-  openInstallStage,
-  readInstallInputs,
-  sweepInstallStages,
-} from "../src/office/install-stage.js";
+import { expect, onTestFinished, test } from "vitest";
 import {
   admittedOwnerWork,
   admittedWorkTools,
   cloudReadTools,
+  verifiedComputerAdmission,
 } from "../src/runtime/live-receipts.js";
-import { installAdmission, privateInstalls } from "../src/runtime/private-install.js";
 import { enrollmentNoticeDelivery } from "../src/runtime/reply-outbox.js";
+import { storedOfficeRecords } from "../src/office/scope.js";
+import { startTurnJournal } from "../src/runtime/turn-journal.js";
+import { githubEgressInstallation } from "../src/sandbox/github-installation.js";
+import { ActorExecutionResolver } from "../src/sandbox/workspace-launch.js";
 import { DockerContainerManager } from "../src/sandbox/provisioner.js";
-import { personalToolInvocations } from "../src/sessions/session-store.js";
+import { installSessionStorage, personalToolInvocations } from "../src/sessions/session-store.js";
 import { issueTestLink } from "../src/test/fixtures/host-links.js";
 import { fixtureJournalFiles } from "../src/test/fixtures/open-connector/dispatch.js";
 import { privateReceiptFixture } from "../src/test/fixtures/vault-private-receipt.js";
-import { runTestTool } from "../src/test/tool-api.js";
+import { runTestTool, TEST_CONTEXT } from "../src/test/tool-api.js";
 import { createWorkspace } from "../src/test/workspace-fixture.js";
 import { isRecord } from "../src/unknown-values.js";
 import { mountPersonalVault } from "../src/vault/personal-kernel.js";
@@ -72,9 +66,6 @@ interface Stats {
   tokens: number;
 }
 
-function engine(...args: string[]) {
-  return runEngine("docker", args, { maxBuffer: 8 * 1024 * 1024 }).then((r) => r.stdout.trim());
-}
 function builtArtifacts(dir: string) {
   return new Promise<void>((done, fail) => {
     const child = spawn(
@@ -85,6 +76,8 @@ function builtArtifacts(dir: string) {
         image,
         "-",
         "/out",
+        pySource,
+        npmSource,
       ]),
       { stdio: ["pipe", "ignore", "inherit"] },
     );
@@ -92,54 +85,6 @@ function builtArtifacts(dir: string) {
     child.on("close", (code) => (code === 0 ? done() : fail(Error("artifact build failed"))));
     child.stdin.end(readFileSync(new URL("./private-install-artifacts.py", import.meta.url)));
   });
-}
-function projects(dir: string) {
-  const read = (file: string) => readFileSync(join(dir, file));
-  const integrity = (file: string) =>
-    "sha512-" + createHash("sha512").update(read(file)).digest("base64");
-  const sha256 = (file: string) => createHash("sha256").update(read(file)).digest("hex");
-  const wheel = (name: string, file: string, dependencies: string) =>
-    `[[package]]\nname = "${name}"\nversion = "1.0.0"\nsource = { registry = "${pySource}/simple/" }\n${dependencies}wheels = [\n    { url = "${pySource}/${name}/${file}", hash = "sha256:${sha256(file)}" },\n]\n`;
-  return {
-    npm: {
-      "package.json": JSON.stringify({
-        name: "consumer",
-        version: "1.0.0",
-        dependencies: { "@acme/demo": "1.0.0-RC.1" },
-      }),
-      "package-lock.json": JSON.stringify({
-        name: "consumer",
-        version: "1.0.0",
-        lockfileVersion: 3,
-        requires: true,
-        packages: {
-          "": { name: "consumer", version: "1.0.0", dependencies: { "@acme/demo": "1.0.0-RC.1" } },
-          "node_modules/@acme/demo": {
-            version: "1.0.0-RC.1",
-            resolved: `${npmSource}/@acme/demo/-/@acme/${files.demo}`,
-            integrity: integrity(files.demo),
-            hasInstallScript: true,
-            dependencies: { "plain-dep": "1.0.0" },
-            bin: { stagejs: "bin/hello.js" },
-          },
-          "node_modules/plain-dep": {
-            version: "1.0.0",
-            resolved: `${npmSource}/plain-dep/-/${files.plain}`,
-            integrity: integrity(files.plain),
-          },
-        },
-      }),
-    },
-    uv: {
-      "pyproject.toml": `[project]\nname="consumer"\nversion="0.1.0"\nrequires-python=">=3.13"\ndependencies=["acme-demo==1.0.0"]\n[[tool.uv.index]]\nname="internal"\nurl="${pySource.replace("https://", "https://oauth2accesstoken@")}/simple/"\ndefault=true\n`,
-      "uv.lock": [
-        'version = 1\nrevision = 3\nrequires-python = ">=3.13"\n',
-        wheel("acme-demo", files.wheel, 'dependencies = [\n    { name = "transitonly" },\n]\n'),
-        '[[package]]\nname = "consumer"\nversion = "0.1.0"\nsource = { virtual = "." }\ndependencies = [\n    { name = "acme-demo" },\n]\n\n[package.metadata]\nrequires-dist = [{ name = "acme-demo", specifier = "==1.0.0" }]\n',
-        wheel("transitonly", files.transit, ""),
-      ].join("\n"),
-    },
-  };
 }
 async function issuer(checkout: string, root: string) {
   const dir = join(root, "issuer");
@@ -155,6 +100,23 @@ async function issuer(checkout: string, root: string) {
   writeFileSync(
     join(dir, "artifacts.json"),
     JSON.stringify({
+      [`${npmHost}${repository}/@acme%2fdemo`]: entry(files.demo + ".json", "application/json"),
+      [`${npmHost}${repository}/plain-dep`]: entry(files.plain + ".json", "application/json"),
+      ...Object.fromEntries(
+        ["acme-demo", "transitonly", "check-group", "check-extra"].map((name) => [
+          `${pyHost}${repository}/simple/${name}/`,
+          entry(name + ".html", "text/html; charset=utf-8"),
+        ]),
+      ),
+      ...Object.fromEntries(
+        ["check-group", "check-extra"].map((name) => {
+          const file = `${name.replace("-", "_")}-1.0.0-py3-none-any.whl`;
+          return [
+            `${pyHost}${repository}/${name}/${file}`,
+            entry(file, "application/octet-stream"),
+          ];
+        }),
+      ),
       [`${npmHost}${repository}/@acme/demo/-/@acme/${files.demo}`]: {
         location: target + "npmFixture",
       },
@@ -230,9 +192,9 @@ async function issuer(checkout: string, root: string) {
   expect(configured.ok).toBe(true);
   return {
     origin,
+    wheel: readFileSync(join(dir, "artifacts", files.wheel)),
     admin,
     api,
-    artifacts: join(dir, "artifacts"),
     mode(mode: "ok" | "html" | "truncate" | "hold") {
       pendingHolds = 0;
       return send({ mode });
@@ -264,18 +226,13 @@ function fixtureEngine(run: Fixture["actual"]) {
     },
   };
 }
-async function proposal(fx: Fixture, input: Record<string, string>) {
-  const tools = admittedWorkTools(fx.journal, fixtureEngine(fx.actual))(fx.actual);
-  const tool = tools.find((candidate) => candidate.name === "propose_install");
-  if (!tool) throw Error("propose_install is not registered");
-  return runTestTool(tool, input, { taskId: 1 });
-}
 function tap(fx: Fixture) {
   const prompt = fx.prompts.at(-1);
   if (!isRecord(prompt) || !Array.isArray(prompt.blocks) || typeof prompt.text !== "string")
-    throw Error("Missing install prompt");
+    throw Error("Missing confirmation prompt");
   const button: unknown = prompt.blocks.at(-1)?.elements?.[0];
-  if (!isRecord(button) || typeof button.value !== "string") throw Error("Missing install button");
+  if (!isRecord(button) || typeof button.value !== "string")
+    throw Error("Missing confirmation button");
   const index = fx.messages.findLastIndex((message) => message.text === prompt.text);
   const ts = "500." + String(index + 1).padStart(6, "0");
   return {
@@ -295,148 +252,102 @@ function tap(fx: Fixture) {
   };
 }
 
-test(
-  "a verified DM can describe an allowed Cloud repository without widening approved private installs",
-  { timeout: 1_200_000 },
-  async () => {
-    const checkout = process.env.MIKAN_TEST_CLOUD_OC_CHECKOUT;
-    if (!checkout)
-      throw Error(
-        "Set MIKAN_TEST_CLOUD_OC_CHECKOUT to the Cloud read and download-capable OC checkout",
-      );
-    const root = mkdtempSync(
-      join(
-        realpathSync(process.env.MIKAN_TEST_FIXTURE_ROOT ?? process.cwd()),
-        ".mikan-install-e2e-",
-      ),
+async function cloudOffice() {
+  const checkout = process.env.MIKAN_TEST_CLOUD_OC_CHECKOUT;
+  if (!checkout)
+    throw Error(
+      "Set MIKAN_TEST_CLOUD_OC_CHECKOUT to the Cloud read and download-capable OC checkout",
     );
-    onTestFinished(() => rmSync(root, { recursive: true, force: true }));
-    const paths = { root: join(root, "work"), stateDir: join(root, "state") };
-    mkdirSync(paths.stateDir, { recursive: true, mode: 0o700 });
-    const stateDir = realpathSync(paths.stateDir);
-    const workspace = createWorkspace(paths);
-    const office = workspace.office({ platform: "slack", conversationId: dm });
-    office.ensure();
-    const owner = createHash("sha256").update(resolve(workspace.root)).digest("hex");
-    const execFileImpl = (file: string, args: string[]) => {
-      if (args[0] === "pull") throw Error("Requires a cached sandbox image");
-      return runEngine(file, args);
-    };
-    const manager = new DockerContainerManager(image, {
-      workspaceRoot: workspace.root,
-      execFileImpl,
-    });
-    const computer = DockerContainerManager.containerName(office.key);
-    const installers = () =>
-      engine(
-        "ps",
-        "-aq",
-        "--filter",
-        "label=mikan.installer",
-        "--filter",
-        `label=mikan.workspace=${owner}`,
-      );
-    const networks = () =>
-      engine(
-        "network",
-        "ls",
-        "-q",
-        "--filter",
-        `label=mikan.workspace=${owner}`,
-        "--filter",
-        "name=installer",
-      );
-    onTestFinished(async () => {
-      for (const id of (await installers()).split("\n").filter(Boolean))
-        await engine("rm", "-f", id);
-      await engine("rm", "-f", computer).catch(() => undefined);
-      for (const id of (await networks()).split("\n").filter(Boolean))
-        await engine("network", "rm", id);
-      await engine("network", "rm", DockerContainerManager.networkName(office.key)).catch(
-        () => undefined,
-      );
-    });
-    const oc = await issuer(checkout, root);
-    const sources = projects(oc.artifacts);
-    function project(directory: string, tool: "npm" | "uv") {
-      const dir = join(office.dir, directory);
-      mkdirSync(dir, { recursive: true });
-      for (const [name, text] of Object.entries(sources[tool]))
-        writeFileSync(join(dir, name), text);
-      return dir;
+  const root = mkdtempSync(
+    join(realpathSync(process.env.MIKAN_TEST_FIXTURE_ROOT ?? process.cwd()), ".mikan-install-e2e-"),
+  );
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  const paths = { root: join(root, "work"), stateDir: join(root, "state") };
+  mkdirSync(paths.stateDir, { recursive: true, mode: 0o700 });
+  const stateDir = realpathSync(paths.stateDir);
+  const workspace = createWorkspace(paths);
+  const office = workspace.office({ platform: "slack", conversationId: dm });
+  office.ensure();
+  return { workspace, office, stateDir, oc: await issuer(checkout, root) };
+}
+async function cloudVault(stateDir: string, oc: Awaited<ReturnType<typeof issuer>>, r: Fixture) {
+  let now = Date.now();
+  const pageOrigin = "https://mikan.invalid";
+  const mounted = await mountPersonalVault({
+    stateDir,
+    endpoint: oc.origin + "/mcp",
+    adminToken: oc.admin,
+    issuerIdentity: "fixture-issuer",
+    journalFiles: fixtureJournalFiles(stateDir),
+    publicJournalFiles: fixtureJournalFiles(stateDir),
+    pageOrigin,
+    clock: () => now,
+    signingKey: Buffer.alloc(32, 7),
+    issueLinkToken: issueTestLink,
+    ownerAdmission: (work) => admittedOwnerWork(r.journal, work),
+    computerAdmission: (projection) => verifiedComputerAdmission(r.journal, projection),
+    readLoginDecision: r.github.read,
+    installReceipt: r.enrollment.installReceipt,
+    readReceipt: r.enrollment.readReceipt,
+    connectNotices: enrollmentNoticeDelivery([r.github.recovery]),
+  });
+  onTestFinished(() => mounted.close());
+  r.github.connect(mounted);
+  expect(mounted.cloudReads).toBe(true);
+
+  async function login(button?: string) {
+    const before = r.messages.length;
+    const link = button ?? (await r.loginSlash("one", "google_cloud"));
+    if (!link?.startsWith(pageOrigin)) throw Error("No login link");
+    const page = await mounted.handlePage(
+      new Request(link, {
+        method: "POST",
+        headers: { origin: pageOrigin, "content-type": "application/x-www-form-urlencoded" },
+        body: "",
+      }),
+    );
+    const state = new URL(page.headers.get("location") ?? "").searchParams.get("state") ?? "";
+    const callback = await oc.api(
+      `/oauth/callback?state=${encodeURIComponent(state)}&code=${randomUUID()}`,
+      { redirect: "manual" },
+    );
+    expect([200, 302]).toContain(callback.status);
+    now += 3000;
+    await mounted.poll();
+    const text = r.messages
+      .slice(before)
+      .map((message) => message.text ?? "")
+      .join(" ");
+    const command = text.match(/confirm google_cloud [0-9a-f-]{36}/)?.[0];
+    expect(text).not.toContain("oct_");
+    if (button) {
+      const click = tap(r);
+      expect(click.actions[0]?.action_id).toBe("mikan.login.confirm");
+      await r.github.click(click);
+      expect(mounted.pendingGitHub("acme")).toHaveLength(0);
+    } else {
+      if (!command) throw Error("No confirmation command");
+      await r.loginSlash("one", command);
     }
-    const inComputer = (script: string) => engine("exec", computer, "sh", "-c", script);
-    await manager.provision(office.key, {
-      mounts: [{ source: office.dir, target: "/workspace" }],
-      conversationId: dm,
-    });
+    expect(r.messages.slice(before).some((m) => m.text?.includes("Connected to"))).toBe(true);
+  }
+  return { mounted, login };
+}
 
-    let vault: Awaited<ReturnType<typeof mountPersonalVault>> | undefined;
-    const installs = privateInstalls({
-      workspaceRoot: () => workspace.root,
-      office: (channel) => (channel === dm ? { key: office.key, dir: office.dir } : undefined),
-      available: () => !!vault?.cloudDownloads,
-      cloudAccount: (person, place) => vault?.cloudAccount(person, place),
-      async downloadCloud(holder, request) {
-        if (!vault) throw Error("OpenConnector unavailable");
-        await vault.downloadCloud(holder, request);
-      },
-      installer: (options) => manager.installer(options),
-      freeBytes: freeInstallBytes,
-    });
-    const outcomes: string[] = [];
-    const waiting: (() => void)[] = [];
-    let dispatched = 0;
-    const installHost: InstallHost = {
-      available: installs.available,
-      review: installs.review,
-      dispatch(target, approved, report) {
-        dispatched++;
-        installs.dispatch(
-          target,
-          approved as Parameters<typeof installs.dispatch>[1],
-          async (text) => {
-            await report(text);
-            outcomes.push(text);
-            waiting.shift()?.();
-          },
-        );
-      },
-    };
-    const nextOutcome = () =>
-      new Promise<string>((done) => waiting.push(() => done(outcomes.at(-1) ?? "")));
-    onTestFinished(() => installs.close());
-
-    const r = await privateReceiptFixture(stateDir, "Please install the dependencies", {
-      office: dm,
-      installHost,
-    });
-    let now = Date.now();
-    const pageOrigin = "https://mikan.invalid";
-    vault = await mountPersonalVault({
-      stateDir,
-      endpoint: oc.origin + "/mcp",
-      adminToken: oc.admin,
-      issuerIdentity: "fixture-issuer",
-      journalFiles: fixtureJournalFiles(stateDir),
-      publicJournalFiles: fixtureJournalFiles(stateDir),
-      pageOrigin,
-      clock: () => now,
-      signingKey: Buffer.alloc(32, 7),
-      issueLinkToken: issueTestLink,
-      ownerAdmission: (work) => admittedOwnerWork(r.journal, work),
-      installAdmission,
-      readLoginDecision: r.github.read,
-      installReceipt: r.enrollment.installReceipt,
-      readReceipt: r.enrollment.readReceipt,
-      connectNotices: enrollmentNoticeDelivery([r.github.recovery]),
-    });
-    const mounted = vault;
-    onTestFinished(() => mounted.close());
-    r.github.connect(mounted);
-    expect(mounted.cloudDownloads).toBe(true);
-    expect(mounted.cloudReads).toBe(true);
-
+test(
+  "Google Cloud sign-in grants only the approved repository metadata in a verified DM",
+  { timeout: 180_000 },
+  async () => {
+    const { stateDir, oc } = await cloudOffice();
+    const r = await privateReceiptFixture(stateDir, "Check my Cloud account", { office: dm });
+    const { mounted, login } = await cloudVault(stateDir, oc, r);
+    let sequence = 1000;
+    const scenario = (text: string) =>
+      privateReceiptFixture(stateDir, text, {
+        journal: r.journal,
+        firstSequence: (sequence += 100),
+        office: dm,
+      });
     async function requestCloudButton() {
       const fx = await scenario("Help me connect Google Cloud");
       try {
@@ -461,79 +372,14 @@ test(
         await fx.close();
       }
     }
-    async function login(button = false) {
-      const before = r.messages.length;
-      const link = button ? await requestCloudButton() : await r.loginSlash("one", "google_cloud");
-      if (!link?.startsWith(pageOrigin)) throw Error("No login link");
-      const page = await mounted.handlePage(
-        new Request(link, {
-          method: "POST",
-          headers: { origin: pageOrigin, "content-type": "application/x-www-form-urlencoded" },
-          body: "",
-        }),
-      );
-      const state = new URL(page.headers.get("location") ?? "").searchParams.get("state") ?? "";
-      const callback = await oc.api(
-        `/oauth/callback?state=${encodeURIComponent(state)}&code=${randomUUID()}`,
-        { redirect: "manual" },
-      );
-      expect([200, 302]).toContain(callback.status);
-      now += 3000;
-      await mounted.poll();
-      const text = r.messages
-        .slice(before)
-        .map((message) => message.text ?? "")
-        .join(" ");
-      const command = text.match(/confirm google_cloud [0-9a-f-]{36}/)?.[0];
-      expect(text).not.toContain("oct_");
-      if (button) {
-        const click = tap(r);
-        expect(click.actions[0]?.action_id).toBe("mikan.login.confirm");
-        await r.github.click(click);
-        expect(mounted.pendingGitHub("acme")).toHaveLength(0);
-      } else {
-        if (!command) throw Error("No confirmation command");
-        await r.loginSlash("one", command);
-      }
-      expect(r.messages.slice(before).some((m) => m.text?.includes("Connected to"))).toBe(true);
-    }
-    let sequence = 1000;
-    const scenario = (text = "Please install the dependencies") =>
-      privateReceiptFixture(stateDir, text, {
-        journal: r.journal,
-        firstSequence: (sequence += 100),
-        office: dm,
-        installHost,
-      });
-    async function proposed(directory: string, tool: "npm" | "uv") {
-      const fx = await scenario();
-      await proposal(fx, { manager: tool, directory });
+    const noReadTool = async () => {
+      const fx = await scenario("Read the repository");
+      expect(cloudReadTools(fx.actual, r.journal, fixtureEngine(fx.actual), mounted)).toEqual([]);
       await fx.close();
-      return { fx, body: tap(fx) };
-    }
-    async function settled() {
-      expect(await oc.tokens()).toBe(0);
-      expect(await installers()).toBe("");
-      expect(await networks()).toBe("");
-      const stages = join(workspace.root, ".mikan-install");
-      expect(existsSync(stages) ? readdirSync(stages) : []).toEqual([]);
-      expect((await oc.stats()).unexpected).toBe(0);
-    }
-
-    project("apps/web", "npm");
-    await expect(
-      proposal(r, { manager: "npm", directory: "apps/web", source: npmSource }),
-    ).rejects.toThrow("propose_install is not registered");
+    };
     await r.close();
-    const unlinked = await scenario();
-    await expect(
-      proposal(unlinked, { manager: "npm", directory: "apps/web", source: npmSource }),
-    ).rejects.toThrow("No confirmed Google Cloud account");
-    expect(
-      cloudReadTools(unlinked.actual, r.journal, fixtureEngine(unlinked.actual), mounted),
-    ).toEqual([]);
-    await unlinked.close();
-    await login();
+    await noReadTool();
+    await login(await requestCloudButton());
 
     const reading = await scenario("Describe the metadata Artifact Registry repository");
     const [describe] = cloudReadTools(
@@ -575,266 +421,204 @@ test(
     expect(await oc.stats()).toMatchObject({ reads: 2, upstream: 0, unexpected: 0 });
     await reading.close();
 
-    await oc.mode("hold");
-    const first = await proposed("apps/web", "npm");
-    expect(first.body.message.text).toContain("Private source: " + npmSource);
-    const held = oc.nextHold();
-    const finished = nextOutcome();
-    await first.fx.github.click(first.body);
-    await held;
-    const [installer] = (await installers()).split("\n");
-    if (!installer) throw Error("No installer container");
-    const address = await engine(
-      "inspect",
-      "-f",
-      "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}",
-      installer,
+    await expect(r.loginSlash("one", "forget google_cloud")).resolves.toContain(
+      "can no longer use",
     );
-    const reach = `node -e 'const s=require("node:net").connect({host:process.argv[1],port:443,timeout:3000});s.once("connect",()=>{console.log("open");s.destroy()});s.once("timeout",()=>{console.log("closed");s.destroy()});s.once("error",()=>console.log("closed"))'`;
-    expect(await inComputer(`${reach} ${address}; ${reach} 127.0.0.1`)).toBe("closed\nclosed");
-    expect(
-      await inComputer(
-        `env | grep -ic -e proxy -e ca_cert -e ssl_cert || true; grep -c pkg.dev /etc/hosts || true; test -e /scratch && echo scratch || true; ls /workspace/apps/web | tr '\\n' ' '`,
-      ),
-    ).toBe("0\n0\npackage-lock.json package.json");
-    const inside = (script: string) => engine("exec", installer, "sh", "-c", script);
-    const secret = `${oc.admin.slice(0, -1)}[${oc.admin.slice(-1)}]`;
-    expect(await inside("grep -c pkg.dev /etc/hosts; env | grep -ic proxy || true")).toBe("1\n0");
-    expect(
-      await inside(
-        `cat /proc/[0-9]*/environ /proc/[0-9]*/cmdline 2>/dev/null | tr '\\0' '\\n' | grep -c -e 'oct[_]' -e 'Beare[r]' -e '${secret}' || true; grep -rl -e 'oct[_]' -e '${secret}' /scratch 2>/dev/null | wc -l`,
-      ),
-    ).toBe("0\n0");
-    expect(
-      await inside(
-        `cd /workspace/apps/web; (mv package-lock.json moved 2>&1 || true) | grep -c 'Read-only'; ls /workspace; ls -A /workspace/apps`,
-      ),
-    ).toBe("1\napps\nweb");
-    const outstanding = await oc.tokens();
-    expect(outstanding).toBeGreaterThan(0);
-    const upstreamBefore = (await oc.stats()).upstream;
-    const probe = `node -e 'const https=require("node:https"),ca=require("node:fs").readFileSync("/scratch/relay.crt");const get=(path)=>new Promise((done)=>https.get({host:"${npmHost}",path,ca,agent:false},(res)=>{res.resume();res.on("end",()=>done(res.statusCode))}).on("error",()=>done("error")));(async()=>{const seen=[];for(const path of process.argv.slice(1))seen.push(await get(path));console.log(seen.join(" "))})()'`;
-    const escapes = [
-      `${repository}/../other/a/-/a-1.0.0.tgz`,
-      `${repository}/%2e%2e/other/a/-/a-1.0.0.tgz`,
-      `${repository}/@acme%2fdemo`,
-      "/acme-lab-1234/other/a/-/a-1.0.0.tgz",
-    ];
-    expect(await inside(`${probe} ${escapes.join(" ")}`)).toBe("502 502 502 403");
-    expect((await oc.stats()).upstream).toBe(upstreamBefore);
-    expect(await oc.tokens()).toBe(outstanding);
-    await oc.release();
-    expect(await finished).toBe(
-      "Installed the locked dependencies in apps/web with npm ci. Install scripts were not run.",
-    );
-    expect(
-      await inComputer(
-        "cd /workspace/apps/web && node_modules/.bin/stagejs && cat node_modules/plain-dep/owner.txt && echo && ls node_modules/@acme/demo | grep -c postinstall-ran || true",
-      ),
-    ).toBe("synthetic-js\nplain-dep\n0");
-    expect((await oc.stats()).upstream).toBe(2);
-    await settled();
+    await noReadTool();
+    expect(await oc.tokens()).toBe(0);
+  },
+);
 
-    await oc.mode("ok");
-    await first.fx.github.click(first.body);
-    project("apps/api", "uv");
-    const second = await proposed("apps/api", "uv");
-    const forged = [
-      { ...second.body, user: { id: "two" } },
-      {
-        ...second.body,
-        channel: { id: "DM-two" },
-        container: { ...second.body.container, channel_id: "DM-two" },
+test(
+  "native uv and npm on the verified Cloud DM computer without GitHub",
+  { timeout: 300_000 },
+  async () => {
+    const { office, workspace, stateDir, oc } = await cloudOffice();
+    const journal = startTurnJournal(
+      join(stateDir, "receipt.sqlite"),
+      storedOfficeRecords(stateDir, installSessionStorage, workspace),
+    );
+    onTestFinished(() => journal.close());
+    const r = await privateReceiptFixture(stateDir, "Set up my computer", { office: dm, journal });
+    const { mounted, login } = await cloudVault(stateDir, oc, r);
+    const manager = new DockerContainerManager(image, {
+      workspaceRoot: workspace.root,
+      engine: "docker",
+      githubEgress: githubEgressInstallation(mounted.githubOwnerFor),
+      garOwnerFor: (p) => mounted.garOwnerFor(p),
+      execFileImpl(file, args) {
+        if (args[0] === "pull") throw Error("Requires a cached sandbox image");
+        if (args[0] === "run") return runEngine(file, ["run", "--pull=never", ...args.slice(1)]);
+        if (args[0] === "network" && args[1] === "create")
+          return runEngine(file, ["network", "create", "--internal", ...args.slice(2)]);
+        return runEngine(file, args);
       },
-      { ...second.body, team: { id: "other" } },
-      { ...second.body, actions: [{ ...second.body.actions[0]!, value: randomUUID() }] },
-      { ...second.body, message: { ...second.body.message, text: second.body.message.text + " " } },
-      { ...second.body, actions: first.body.actions },
-    ];
-    for (const body of forged) await second.fx.github.click(body);
-    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 301_000);
-    await second.fx.github.click(second.body);
-    clock.mockRestore();
-    await second.fx.github.click(second.body);
-    expect(dispatched).toBe(1);
-    expect((await oc.stats()).upstream).toBe(2);
-    expect(
-      lstatSync(join(office.dir, "apps/api/.venv"), { throwIfNoEntry: false }),
-    ).toBeUndefined();
-
-    const third = await proposed("apps/api", "uv");
-    expect(third.body.message.text).toContain("Private source: " + pySource);
-    const uvDone = nextOutcome();
-    await third.fx.github.click(third.body);
-    expect(await uvDone).toBe(
-      "Installed the locked dependencies in apps/api with uv sync. Install scripts were not run.",
-    );
-    expect(
-      await inComputer(
-        "cd /workspace/apps/api && head -1 .venv/bin/stagepy && .venv/bin/stagepy && cat .venv/lib/python*/site-packages/transitonly/owner.txt",
-      ),
-    ).toBe("#!/workspace/apps/api/.venv/bin/python\nsynthetic-python\ntransitonly");
-    await settled();
-
-    const again = await scenario();
-    await expect(
-      proposal(again, { manager: "npm", directory: "apps/web", source: npmSource }),
-    ).rejects.toThrow("node_modules already exists there");
-    await again.close();
-    project("apps/two", "npm");
-    const raced = await proposed("apps/two", "npm");
-    await inComputer(
-      "mkdir /workspace/apps/two/node_modules && echo keep > /workspace/apps/two/node_modules/sentinel",
-    );
-    const before = raced.fx.messages.length;
-    await raced.fx.github.click(raced.body);
-    expect(raced.fx.messages.slice(before).map((m) => m.text?.slice(0, 44))).toEqual([
-      "The files or the account changed after this ",
-    ]);
-    expect(dispatched).toBe(2);
-
-    project("apps/three", "npm");
-    await oc.mode("hold");
-    const appearing = await proposed("apps/three", "npm");
-    const heldAgain = oc.nextHold();
-    const appeared = nextOutcome();
-    await appearing.fx.github.click(appearing.body);
-    await heldAgain;
-    await inComputer(
-      "mkdir /workspace/apps/three/node_modules && echo keep > /workspace/apps/three/node_modules/sentinel",
-    );
-    await oc.release();
-    expect(await appeared).toBe(
-      "Nothing was installed in apps/three: node_modules appeared during the install. I did not retry.",
-    );
-    expect(readdirSync(join(office.dir, "apps/three/node_modules"))).toEqual(["sentinel"]);
-    await settled();
-
-    for (const [directory, mode] of [
-      ["apps/four", "html"],
-      ["apps/five", "truncate"],
-    ] as const) {
-      project(directory, "npm");
-      await oc.mode(mode);
-      const failing = await proposed(directory, "npm");
-      const failed = nextOutcome();
-      await failing.fx.github.click(failing.body);
-      expect(await failed).toMatch(
-        new RegExp(
-          `^Nothing was installed in ${directory}: (a private download was refused|the package manager reported an error)\\. I did not retry\\.$`,
-        ),
+    });
+    onTestFinished(() => manager.remove(office.key));
+    const session = new ActorExecutionResolver(manager).session(office.address, manager);
+    const guest = async (script: string) => {
+      let stdout = "";
+      const result = await session.env()!.exec(
+        ["sh", "-ec", script],
+        {
+          cwd: "/workspace",
+          onOutput(text, _, info) {
+            if (info.stream === "stdout") stdout += text;
+          },
+        },
+        TEST_CONTEXT,
       );
-      expect(readdirSync(join(office.dir, directory)).toSorted()).toEqual([
-        "package-lock.json",
-        "package.json",
-      ]);
-      await settled();
-    }
-
-    project("apps/six", "npm");
-    await oc.mode("hold");
-    const revoked = await proposed("apps/six", "npm");
-    const heldForget = oc.nextHold();
-    const forgotten = nextOutcome();
-    await revoked.fx.github.click(revoked.body);
-    await heldForget;
-    expect(await r.loginSlash("one", "forget google_cloud")).toContain("can no longer use");
-    expect(await forgotten).toMatch(/^Nothing was installed in apps\/six: /);
-    await oc.release();
-    expect(readdirSync(join(office.dir, "apps/six")).toSorted()).toEqual([
-      "package-lock.json",
-      "package.json",
-    ]);
-    await settled();
-    const afterForget = await scenario();
-    await expect(
-      proposal(afterForget, { manager: "npm", directory: "apps/six", source: npmSource }),
-    ).rejects.toThrow("No confirmed Google Cloud account");
-    expect(
-      cloudReadTools(afterForget.actual, r.journal, fixtureEngine(afterForget.actual), mounted),
-    ).toEqual([]);
-    await afterForget.close();
-
-    await oc.mode("ok");
-    await login(true);
-    const stale = await proposed("apps/six", "npm");
+      if (!result.ok) throw result.error;
+      expect(result.value.exitCode, script).toBe(0);
+      return stdout.trim();
+    };
+    const turn = (fx: Fixture, run: () => Promise<void>) =>
+      fx.close(async (_, receipt) => {
+        await session.resolveForRun(receipt.workspaceProjection());
+        try {
+          await run();
+          return "done";
+        } finally {
+          session.endRun();
+        }
+      });
+    await turn(r, async () => {
+      expect(manager.garEnv(office.key)).toBeUndefined();
+      await guest("touch /tmp/persistent-computer");
+    });
     await login();
-    const count = dispatched;
-    await stale.fx.github.click(stale.body);
-    expect(dispatched).toBe(count);
-    const control = await proposed("apps/six", "npm");
-    const controlled = nextOutcome();
-    await control.fx.github.click(control.body);
-    expect(await controlled).toBe(
-      "Installed the locked dependencies in apps/six with npm ci. Install scripts were not run.",
-    );
-    await settled();
-
-    project("apps/seven", "npm");
-    await oc.mode("hold");
-    const interrupted = await proposed("apps/seven", "npm");
-    const heldRestart = oc.nextHold();
-    const abandoned = nextOutcome();
-    await interrupted.fx.github.click(interrupted.body);
-    await heldRestart;
-    expect(await installers()).not.toBe("");
-    const restarted = () =>
-      new DockerContainerManager(image, { workspaceRoot: workspace.root, execFileImpl }).reconcile(
-        workspace.root,
-      );
-    await restarted();
-    expect(await installers()).toBe("");
-    expect(await networks()).toBe("");
-    expect(await abandoned).toMatch(/^Nothing was installed in apps\/seven: /);
-    await oc.release();
-    sweepInstallStages(workspace.root);
-    expect(readdirSync(join(office.dir, "apps/seven")).toSorted()).toEqual([
-      "package-lock.json",
-      "package.json",
-    ]);
-    await settled();
-
-    const crashedInputs = readInstallInputs(office.dir, "apps/seven", "npm");
-    if (typeof crashedInputs === "string") throw Error(crashedInputs);
-    const crashed = openInstallStage({
-      root: workspace.root,
-      office: office.key,
-      directory: "apps/seven",
-      manager: "npm",
-      inputs: crashedInputs,
+    const linked = await privateReceiptFixture(stateDir, "Install and run the tests", {
+      office: dm,
+      journal,
+      firstSequence: 100,
     });
-    await manager.installer({
-      mounts: crashed.mounts,
-      workdir: crashed.workdir,
-      host: npmHost,
-      lifetimeSeconds: 120,
-      computer: office.key,
-    });
+    const manifest = `[project]
+name = "consumer"
+version = "0.1.0"
+requires-python = ">=3.13"
+dependencies = ["acme-demo==1.0.0"]
+[[tool.uv.index]]
+name = "internal"
+url = "https://oauth2accesstoken@${pyHost}${repository}/simple/"
+default = true
+[project.optional-dependencies]
+tests = ["check-extra==1.0.0"]
+[dependency-groups]
+checks = ["check-group==1.0.0"]
+`;
+    writeFileSync(join(office.dir, "pyproject.toml"), manifest);
     writeFileSync(
-      join(crashed.scratch, "..", "claim.json"),
-      JSON.stringify({ office: office.key, directory: "apps/seven", output: "node_modules" }),
+      join(office.dir, "test_native.py"),
+      `import unittest, acme_demo, transitonly, check_group, check_extra
+from pathlib import Path
+class Installed(unittest.TestCase):
+    def test_packages(self):
+        for package in (acme_demo, transitonly, check_group, check_extra):
+            self.assertEqual(Path(package.__file__).with_name("owner.txt").read_text(), package.__name__.replace("_", "-"))
+`,
     );
-    mkdirSync(join(office.dir, "apps/seven/node_modules"), { mode: 0o300 });
-    expect((await installers()).split("\n").filter(Boolean)).toHaveLength(1);
-    await restarted();
-    expect(sweepInstallStages(workspace.root)).toBe(1);
-    expect(readdirSync(join(office.dir, "apps/seven")).toSorted()).toEqual([
-      "package-lock.json",
-      "package.json",
-    ]);
-    await settled();
-
-    await oc.mode("ok");
-    project("apps/eight", "npm");
-    const lost = await proposed("apps/eight", "npm");
-    const total = dispatched;
-    await lost.fx.restart();
-    await lost.fx.github.click(lost.body);
-    expect(dispatched).toBe(total);
-    expect(readdirSync(join(office.dir, "apps/eight")).toSorted()).toEqual([
-      "package-lock.json",
-      "package.json",
-    ]);
-    await settled();
+    writeFileSync(
+      join(office.dir, "package.json"),
+      JSON.stringify({
+        name: "consumer",
+        version: "1.0.0",
+        dependencies: { "@acme/demo": "1.0.0-RC.1" },
+      }),
+    );
+    writeFileSync(
+      join(office.dir, ".npmrc"),
+      `registry=${npmSource}/\naudit=false\nupdate-notifier=false\nfund=false\nfetch-retries=0\n`,
+    );
+    await turn(linked, async () => {
+      await guest("test -f /tmp/persistent-computer");
+      await guest("UV_HTTP_RETRIES=0 uv lock --no-python-downloads");
+      const lock = readFileSync(join(office.dir, "uv.lock"), "utf8");
+      expect(lock).toContain(`${pySource}/simple`);
+      expect(lock).toContain(`${pySource}/acme-demo/${files.wheel}`);
+      expect(lock).not.toContain("oauth2accesstoken");
+      expect(
+        await guest(`uv sync --locked --no-cache
+.venv/bin/python -c 'from importlib.util import find_spec; assert not find_spec("check_group") and not find_spec("check_extra")'
+touch .venv/keep
+.venv/bin/stagepy`),
+      ).toBe("synthetic-python");
+      await guest(`uv sync --locked --no-cache --group checks --extra tests
+test -f .venv/keep
+uv run --no-sync python -m unittest test_native`);
+      expect(readFileSync(join(office.dir, "uv.lock"), "utf8")).toBe(lock);
+      expect(readFileSync(join(office.dir, "pyproject.toml"), "utf8")).toBe(manifest);
+      await guest("npm install --cache=/tmp/npm-install");
+      expect(readFileSync(join(office.dir, "package-lock.json"), "utf8")).toContain(
+        `${npmSource}/@acme/demo/-/@acme/${files.demo}`,
+      );
+      const beforeCi = (await oc.stats()).upstream;
+      expect(
+        await guest(`npm ci --cache=/tmp/npm-ci >/dev/null
+test -f node_modules/@acme/demo/postinstall-ran
+node_modules/.bin/stagejs
+cat node_modules/plain-dep/owner.txt`),
+      ).toBe("synthetic-js\nplain-dep");
+      expect((await oc.stats()).upstream).toBeGreaterThanOrEqual(beforeCi + 2);
+    });
+    const ca = manager.garEnv(office.key)?.NODE_EXTRA_CA_CERTS;
+    if (!ca) throw Error("Missing GAR trust");
+    const probe = async (path: string) =>
+      (
+        await manager.exec(office.key, [
+          "sh",
+          "-c",
+          `curl -s --path-as-is --max-time 30 --resolve ${pyHost}:443:127.0.0.1 --cacert "$1" -o /dev/null -w '%{http_code}:%{exitcode}' "$2" || true`,
+          "probe",
+          ca,
+          `https://${pyHost}${path}`,
+        ])
+      ).stdout.trim();
+    const index = `${repository}/simple/acme-demo/`;
+    const wheel = `${repository}/acme-demo/${files.wheel}`;
+    expect(await probe(index)).toBe("200:0");
+    const beforeDenials = (await oc.stats()).upstream;
+    for (const prefix of ["-other", "/../other", "/%2e%2e/other"])
+      expect(await probe(`${repository}${prefix}/simple/acme-demo/`)).toBe("403:0");
+    expect((await oc.stats()).upstream).toBe(beforeDenials);
+    for (const mode of ["html", "truncate"] as const) {
+      await oc.mode(mode);
+      if (mode === "html") expect(await probe(wheel)).toBe("502:0");
+      else {
+        const result = await manager.exec(office.key, [
+          "sh",
+          "-c",
+          `curl -s --max-time 30 --cacert "$1" -o /workspace/partial.whl -w '%{http_code}:%{exitcode}' "$2" || true`,
+          "probe",
+          ca,
+          `https://${pyHost}${wheel}`,
+        ]);
+        expect(result.stdout.trim()).toMatch(/^200:[1-9]\d*$/);
+        const partial = readFileSync(join(office.dir, "partial.whl"));
+        expect(partial.length).toBeGreaterThan(0);
+        expect(partial.length).toBeLessThanOrEqual(oc.wheel.length);
+        expect(partial.equals(oc.wheel.subarray(0, partial.length))).toBe(true);
+      }
+      expect(await oc.tokens()).toBe(0);
+    }
+    await oc.mode("hold");
+    const pending = probe(wheel);
+    try {
+      await Promise.race([
+        oc.nextHold(),
+        pending.then(() => {
+          throw Error("Download ended before unlink");
+        }),
+      ]);
+      expect(await oc.tokens()).toBeGreaterThan(0);
+      expect(await r.loginSlash("one", "forget google_cloud")).toContain("can no longer use");
+      expect(await oc.tokens()).toBe(0);
+    } finally {
+      await oc.release();
+    }
+    expect(await pending).not.toBe("200:0");
+    const afterUnlink = (await oc.stats()).upstream;
+    expect(await probe(index)).toMatch(/^(000|403):/);
+    expect(await oc.stats()).toMatchObject({ upstream: afterUnlink, unexpected: 0 });
+    expect(await oc.tokens()).toBe(0);
   },
 );

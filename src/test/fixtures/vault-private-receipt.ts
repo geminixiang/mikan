@@ -29,7 +29,6 @@ type GitHubPort = Pick<
 interface ReceiptFixtureOptions {
   onResume?(run: ReceiptRun, journal: ReturnType<typeof startTurnJournal>): Promise<void>;
   handoffs?: Parameters<typeof listenSlackReceipts>[0]["handoffs"];
-  installHost?: Parameters<typeof listenSlackReceipts>[0]["installHost"];
   thread?: string;
   firstSequence?: number;
   peer?: (channel: string) => string | Promise<string>;
@@ -44,7 +43,6 @@ export async function privateReceiptFixture(
   {
     handoffs,
     onResume,
-    installHost,
     thread,
     firstSequence = 0,
     installation = "acme",
@@ -80,7 +78,6 @@ export async function privateReceiptFixture(
   });
   const source = await listenSlackReceipts({
     handoffs,
-    installHost,
     socket: {
       on(event, listener) {
         if (event === "slash_commands") slash = listener;

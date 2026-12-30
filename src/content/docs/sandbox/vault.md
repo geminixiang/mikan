@@ -5,11 +5,9 @@ description: Optionally connect personal accounts to your own DM through OpenCon
 
 **You don't need OpenConnector to start mikan.** Leave both OpenConnector variables unset for chat, workspace files and local reminders. In this mode, `/login` replies “Personal accounts are not enabled here.” Setting up links for other web pages does not enable accounts.
 
-In a Slack DM, ask “Help me sign in to Google Cloud” or name another configured personal OAuth service. Mikan can send a private sign-in button. Authorize in the browser, then return to the same conversation to check the account and confirm or cancel. If a button cannot be confirmed, follow the private instructions instead. Never paste credentials or login links into chat.
+In a Slack DM, name the personal OAuth service you want to connect, for example “Help me sign in to GitHub.” Mikan can send a private sign-in button. Authorize in the browser, then return to the same conversation to check the account and confirm or cancel. If a button cannot be confirmed, follow the private instructions instead. Never paste credentials or login links into chat.
 
-Signing in is not approval for an action. Only eligible GitHub requests can continue automatically. For other services, tell Mikan what to do next. Private dependency installation still needs a separate approval.
-
-For example, ask Mikan to clone a private repository and set up the project. After you confirm GitHub, Mikan can offer Google Cloud sign-in in the same DM if the project uses private Artifact Registry packages. Confirm the Cloud account, then reply “Continue setup” there. If Cloud was already connected, Mikan can show the installation review directly. Check the directory and package source before approving. A first install needs a clean target; keep an existing `.venv` or `node_modules` until you decide what to do with it.
+Only eligible GitHub requests can continue automatically. For example, if you ask Mikan to clone a private repository and set it up, Mikan can clone after GitHub confirmation and offer Google Cloud sign-in for [private packages](#artifact-registry-in-slack-dms). Check what the DM computer can read before confirming Cloud. Then reply “Continue setup” in the same thread. Confirming Cloud won't replay the clone.
 
 ## Enable personal accounts
 
@@ -87,19 +85,35 @@ If Mikan cannot verify both schemas at startup (including when OpenAPI is unavai
 
 ## Artifact Registry in Slack DMs
 
-In your Slack DM, run `/pi-login google_cloud`, check the account and confirm it. Then ask “Is `projects/acme-lab/locations/us-central1/repositories/tools` an npm or Python repository?” Replace the example with the full resource name using a standard project ID, not a project number or domain-scoped ID. Mikan can return only that repository's name and format. This doesn't sign the sandbox into gcloud, enable ADC, or authorize an install.
+Use `uv` or `npm` directly in a project already configured for Google Artifact Registry. You don't need a GitHub connection.
 
-Operators: use an authenticated OpenConnector build with verified Google Cloud identities and the scoped read route. On the dedicated `google_cloud` OAuth client, set `extra.garReadRepositories` to one exact HTTPS root per line, without a trailing slash, for example `https://us-central1-npm.pkg.dev/acme-lab/tools`. Leave the list empty to deny all lookups. This is separate from `garRepositories` for downloads. The user needs `artifactregistry.repositories.get` on the resource. Restart Mikan after upgrading the connector.
+**Before you confirm:** While Google Cloud is linked, every process on your DM computer can read packages. That includes build hooks, install scripts and background processes from other projects. Reads are limited to the exact repositories your operator allows and your account can access. There is no approval per install. Channels don't get this access, and your Google OAuth tokens stay out of the sandbox.
 
 ### Installing private dependencies
 
-A sandbox `401` does not tell you whether your DM account is linked. Signing in on your laptop does not sign in the remote computer. Ask Mikan in your Slack DM to install the locked dependencies in the project directory. The operator must allow the exact repository root in `extra.garRepositories`; metadata access alone is not enough.
+1. In your own verified Slack DM, ask “Help me sign in to Google Cloud” or send `/pi-login google_cloud`. Authorize in the browser, then check and confirm the account in the original DM. If you linked under the old per-install approval system, send `/pi-login google_cloud` and confirm again.
+2. Reply in the same thread with the project directory and what to run. Confirming the account enables reads but doesn't restart your request.
+   - **Python:** “In `scratch/demo`, run `uv lock`, then `uv sync --locked --extra web --group dev`.” Use your project's extra and group names. You can repeat the sync in the existing `.venv`.
+   - **npm:** “Run `npm install` in `scratch/app`.” For a clean install from the lockfile, ask for `npm ci` instead. It removes the existing `node_modules` first.
 
-Review the project, account, source and lock before approving. The installer supports a first install with `uv sync --locked` (wheels only) or `npm ci` (no install scripts). It cannot replace an existing `.venv` or `node_modules`. Use a fresh checkout rather than deleting an environment to get past the check. A confirmation card is not an installation result. Wait for the host's reply.
+OpenConnector supports Python simple index pages and wheels, plus npm package metadata and tarballs. Python source distributions aren't supported. Don't rely on separate `.whl.metadata` files.
 
-After you press **Confirm installation**, look for an acceptance message and then a separate result in the same DM or thread. The Slack spinner alone does not mean the installer started. Approval expires after five minutes. If no result arrives, check the project and the original conversation before requesting another review.
+A `401` alone doesn't tell you whether you're linked. Check `/pi-login`, the project's registry URL and your repository permissions.
 
-Ask “Set up the environment for the project in scratch/demo”. Mikan can identify a single private repository from the lockfile and show it for approval, without asking you for a URL. A missing account in `gcloud auth list` or MCP discovery is normal for host-managed Cloud access. If a previous attempt left a partial `.venv`, check it first. You can ask to move it aside to an unused path before starting over. Scripts in the moved environment may still point to the original path.
+This connection doesn't sign you into `gcloud`, create Application Default Credentials or provide general Cloud access. To sign in directly to the same managed registry hostname, **unlink first** with `/pi-login forget google_cloud`. This stops new reads through Mikan but doesn't clear downloaded files or caches.
+
+### Checking a repository's format
+
+Ask “Is `projects/acme-lab/locations/us-central1/repositories/tools` an npm or Python repository?” Use the full resource name with a standard project ID, not a project number or domain-scoped ID. This separate lookup returns only the repository name and format. A successful lookup doesn't imply download access, or vice versa.
+
+### Operator setup
+
+Use an authenticated OpenConnector build with verified Google Cloud identities and the scoped routes you need. On a dedicated `google_cloud` OAuth client, configure the two lists independently. Enter one exact HTTPS repository root per line, without a trailing slash or `/simple`. Leave a list empty to disable that operation. The user's Google IAM permissions still apply.
+
+- `extra.garRepositories` allows package reads. Examples: `https://us-central1-python.pkg.dev/acme-lab/wheels` and `https://us-central1-npm.pkg.dev/acme-lab/tools`.
+- `extra.garReadRepositories` allows repository name and format lookups. The user needs `artifactregistry.repositories.get` on the resource.
+
+Restart Mikan after upgrading the connector.
 
 ## Link or disconnect in your DM
 

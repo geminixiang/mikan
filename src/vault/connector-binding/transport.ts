@@ -1,3 +1,4 @@
+import type { GarDownload } from "../types.js";
 import { isDeepStrictEqual } from "node:util";
 import { isGarRepositoryName } from "../../gar-repository.js";
 import { mediaType } from "../../media-type.js";
@@ -81,7 +82,8 @@ function connectorEndpoint(options: ConnectorEndpoint) {
     try {
       init.signal?.throwIfAborted();
       const result = fetchFn(target, { ...init, redirect });
-      return init.signal && (init.method === "GET" || init.body === authProbe)
+      return init.signal &&
+        (init.method === "GET" || init.method === "HEAD" || init.body === authProbe)
         ? await waitForInspection(result, init.signal)
         : await result;
     } catch {
@@ -151,19 +153,27 @@ async function detectContracts(endpoint: Endpoint) {
     const components = schemaField(document, "components");
     const git = githubContract(paths, components);
     const accountBindings = tokenArray(components, "expectedAccounts");
-    const downloads = advertisesBinary(
-      paths,
-      "/v1/download/{service}/{connection}/{path}",
-      "get",
-      binary,
-    );
+    const route = "/v1/download/{service}/{connection}/{path}";
+    const parameters = [route, "get", "parameters"].reduce<unknown>(schemaField, paths);
+    const downloads =
+      advertisesBinary(paths, route, "get", binary) &&
+      Array.isArray(parameters) &&
+      parameters.some(
+        (p: unknown) =>
+          isRecord(p) && p.in === "header" && p.name === "X-OO-Connector-Expected-Account",
+      );
     const readSchema = responseSchema(
       paths,
       "/v1/read/{service}/{connection}/{path}",
       "get",
       "application/json",
     );
-    return { git, downloads, accountBindings, reads: schemaField(readSchema, "type") === "object" };
+    return {
+      git,
+      downloads,
+      accountBindings,
+      reads: schemaField(readSchema, "type") === "object",
+    };
   } catch {
     return;
   }
@@ -361,9 +371,10 @@ async function reconcileMints(endpoint: Endpoint, journal: Journal): Promise<voi
 
 type CloudGrantKind = "download" | "read";
 interface CloudGetOptions {
+  method?: GarDownload["method"];
   kind: CloudGrantKind;
   signal: AbortSignal;
-  principal?: string;
+  principal: string;
 }
 interface ExpectedAccount {
   connectionId: string;
@@ -560,16 +571,17 @@ async function mintScopedToken(
       ownerPost: ownerPost(endpoint, token),
       discover: () => discoverApps(endpoint, token, ownerScope),
       revoke: () => revoke(id, token),
-      cloudGet(path: string, { kind, signal: requestSignal, principal }: CloudGetOptions) {
+      cloudGet(path: string, request: CloudGetOptions) {
+        const { kind, principal, method = "GET" } = request;
         const headers = new Headers({
           Authorization: `Bearer ${token}`,
           "Accept-Encoding": "identity",
+          "X-OO-Connector-Expected-Account": principal,
         });
-        if (principal !== undefined) headers.set("X-OO-Connector-Expected-Account", principal);
         return endpoint.runtime(
           path,
-          { method: "GET", signal: requestSignal, headers },
-          kind === "read" ? "Cloud read" : undefined,
+          { method, signal: request.signal, headers },
+          kind === "read" ? "Cloud read" : "Cloud download",
         );
       },
       github: (options: GithubSnapshot) => githubRequest(endpoint, token, options),
@@ -671,27 +683,51 @@ function publicDeployment(
   contracts: Awaited<ReturnType<typeof detectContracts>>,
 ) {
   const runTeamAction = teamActions(endpoint, journal);
+  async function localConfigs(signal: AbortSignal) {
+    const reply = await endpoint.admin("GET", "/api/oauth/configs", undefined, signal);
+    const configs = await json(reply, "OAuth services", signal);
+    if (!Array.isArray(configs)) throw Error("Invalid OAuth services");
+    return configs.flatMap((config: unknown) =>
+      isRecord(config) &&
+      config.configured === true &&
+      isRecord(config.oauthSource) &&
+      config.oauthSource.mode === "local" &&
+      Array.isArray(config.missingFields) &&
+      !config.missingFields.length &&
+      typeof config.service === "string" &&
+      !config.service.includes(options.adminToken) &&
+      validConnectorId(config.service)
+        ? [{ service: config.service, extra: config.extra }]
+        : [],
+    );
+  }
   return Object.freeze({
     [deploymentBrand]: true as const,
     async localOAuthServices(signal = AbortSignal.timeout(10000)) {
-      const reply = await endpoint.admin("GET", "/api/oauth/configs", undefined, signal);
-      const configs = await json(reply, "OAuth services", signal);
-      if (!Array.isArray(configs)) throw Error("Invalid OAuth services");
-      return configs
-        .flatMap((config: unknown) =>
-          isRecord(config) &&
-          config.configured === true &&
-          isRecord(config.oauthSource) &&
-          config.oauthSource.mode === "local" &&
-          Array.isArray(config.missingFields) &&
-          !config.missingFields.length &&
-          typeof config.service === "string" &&
-          !config.service.includes(options.adminToken) &&
-          validConnectorId(config.service)
-            ? [config.service]
-            : [],
+      return (await localConfigs(signal)).map(({ service }) => service).toSorted();
+    },
+    async garRoots(signal: AbortSignal) {
+      const configs = (await localConfigs(deadline(signal))).filter(
+        ({ service }) => service === googleCloudService,
+      );
+      const value = schemaField(configs[0]?.extra, "garRepositories");
+      if (configs.length !== 1 || typeof value !== "string" || value.includes(options.adminToken))
+        return [];
+      const roots = new Set<string>();
+      for (const line of value.split(/\r?\n/)) {
+        const root = line.trim();
+        if (!root) continue;
+        const match = /^https:\/\/([^/]+)-(?:python|npm)\.pkg\.dev\/([^/]+)\/([^/]+)$/.exec(root);
+        if (
+          !match ||
+          !isGarRepositoryName(
+            `projects/${match[2]}/locations/${match[1]}/repositories/${match[3]}`,
+          )
         )
-        .toSorted();
+          return [];
+        roots.add(root);
+      }
+      return Object.freeze([...roots]);
     },
     async enrollment(service: string): Promise<unknown[]> {
       if (!validConnectorId(service)) throw Error("Invalid provider name");
@@ -1143,19 +1179,15 @@ export async function prepareOpenConnector(
 
 interface CloudRequest {
   deployment: ConnectorDeployment;
-  connection: { service: typeof googleCloudService; id: string; scope: string; principal?: string };
+  connection: { service: typeof googleCloudService; id: string; scope: string; principal: string };
   verify(scope: string, id: string): Promise<boolean>;
   current(): boolean;
   signal: AbortSignal;
   trackRevoke(revoke: () => Promise<void>): () => void;
 }
-interface CloudDownload extends CloudRequest {
-  maxBytes: number;
-  segments: readonly string[];
-  write(chunk: Uint8Array, signal: AbortSignal): Promise<void>;
-}
+interface CloudDownload
+  extends CloudRequest, Pick<GarDownload, "segments" | "method" | "start" | "write"> {}
 interface CloudRead extends CloudRequest {
-  connection: CloudRequest["connection"] & { principal: string };
   name: string;
 }
 interface CloudLifetime {
@@ -1164,6 +1196,7 @@ interface CloudLifetime {
   progress(): void;
 }
 interface CloudOperation<T> {
+  method?: GarDownload["method"];
   kind: CloudGrantKind;
   path: string;
   deliver(reply: Response, lifetime: CloudLifetime): Promise<T>;
@@ -1183,11 +1216,7 @@ async function withCloudGrant<T>(options: CloudRequest, operation: CloudOperatio
   const { kind } = operation;
   const runtime = deployments.get(options.deployment);
   const { id, scope, service, principal } = options.connection;
-  if (
-    principal === undefined
-      ? kind === "read"
-      : typeof principal !== "string" || !/^[!-~]{1,255}$/.test(principal)
-  )
+  if (typeof principal !== "string" || !/^[!-~]{1,255}$/.test(principal))
     throw Error("Invalid expected Cloud account");
   if (
     !runtime ||
@@ -1232,7 +1261,12 @@ async function withCloudGrant<T>(options: CloudRequest, operation: CloudOperatio
       if (!grant) throw Error(retired);
       await verify();
       check();
-      const reply = await grant.cloudGet(path, { kind, signal, principal });
+      const reply = await grant.cloudGet(path, {
+        kind,
+        signal,
+        principal,
+        method: operation.method,
+      });
       result = await operation.deliver(reply, { signal, check, progress: () => idle.refresh() });
     } finally {
       if (kind === "download") {
@@ -1252,23 +1286,31 @@ async function withCloudGrant<T>(options: CloudRequest, operation: CloudOperatio
     untrack?.();
   }
 }
-export async function forwardCloudDownload(options: CloudDownload): Promise<void> {
-  const { maxBytes } = options;
+export async function forwardGarDownload(options: CloudDownload): Promise<void | number> {
+  const { method } = options;
   const parts = [...options.segments];
   if (
-    !Number.isSafeInteger(maxBytes) ||
-    maxBytes < 1 ||
-    !parts.length ||
+    (method !== "GET" && method !== "HEAD") ||
+    parts.length < 4 ||
     !parts.every(validDownloadPart)
   )
     throw Error("Unavailable download");
   return withCloudGrant(options, {
     kind: "download",
     path: parts.join("/"),
+    method,
     async deliver(reply, { signal, check, progress }) {
-      const { reader, expected, limit } = openDownload(reply, maxBytes, parts.at(-1) ?? "");
+      if (reply.status >= 400) {
+        void reply.body?.cancel().catch(() => undefined);
+        check();
+        return reply.status;
+      }
+      const { reader, expected, limit, type } = openDownload(reply, parts, method);
       let bytes = 0;
       try {
+        check();
+        options.start(type, expected);
+        if (!reader) return;
         for (;;) {
           check();
           const chunk = await waitForInspection(reader.read(), signal);
@@ -1286,8 +1328,8 @@ export async function forwardCloudDownload(options: CloudDownload): Promise<void
           progress();
         }
       } finally {
-        void reader.cancel().catch(() => undefined);
-        reader.releaseLock();
+        void reader?.cancel().catch(() => undefined);
+        reader?.releaseLock();
       }
     },
   });
@@ -1321,22 +1363,29 @@ export async function forwardCloudRead(
   });
 }
 const binary = "application/octet-stream";
-const artifactTypes = [
-  [".tgz", [binary, "application/gzip", "application/x-gzip"]],
-  [".whl", [binary, "application/zip"]],
-] as const;
-function openDownload(reply: Response, maxBytes: number, artifact: string) {
+const simpleTypes = [
+  "text/html",
+  "application/vnd.pypi.simple.v1+html",
+  "application/vnd.pypi.simple.v1+json",
+];
+const npmTypes = ["application/json", "application/vnd.npm.install-v1+json"];
+const wheelTypes = [binary, "application/zip"];
+const tarballTypes = [binary, "application/gzip", "application/x-gzip"];
+function openDownload(reply: Response, parts: string[], method: GarDownload["method"]) {
+  const python = parts[0]?.endsWith("-python.pkg.dev");
+  const metadata = python ? parts[3] === "simple" && parts.at(-1) === "" : parts.length === 4;
+  const types = python ? (metadata ? simpleTypes : wheelTypes) : metadata ? npmTypes : tarballTypes;
+  const maxBytes = (metadata ? 8 : 64) * 1024 * 1024;
   const header = reply.headers.get("content-length");
   const expected = header === null ? undefined : Number(header);
   const limit = expected ?? maxBytes;
-  const types: readonly string[] = artifactTypes.find(([suffix]) =>
-    artifact.endsWith(suffix),
-  )?.[1] ?? [binary];
-
+  const type = reply.headers.get("x-oo-connector-content-type") ?? binary;
   if (
     reply.status !== 200 ||
-    !reply.body ||
-    !types.includes(reply.headers.get("content-type") ?? "") ||
+    (method === "HEAD" ? !!reply.body : !reply.body) ||
+    reply.headers.get("content-type") !== binary ||
+    !types.includes(type) ||
+    reply.headers.has("content-range") ||
     reply.headers.has("content-encoding") ||
     (header !== null &&
       (!/^\d+$/.test(header) || !Number.isSafeInteger(expected) || limit > maxBytes))
@@ -1344,5 +1393,5 @@ function openDownload(reply: Response, maxBytes: number, artifact: string) {
     void reply.body?.cancel().catch(() => undefined);
     throw Error("Download rejected");
   }
-  return { reader: reply.body.getReader(), expected, limit };
+  return { reader: reply.body?.getReader(), expected, limit, type };
 }

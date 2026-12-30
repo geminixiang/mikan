@@ -44,7 +44,9 @@ import type {
 import { errorMessage, isRecord } from "../unknown-values.js";
 import type { DockerExecFile } from "./types.js";
 import { materializeWorkspace } from "../office/projection.js";
-import { GithubComputerProvisioning, engineEgressFormat } from "./github-provisioning.js";
+import { engineEgressFormat } from "./computer-egress.js";
+import { GarComputerProvisioning } from "./gar-computer.js";
+import { GithubComputerProvisioning } from "./github-provisioning.js";
 import { jobLease } from "./job-lease.js";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
 import { createContainerExecutionEnv } from "./container.js";
@@ -52,9 +54,10 @@ import { helperMount } from "./helper.js";
 import { SandboxBridges } from "./bridges.js";
 import * as oci from "./oci.js";
 import { containerEngine } from "./engine.js";
-import { startInstaller, sweepInstallers } from "./installer.js";
+import { sweepInstallers } from "./installer.js";
 
 export class DockerContainerManager {
+  private readonly gar?: GarComputerProvisioning;
   private readonly github?: GithubComputerProvisioning;
   private state = new Map<string, ContainerState>();
   private keyQueues = new Map<string, Promise<unknown>>();
@@ -78,13 +81,14 @@ export class DockerContainerManager {
       workspaceRoot: options.workspaceRoot,
     });
     this.limits = options.limits;
+    const egress = (key: string) =>
+      this.inspect(DockerContainerManager.containerName(key), engineEgressFormat);
+    this.gar =
+      options.garOwnerFor &&
+      new GarComputerProvisioning(options.garOwnerFor, egress, () => this.engine, this.run);
     this.github =
       options.githubEgress &&
-      new GithubComputerProvisioning(
-        options.githubEgress,
-        (key) => this.inspect(DockerContainerManager.containerName(key), engineEgressFormat),
-        this.run,
-      );
+      new GithubComputerProvisioning(options.githubEgress, egress, this.run);
     this.execFileImpl = options.execFileImpl ?? execFileAsync;
     this.configuredEngine = options.engine;
     this.timeZone = options.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -129,43 +133,6 @@ export class DockerContainerManager {
     });
   }
 
-  async installer(options: {
-    mounts: ContainerMount[];
-    workdir: string;
-    host: string;
-    lifetimeSeconds: number;
-    computer: string;
-  }) {
-    const image = await this.pulledImageId();
-    const computer = await this.inspectContainer(options.computer);
-    if (computer?.imageId && computer.imageId !== image)
-      throw Error("Conversation computer runs another image");
-    const token = randomUUID();
-    const key = `installer-${token}`;
-    const network = await this.bridges.ensure(key);
-    const removeBridge = () => this.bridges.removeInstance(key, network);
-    try {
-      const started = await startInstaller({
-        ...options,
-        run: this.run,
-        engine: this.engine,
-        image,
-        token,
-        network,
-        owner: this.bridges.workspaceOwner,
-        isolation: oci.isolation(this.limits),
-      });
-      let removal: Promise<void> | undefined;
-      return {
-        ...started,
-        remove: () => (removal ??= started.remove().then(removeBridge)),
-      };
-    } catch (error) {
-      await removeBridge().catch(() => undefined);
-      throw error;
-    }
-  }
-
   static containerName(containerKey: string): string {
     return `mikan-sandbox-${containerKey}`;
   }
@@ -199,6 +166,7 @@ export class DockerContainerManager {
     let id = snapshot?.id;
     try {
       if (!snapshot || drift) {
+        this.gar?.retire(containerKey);
         await this.github?.retire(containerKey);
         let leftBehind: string | undefined;
         if (snapshot) {
@@ -219,6 +187,7 @@ export class DockerContainerManager {
         log.logInfo(`Container ${containerName} started`);
       }
     } catch (err) {
+      this.gar?.retire(containerKey);
       await this.github?.retire(containerKey);
       this.state.delete(containerKey);
       if (!(await this.containerExists(containerName))) await this.bridges.remove(containerKey);
@@ -229,6 +198,13 @@ export class DockerContainerManager {
     await this.applyResourceLimits(containerKey);
     if (!oci.isInstanceId(id)) throw Error("Missing provisioned container ID");
     await this.attachGithub(containerKey, id, options);
+    try {
+      await this.gar?.ensure(containerKey, id, options, snapshot?.id !== id);
+    } catch {
+      log.logWarning(
+        `Personal package reads are unavailable in ${containerKey}; other work continues`,
+      );
+    }
     return id;
   }
 
@@ -247,6 +223,10 @@ export class DockerContainerManager {
 
   githubPullTitle(...args: Parameters<GithubComputerProvisioning["pullTitle"]>) {
     return this.github?.pullTitle(...args) ?? Promise.resolve(undefined);
+  }
+
+  garEnv(containerKey: string) {
+    return this.gar?.guestEnv(containerKey);
   }
 
   bindGithubEnv(containerKey: string) {
@@ -297,6 +277,7 @@ export class DockerContainerManager {
 
   private async stopInner(containerKey: string): Promise<void> {
     if (isSnapshotKey(containerKey)) return this.removeInner(containerKey);
+    this.gar?.retire(containerKey);
     await this.github?.retire(containerKey);
     const containerName = DockerContainerManager.containerName(containerKey);
     const snapshot = await this.inspectContainer(containerKey);
@@ -316,6 +297,7 @@ export class DockerContainerManager {
   }
 
   private async removeInner(containerKey: string): Promise<void> {
+    this.gar?.retire(containerKey);
     await this.github?.retire(containerKey);
     const containerName = DockerContainerManager.containerName(containerKey);
     const snapshot = await this.inspectContainer(containerKey);
@@ -339,6 +321,7 @@ export class DockerContainerManager {
 
   async reconcile(workspaceRoot: string): Promise<void> {
     this.bridges.bindWorkspace(workspaceRoot);
+    this.gar?.reset();
     await this.github?.reset();
     const names = await this.listContainerNamesByLabel();
     this.state.clear();

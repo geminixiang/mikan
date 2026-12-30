@@ -328,15 +328,11 @@ function buildCredentialsPrompt(input: BuildSystemPromptOptions): string {
     "For development, use fixtures, mocks or dummy `.env` values. If a step needs real application secrets, a private network or a Docker daemon, finish the other checks, say what remains unverified and give the user safe commands to run on their own workstation. Never request their `.env` file or host Docker socket.",
     "For Google Workspace and Sentry use only the owner's confirmed OpenConnector account in their DM. Do not install or authenticate a CLI as a fallback.",
   ];
-  if (input.platform.name === "slack") {
-    const install =
-      input.conversationKind === "direct" && input.personalToolNames?.includes("propose_install")
-        ? "use `propose_install` instead of bash"
-        : "report that the host installer is unavailable this turn";
+  if (input.platform.name === "slack" && input.conversationKind === "direct")
     lines.push(
-      `Before installing dependencies, check the manifest and lock. For private Artifact Registry (\`*.pkg.dev\`) ${install}; don't probe with an install.`,
+      "For project setup, follow the repo's docs and CI. Check the manifest and lockfile, then use native commands in bash (e.g. `uv sync` or `npm ci`) with the required extras, editable installs and checks.",
+      "For Artifact Registry (`*.pkg.dev`), keep the project's registry settings; don't rewrite URLs or add credentials. Denied metadata does not prove a package is missing or that IAM denied access.",
     );
-  }
   return lines.join("\n");
 }
 
