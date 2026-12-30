@@ -74,6 +74,7 @@ export interface ReplyLookup<Destination> {
   ): Promise<Destination | undefined>;
 }
 export interface PrivateDestination {
+  githubSetup?: Pick<NativeDelivery, "offerLogin" | "prepareInstallOffer">;
   peer: string;
   reply: NativeDelivery["reply"];
   stream?: PrivateStream;

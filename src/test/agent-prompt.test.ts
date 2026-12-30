@@ -278,6 +278,8 @@ describe("host conversation and access", () => {
         personalToolNames: ["request_login"],
       });
       expect(prompt).toContain("call `request_login` first");
+      expect(prompt).not.toContain("For GitHub sign-in");
+      expect(prompt).toContain("only for services listed by the tool");
       expect(prompt).not.toMatch(/request_github_login|pi-login|\/login/);
     },
   );

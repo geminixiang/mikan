@@ -9,6 +9,8 @@ In a Slack DM, ask “Help me sign in to Google Cloud” or name another configu
 
 Signing in is not approval for an action. Only eligible GitHub requests can continue automatically. For other services, tell Mikan what to do next. Private dependency installation still needs a separate approval.
 
+For example, ask Mikan to clone a private repository and set up the project. After you confirm GitHub, Mikan can offer Google Cloud sign-in in the same DM if the project uses private Artifact Registry packages. Confirm the Cloud account, then reply “Continue setup” there. If Cloud was already connected, Mikan can show the installation review directly. Check the directory and package source before approving. A first install needs a clean target; keep an existing `.venv` or `node_modules` until you decide what to do with it.
+
 ## Enable personal accounts
 
 1. Use an OpenConnector installation with authenticated access. Set `OPENCONNECTOR_ENDPOINT` to its MCP endpoint, for example `https://oc.example.com/mcp`, and `OPENCONNECTOR_ADMIN_TOKEN` to its admin token in the daemon's private environment. Keep that token on the host.

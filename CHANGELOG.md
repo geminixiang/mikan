@@ -17,6 +17,8 @@ change in a minor release.
 
 ### Fixed
 
+- After GitHub confirmation in a Slack DM, Mikan can offer Google Cloud sign-in for private dependencies or request a separate installation approval if Cloud is already connected. Confirming Cloud tells you how to continue without replaying the clone.
+
 - Distinguish Slack DMs from shared channels before the model acts. Show the current GitHub sign-in state to the agent, and mark short live DM answers that used no tools so a text reply is not mistaken for an action.
 
 - Show the agent the current Slack DM’s managed Google Cloud link and installer availability. Detect a single Artifact Registry source from uv and npm lockfiles and show it on the approval card. An empty native credential list does not imply that the DM needs another login.

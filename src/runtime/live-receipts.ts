@@ -138,12 +138,14 @@ type ReportPull = (pullRequest: string) => Promise<string>;
 interface WorkToolOptions {
   openJobs?: OpenJobs;
   requestLogin?: RequestLogin;
+  cloudOnly: boolean;
   report?: ReportPull;
 }
 function registeredTool(
   run: ReceiptRun,
   engine: PersonalInvocation,
   currentWork: () => Promise<ReceiptRun | undefined>,
+  cloudOnly: boolean,
 ) {
   const logins = new Map<string, Promise<string>>();
   return function tool(
@@ -151,13 +153,21 @@ function registeredTool(
     fields: readonly string[],
     execute: (args: Record<string, string>) => Promise<string>,
   ): ToolRegistration {
+    const cloudLogin = cloudOnly && name === "request_login";
     const schema = Type.Object(
-      Object.fromEntries(fields.map((f) => [f, Type.String({ minLength: 1 })])),
+      Object.fromEntries(
+        fields.map((f) => [
+          f,
+          cloudLogin ? Type.Literal("google_cloud") : Type.String({ minLength: 1 }),
+        ]),
+      ),
       { additionalProperties: false },
     );
     return engine.wrap({
       name,
-      description: privateToolDescriptions[name] ?? name.replaceAll("_", " "),
+      description: cloudLogin
+        ? "Request Google Cloud sign-in for private Artifact Registry dependencies in this DM. Only service=google_cloud is available. Wait for confirmation."
+        : (privateToolDescriptions[name] ?? name.replaceAll("_", " ")),
       parameters: schema,
       execute: async (args) => {
         const task = engine.currentTask();
@@ -194,12 +204,12 @@ function registeredWorkTools(
   work: Work,
   engine: PersonalInvocation,
   handles: Map<string, RunningJob>,
-  { openJobs, requestLogin, report }: WorkToolOptions,
+  { openJobs, requestLogin, report, cloudOnly }: WorkToolOptions,
 ): ToolRegistration[] {
   async function currentWork() {
     return (await verifyWorkInvocation(engine, run))?.() ? run : undefined;
   }
-  const tool = registeredTool(run, engine, currentWork);
+  const tool = registeredTool(run, engine, currentWork, cloudOnly);
   const jobKey = (ref: string) => `${work.anchor.sessionInstanceId}:${ref}`;
   const tools = [
     tool("schedule_periodic", ["text", "cron", "timezone"], async ({ text, cron, timezone }) => {
@@ -213,11 +223,10 @@ function registeredWorkTools(
       return "Scheduled";
     }),
   ];
-  if (requestLogin)
-    tools.push(
-      tool("request_login", ["service"], ({ service }) => requestLogin(run, service!)),
-      tool("request_github_login", [], () => requestLogin(run, "github")),
-    );
+  if (requestLogin) {
+    tools.push(tool("request_login", ["service"], ({ service }) => requestLogin(run, service!)));
+    if (!cloudOnly) tools.push(tool("request_github_login", [], () => requestLogin(run, "github")));
+  }
   if (report)
     tools.push(tool("report_to_channel", ["pull_request"], (args) => report(args.pull_request!)));
   if (openJobs)
@@ -270,7 +279,12 @@ export function admittedOwnerWork(journal: Journal, candidate: object) {
     loginPrompt: receipt.offerLogin
       ? {
           send: async (url: string, service: string) => {
-            if (!receipt.current() || !receipt.offerLogin) throw Error("Login request retired");
+            if (
+              !receipt.current() ||
+              !receipt.offerLogin ||
+              (receipt.cloudOnly && service !== "google_cloud")
+            )
+              throw Error("Login request retired");
             await receipt.offerLogin(url, service);
             if (service === "github") receipt.work.githubOffered();
           },
@@ -397,6 +411,7 @@ export function cloudReadTools(
   const receipt = issued.get(run);
   if (
     !vault?.cloudReads ||
+    receipt?.cloudOnly ||
     receipt?.journal !== journal ||
     !receipt.liveOffice ||
     !receipt.computer ||
@@ -471,7 +486,7 @@ export function cloudContext(
     `Current private Slack DM. GitHub: ${vault?.loginState(run, "github") ?? "unavailable"} (host binding, not repository permissions). Google Cloud: ${status}. Installer: propose_install ${install ? (linked ? "available" : "requires a confirmed link") : "unavailable"}.`,
     "Host credentials are not available through gcloud auth list, ADC, shell commands or MCP list_connections. Empty results and 401s do not indicate a missing host login.",
     !linked && vault && login
-      ? "For private GAR access call request_login with service=google_cloud and wait for confirmation."
+      ? "If the project needs private GAR packages, call request_login with service=google_cloud before propose_install or any install command. After Google Cloud confirmation the owner must reply here to continue. This does not apply to GitHub confirmation."
       : "",
   ]
     .filter(Boolean)
@@ -496,6 +511,7 @@ export function admittedWorkTools(
       installProposal(run, admission, engine),
       registeredWorkTools(run, admission.work, engine, handles, {
         openJobs,
+        cloudOnly: admission.cloudOnly,
         requestLogin: admission.offerLogin ? requestLogin : undefined,
         report:
           run.platform === "slack" && occurrence
@@ -762,8 +778,13 @@ function activeReceipt(
     computer,
     retired,
     reportOrigin: receipt.directMessage ? work.anchor.occurrenceId : receipt.githubOrigin,
-    prepareInstallOffer: receipt.directMessage ? receipt.prepareInstallOffer : undefined,
-    liveOffice: receipt.directMessage ? work.anchor.privateOfficeId : undefined,
+    cloudOnly: !!receipt.githubOrigin,
+    prepareInstallOffer:
+      receipt.directMessage || receipt.githubOrigin ? receipt.prepareInstallOffer : undefined,
+    liveOffice:
+      receipt.directMessage || (receipt.githubOrigin && receipt.offerLogin)
+        ? work.anchor.privateOfficeId
+        : undefined,
     reconnect: reconnectSender(receipt, current),
     offerLogin: receipt.offerLogin,
   };
@@ -1173,6 +1194,10 @@ async function dispatchRegistered(dispatch: RegisteredDispatch) {
     if (work.settle(unconfirmed) && unconfirmed) await outbox.send(work.replyId);
     return;
   }
+  const setup =
+    github && registered && !recovered && native.platform === "slack"
+      ? bound.githubSetup
+      : undefined;
   if (github && registered && recovered && !work.hasEngine()) recovered = false;
   return finishExecution({
     ...dispatch,
@@ -1181,6 +1206,8 @@ async function dispatchRegistered(dispatch: RegisteredDispatch) {
     recovered,
     authorized: () => authorized() === true,
     githubOrigin: github ? registered?.occurrence : undefined,
+    offerLogin: setup?.offerLogin,
+    prepareInstallOffer: setup?.prepareInstallOffer,
     input: { text: recovered ? "" : registered!.text, attachments: [] },
     unconfirmed,
     failureFallback: recovered

@@ -9,6 +9,8 @@ description: 在私信中管理个人 OpenConnector 账户。
 
 登录不等于批准操作。只有符合条件的 GitHub 请求可以自动继续。其他服务登录后，请告诉 Mikan 下一步做什么。安装私有依赖仍须另行批准。
 
+例如，请 Mikan 克隆私有仓库并准备环境。确认 GitHub 账号后，如果项目需要 Artifact Registry 私有软件包，Mikan 可以在同一私信中提供 Google Cloud 登录按钮。确认 Cloud 账号后，请在原处回复“继续安装”。若 Cloud 已关联，Mikan 可以直接提出安装申请。批准前请核对目录和软件包来源。首次安装需要干净的目标目录，请先保留已有的 `.venv` 或 `node_modules`，再决定如何处理。
+
 不加服务名即可查看已在本机配置的 OAuth 服务，不会启动授权。[配置和连接 GitHub（英文）](/sandbox/vault/#configure-a-provider-oauth-app)
 
 在私信中用 `/pi-login`（Slack）或 `/login`（Discord、Telegram）查看服务，加上服务名即可连接。Slack 用 `/pi-login forget <service>`，Discord 和 Telegram 用 `/login forget <service>`，即可停止 Mikan 使用该账户。团队的 OpenConnector 中仍保留账户连接，如需删除请联系管理员。个人账户不可用时，`/login` 会明确说明。登录链接仅限本人、短期有效且只能使用一次。不要打开别人的链接。如果提供方返回账户身份，连接后可在私信确认。

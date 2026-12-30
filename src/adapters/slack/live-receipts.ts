@@ -194,6 +194,7 @@ function slackDiagnostic(
 function slackRecovery(
   installation: string,
   { web, current, workSignal, renderReply, stream, messagingInfo }: SlackReceiptTransport,
+  approvals: ReceiptListeners["approvals"],
 ) {
   const currentRoute = () => current?.(installation) !== false;
   return {
@@ -251,6 +252,19 @@ function slackRecovery(
       const diagnosticThread = thread ?? (isSlackMessageTs(incoming) ? incoming : null);
       return {
         peer,
+        githubSetup:
+          current && isSlackMessageTs(incoming)
+            ? {
+                offerLogin: loginSender({ web, installation, current }, channel, thread, peer),
+                prepareInstallOffer: approvals?.offer({
+                  installation,
+                  channel,
+                  thread,
+                  owner: peer,
+                  occurrence: incoming,
+                }),
+              }
+            : undefined,
         confirmLogin: loginConfirmationSender({ web, current, installation }, channel, thread),
         stream: thread ? stream?.(channel, thread, peer, installation) : undefined,
         signal: workSignal
@@ -758,7 +772,7 @@ export async function listenSlackReceipts(transport: SlackReceiptTransport) {
   const intake = bindSlackIntake(installIntake, current);
   let installed = false;
   return Object.freeze({
-    recovery: slackRecovery(installation, transport),
+    recovery: slackRecovery(installation, transport, approvals),
     evidence: (handle: VerifiedInteraction) => interactions.get(handle)?.facts,
     delivery: (handle: VerifiedInteraction) => interactions.get(handle)?.delivery,
     install(receive: (handle: VerifiedInteraction) => Promise<void>) {

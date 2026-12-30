@@ -381,7 +381,10 @@ async function confirmAccount(
     store.notices.enqueue(
       `ready:${version}`,
       destination,
-      `Connected to ${service}${identity ? ` as ${identity}` : ""}.`,
+      `Connected to ${service}${identity ? ` as ${identity}` : ""}.` +
+        (service === googleCloudService && destination.proactive
+          ? " If you were setting up a project, reply here to continue. Installation still needs your approval."
+          : ""),
     );
     return true;
   });

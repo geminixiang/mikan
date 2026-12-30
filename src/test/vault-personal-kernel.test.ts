@@ -2458,6 +2458,7 @@ test("a live DM tool connects verified Cloud only after the original owner's gen
   await f.closeWork("waiting");
   await Promise.all([click(), click()]);
   expect(account()?.account).toBe("account-a");
+  expect(f.messages.at(-1)?.text).toContain("reply here to continue");
   expect(await f.openMcp()).toBeUndefined();
   expect(f.pendingGitHub("acme")).toEqual([]);
   f.github.tick();

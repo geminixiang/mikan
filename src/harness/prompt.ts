@@ -296,13 +296,14 @@ function buildAccessPrompt({
   const generic = personalToolNames.includes("request_login");
   const github = personalToolNames.includes("request_github_login");
   if (github || generic) {
-    const action = github ? "request_github_login" : "request_login";
-    lines.push(
-      "For GitHub sign-in, reconnect or a confirmed reauthorization failure (even if linked), or work that may need GitHub when not linked (including a clone of a private or unknown repository), call `" +
-        action +
-        "` first, before any other tool.",
-    );
-    if (generic) lines.push("For other services needing sign-in, call `request_login`.");
+    if (github)
+      lines.push(
+        "For GitHub sign-in, reconnect or a confirmed reauthorization failure (even if linked), or work that may need GitHub when not linked (including a clone of a private or unknown repository), call `request_github_login` first, before any other tool.",
+      );
+    if (generic)
+      lines.push(
+        "For other sign-ins, call `request_login` first, only for services listed by the tool.",
+      );
     lines.push(
       "Only say a button was sent if the tool confirms delivery. If sign-in is pending, stop and wait for confirmation. If already connected, continue.",
     );
