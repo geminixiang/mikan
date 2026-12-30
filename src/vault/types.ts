@@ -4,6 +4,7 @@ export type Intent = NonNullable<ReturnType<typeof readIntent>>;
 export type Owner = Pick<Intent, "platform" | "installation" | "user">;
 export interface NoticeDestination {
   githubWork?: string;
+  proactive?: boolean;
   platform: string;
   installation: string;
   office: string;

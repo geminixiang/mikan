@@ -76,7 +76,7 @@ test("early bindings follow mount and stop, with polling confined to the mounted
     expect(vault.current).toBeUndefined();
     expect(() => vault.require()).toThrow("OpenConnector unavailable");
     expect(vault.pendingGitHub("team")).toEqual([]);
-    expect(await vault.requestGitHubLogin({})).toContain("check OpenConnector");
+    expect(await vault.requestLogin({}, "github")).toContain("check OpenConnector");
     const page = await vault.enrollmentPage(request);
     expect(page.status).toBe(404);
     expect(page.body).toBeNull();

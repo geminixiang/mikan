@@ -24,7 +24,7 @@ type Current = Pick<
   | "cloudReads"
   | "readCloudRepository"
   | "cloudAccount"
-  | "githubDecision"
+  | "loginDecision"
   | "githubCurrent"
 >;
 
@@ -145,9 +145,9 @@ export function createPersonalVault(config: Config) {
     },
     enrollmentPage: async (request: Request) =>
       enrollment()?.handlePage(request) ?? new Response(null, { status: 404 }),
-    requestGitHubLogin: async (work: object) =>
-      enrollment()?.requestGitHubLogin(work) ??
-      "Personal accounts are unavailable. Ask the operator to check OpenConnector before using /pi-login github.",
+    requestLogin: async (work: object, service: string) =>
+      enrollment()?.requestLogin(work, service) ??
+      "Personal accounts are unavailable. Ask the operator to check OpenConnector.",
     pendingGitHub: (installation: string) => enrollment()?.pendingGitHub(installation) ?? [],
   };
 }

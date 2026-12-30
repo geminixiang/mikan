@@ -27,7 +27,7 @@ function slackRecovery() {
     installations,
     pendingGitHub,
     githubCurrent: () => false,
-    githubDecision: async () => undefined,
+    loginDecision: async () => undefined,
   });
   const notices = native.enrollment.receipts.connectNotices({ next: () => undefined, ack() {} });
   let finishScan!: (rows: never[]) => void;

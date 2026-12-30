@@ -1,7 +1,7 @@
 import {
   divertEnrollmentCommands,
   enrollmentDelivery,
-  githubDecisionOf,
+  loginDecisionOf,
 } from "../adapters/enrollment-commands.js";
 import type {
   ConnectNativeSource,
@@ -33,7 +33,7 @@ interface NativeBindings extends Pick<LiveBinding, "journal" | "pendingGitHub" |
     "officeRecords" | "nativeIngress" | "conflictsWithScheduledInstallation"
   >;
   scheduledTools?: Parameters<typeof noticeTransportRegistry>[3];
-  githubDecision(actual: VerifiedInteraction): Promise<string | undefined>;
+  loginDecision(actual: VerifiedInteraction): Promise<string | undefined>;
 }
 
 export class NativeIngress {
@@ -80,14 +80,14 @@ export class NativeIngress {
       receipts: {
         ...receipts,
         connectNotices: enrollmentNoticeDelivery(this.#recoveries),
-        readGitHubDecision: (actual: VerifiedInteraction) =>
-          githubDecisionOf(sourceOf(actual), actual),
+        readLoginDecision: (actual: VerifiedInteraction) =>
+          loginDecisionOf(sourceOf(actual), actual),
       },
     };
   }
 
   bind(options: NativeBindings) {
-    const { journal, installations, scheduledTools, githubDecision, pendingGitHub, githubCurrent } =
+    const { journal, installations, scheduledTools, loginDecision, pendingGitHub, githubCurrent } =
       options;
     const { officeRecords, nativeIngress } = installations;
     const transports = noticeTransportRegistry(
@@ -131,7 +131,7 @@ export class NativeIngress {
         return install({
           ...identity,
           journal,
-          source: divertEnrollmentCommands(source, route, githubDecision),
+          source: divertEnrollmentCommands(source, route, loginDecision),
           pendingGitHub,
           githubCurrent,
           installRegisteredTick(tick) {

@@ -8,6 +8,7 @@ import { slackDiagnosticParts } from "./response-lifecycle.js";
 import { privateResponseParts } from "../response-parts.js";
 import type { WorkSignal, PrivateStream } from "../../runtime/types.js";
 import type { NativeDisplay, NativeDelivery, NativeRecovery } from "../types.js";
+import { loginActions, loginDecisionAction } from "../enrollment-commands.js";
 import { OWNER_BUTTON_PREFIX, nativeOwnerButton } from "../owner-button.js";
 import type { EdgeFacts, VerifiedInteraction } from "../../identity/types.js";
 import { WebAPIPlatformError, type ChatPostMessageResponse, type WebClient } from "@slack/web-api";
@@ -250,7 +251,7 @@ function slackRecovery(
       const diagnosticThread = thread ?? (isSlackMessageTs(incoming) ? incoming : null);
       return {
         peer,
-        confirmGitHub: githubConfirmationSender({ web, current, installation }, channel, thread),
+        confirmLogin: loginConfirmationSender({ web, current, installation }, channel, thread),
         stream: thread ? stream?.(channel, thread, peer, installation) : undefined,
         signal: workSignal
           ? (kind: WorkSignal, active: () => boolean) =>
@@ -278,58 +279,83 @@ interface Installation extends Pick<SlackReceiptTransport, "web" | "current"> {
   installation: string;
 }
 
-const githubLoginAction = "mikan.github.signin";
-const confirmAction = "mikan.github.confirm";
-const cancelAction = "mikan.github.cancel";
-function githubConfirmationSender(
-  { web, current, installation }: Installation,
-  channel: string,
-  thread: string | null,
-) {
-  return async (account: string, version: string, fallback: string) => {
-    if (!current?.(installation)) throw Error("Slack installation retired");
-    const send = web.postOnce ?? web.chat.postMessage.bind(web.chat);
-    const prompt = `Is ${account} your GitHub account? Confirm only if you signed in. Mikan will continue the original request if safe.`;
-    const sent = await send(
-      interactiveCard(
-        { channel, thread },
-        fallback,
-        prompt,
-        plainButton("Confirm and continue", confirmAction, { style: "primary", value: version }),
-        plainButton("Cancel", cancelAction, { value: version }),
-      ),
-    );
-    if (!current(installation) || !confirmedThreadPost(sent, channel, thread))
-      throw Error("Unconfirmed GitHub account prompt");
-    return sent.ts;
+const loginLabels = new Map([
+  ["github", "GitHub"],
+  ["gmail", "Gmail"],
+  ["google_cloud", "Google Cloud"],
+  ["googlecalendar", "Google Calendar"],
+  ["googlechat", "Google Chat"],
+  ["googledocs", "Google Docs"],
+  ["googledrive", "Google Drive"],
+  ["googleforms", "Google Forms"],
+  ["googlemeet", "Google Meet"],
+  ["googlesheets", "Google Sheets"],
+  ["googleslides", "Google Slides"],
+  ["googletasks", "Google Tasks"],
+  ["sentry", "Sentry"],
+]);
+
+function loginPresentation(service: string) {
+  return {
+    name: loginLabels.get(service) ?? `“${service}”`,
+    actions: service === "github" ? loginActions.github : loginActions.other,
   };
 }
 
-function githubLoginSender(
-  { web, installation, current }: Installation,
-  channel: string,
-  thread: string | null,
-  peer: string,
+async function postLoginCard(
+  { web, current, installation }: Installation,
+  card: ReturnType<typeof interactiveCard>,
 ) {
-  return async (url: string) => {
+  if (!current?.(installation)) throw Error("Slack installation retired");
+  const send = web.postOnce ?? web.chat.postMessage.bind(web.chat);
+  const sent = await send({ ...card, mrkdwn: false, parse: "none" });
+  if (!current(installation) || !confirmedThreadPost(sent, card.channel, card.thread_ts ?? null))
+    throw Error("Slack did not confirm login prompt");
+  return sent.ts;
+}
+
+function loginConfirmationSender(route: Installation, channel: string, thread: string | null) {
+  return (account: string | undefined, version: string, fallback: string, service: string) => {
+    const { name, actions } = loginPresentation(service);
+    const resume = service === "github" && !!account;
+    const prompt = account
+      ? `Is ${account} your ${name} account? Confirm only if you signed in.`
+      : `${name} didn't identify the account. Confirm only if you just signed in with your own account.`;
+    return postLoginCard(
+      route,
+      interactiveCard(
+        { channel, thread },
+        fallback,
+        resume ? `${prompt} Mikan will continue the original request if safe.` : prompt,
+        plainButton(resume ? "Confirm and continue" : "Confirm", actions.confirm, {
+          style: "primary",
+          value: version,
+        }),
+        plainButton("Cancel", actions.cancel, { value: version }),
+      ),
+    );
+  };
+}
+
+function loginSender(route: Installation, channel: string, thread: string | null, peer: string) {
+  return async (url: string, service: string) => {
     if (
-      !current?.(installation) ||
-      (await verifiedPeer({ web, installation, channel })) !== peer ||
-      !current(installation)
+      !route.current?.(route.installation) ||
+      (await verifiedPeer({ ...route, channel })) !== peer
     )
-      throw Error("GitHub login destination changed");
-    const text =
-      "Connect GitHub to work on this request. Use only your account, then confirm it in this DM. This link expires in 10 minutes. Ignore it to decline.";
-    const sent = await web.chat.postMessage(
+      throw Error("Login destination changed");
+    const { name, actions } = loginPresentation(service);
+    const label = `Connect ${name}`;
+    const text = `${label} to work on this request. Use only your account, then confirm it in this DM. This link expires in 10 minutes. Ignore it to decline.`;
+    await postLoginCard(
+      route,
       interactiveCard(
         { channel, thread },
         text,
         text,
-        plainButton("Connect GitHub", githubLoginAction, { url }),
+        plainButton(label.length <= 75 ? label : "Sign in", actions.signin, { url }),
       ),
     );
-    if (!current(installation) || !confirmedThreadPost(sent, channel, thread))
-      throw Error("Slack did not confirm GitHub login prompt");
   };
 }
 
@@ -359,9 +385,7 @@ function personalAction(a: unknown): a is Record<string, unknown> & { action_id:
   return (
     isRecord(a) &&
     typeof a.action_id === "string" &&
-    (a.action_id.startsWith(OWNER_BUTTON_PREFIX) ||
-      a.action_id === confirmAction ||
-      a.action_id === cancelAction)
+    (a.action_id.startsWith(OWNER_BUTTON_PREFIX) || !!loginDecisionAction(a.action_id))
   );
 }
 export function humanFileShare(body: unknown, event: unknown, text: string, installation: string) {
@@ -491,7 +515,7 @@ function ownerPrompts(
     installation,
   } = options;
   return {
-    offerGitHubLogin: githubLoginSender({ web, installation, current }, channel, thread, peer),
+    offerLogin: loginSender({ web, installation, current }, channel, thread, peer),
     replyWithButton: slackButtonSender(web, channel, thread),
   };
 }
@@ -510,9 +534,12 @@ function ownerActionListener(
     const body = args.body;
     if (!isRecord(body) || !Array.isArray(body.actions)) return ordinary(args);
     if (
-      body.actions.length === 1 &&
-      isRecord(body.actions[0]) &&
-      body.actions[0].action_id === githubLoginAction
+      body.actions.some(
+        (action) =>
+          isRecord(action) &&
+          (action.action_id === loginActions.github.signin ||
+            action.action_id === loginActions.other.signin),
+      )
     )
       return args.ack();
     const a = body.actions.find(personalAction);
@@ -522,7 +549,6 @@ function ownerActionListener(
       body.type !== "block_actions" ||
       body.actions.length !== 1 ||
       a.type !== "button" ||
-      typeof a.action_id !== "string" ||
       typeof a.value !== "string" ||
       !isRecord(body.team) ||
       body.team.id !== installation ||
@@ -552,16 +578,17 @@ function ownerActionListener(
       (body.message.thread_ts ?? null) !== thread
     )
       return;
-    const github = a.action_id === confirmAction || a.action_id === cancelAction;
-    if (github && (!/^[0-9a-f-]{36}$/.test(a.value) || !channel.startsWith("D"))) return;
+    const login = loginDecisionAction(a.action_id);
+    if (login && (!/^[0-9a-f-]{36}$/.test(a.value) || !channel.startsWith("D"))) return;
     const hosted = a.action_id === installAction || handoffActions.includes(a.action_id);
     const button =
-      github || hosted
+      login || hosted
         ? { actionId: a.action_id, value: a.value }
         : nativeOwnerButton(`${a.action_id}:${a.value}`);
     if (!button) return;
     const peer = await verifiedPeer({ web, installation, channel });
-    if (!peer || peer !== body.user.id) return;
+    if (!peer || peer !== body.user.id || (login && !options.transport.current?.(installation)))
+      return;
     if (hosted) {
       const route = { installation, channel, owner: peer, thread };
       if (a.action_id === installAction)
@@ -656,7 +683,7 @@ function installReceiptListeners(options: ReceiptListeners) {
             : undefined,
         ...(fromOwner
           ? ownerPrompts(options, channel, thread, privatePeer)
-          : { offerGitHubLogin: undefined, replyWithButton: undefined }),
+          : { offerLogin: undefined, replyWithButton: undefined }),
         ...receivedFiles(options, { input, origin, files }),
       },
     );

@@ -141,6 +141,7 @@ async function fixture(
   let lostDelete: "before" | "after" | undefined;
   let appId = ownerA.id;
   const initialFamily = family;
+  const configured = new Set([family]);
   let now = 100_000;
   let seq = at ? 1000 : 0;
   const tokenDeletes: string[] = [];
@@ -160,14 +161,14 @@ async function fixture(
     if (disabled === "provider" && path === "/v1/providers/github/setup")
       return new Response(null, { status: 404 });
     if (path === "/api/oauth/configs")
-      return Response.json([
-        {
-          service: initialFamily,
+      return Response.json(
+        [...configured].map((service) => ({
+          service,
           configured: disabled !== "client",
           missingFields: [],
           oauthSource: { mode: "local" },
-        },
-      ]);
+        })),
+      );
     if (path === "/openapi.json" && schemas === null) return new Response(null, { status: 404 });
     if (path === "/openapi.json")
       return Response.json({ paths: { ...githubGitSpec, ...cloudSpec }, components: { schemas } });
@@ -355,7 +356,7 @@ async function fixture(
   const k = await mountPersonalVault({
     installAdmission: (holder) => installs.get(holder),
     ownerAdmission: (candidate) => ownerAdmission?.(candidate),
-    readGitHubDecision: receipt.github.read,
+    readLoginDecision: receipt.github.read,
     issuerIdentity: "fixture-issuer",
     computerAdmission: (projection) =>
       projection === actual
@@ -469,8 +470,9 @@ async function fixture(
     disable: (setting: "provider" | "client") => {
       disabled = setting;
     },
-    requestLogin: (candidate: object = work) => k.requestGitHubLogin(candidate),
-    loginTool: () => {
+    configured,
+    requestLogin: (candidate: object = work) => k.requestLogin(candidate, "github"),
+    loginTool: (name = "request_github_login") => {
       const occurrence = {};
       if (!work.attachEngine("engine", 1)) throw Error("unadmitted");
       const tools = admittedWorkTools(
@@ -488,10 +490,10 @@ async function fixture(
           wrap: (t) => t,
         },
         undefined,
-        k.requestGitHubLogin,
+        k.requestLogin,
       )(work);
-      const tool = tools.find((t) => t.name === "request_github_login");
-      if (!tool) throw Error("no GitHub login tool");
+      const tool = tools.find((t) => t.name === name);
+      if (!tool) throw Error(`no ${name} tool`);
       return tool;
     },
     page: k.handlePage,
@@ -2185,7 +2187,13 @@ async function githubPrompt(mode?: "interactive") {
       ],
     },
   ]);
-  const url = JSON.stringify(f.prompts).match(/https:\/\/mikan\.example\.com\/enroll\/\w+/)?.[0];
+  return loginPage(f);
+}
+
+function loginPage(f: Awaited<ReturnType<typeof fixture>>, index = 0) {
+  const url = JSON.stringify(f.prompts[index]).match(
+    /https:\/\/mikan\.example\.com\/enroll\/\w+/,
+  )?.[0];
   if (!url) throw Error("missing button");
   const submit = () =>
     f.page(
@@ -2311,30 +2319,61 @@ test.each(["provider", "client"] as const)(
   },
 );
 
-async function approvalFixture() {
-  const { f, submit } = await githubPrompt("interactive");
+async function loginPrompt(service: string) {
+  const f = await fixture(
+    undefined,
+    2_000_000,
+    undefined,
+    service,
+    "Connect my account",
+    "interactive",
+  );
+  const result = await runTestTool(f.loginTool("request_login"), { service });
+  expect(JSON.stringify(result)).not.toMatch(/https:|\/pi-login/);
+  expect(f.starts()).toBe(0);
+  expect(f.prompts).toHaveLength(1);
+  return loginPage(f);
+}
+
+async function approvalFixture(service = "github", principal?: string) {
+  const legacy = service === "github";
+  const { f, submit } = legacy ? await githubPrompt("interactive") : await loginPrompt(service);
   expect((await submit()).status).toBe(303);
+  if (principal) f.accounts.get("account-a")!.providerAccountId = principal;
   f.advance(2000);
   await f.poll();
   expect(f.prompts).toHaveLength(2);
-  const confirm = f.messages.at(-1)?.text?.match(/confirm github ([0-9a-f-]{36})/)?.[1];
+  return approvalCard(f, service, 1, principal);
+}
+
+function approvalCard(
+  f: Awaited<ReturnType<typeof fixture>>,
+  service: string,
+  index: number,
+  principal?: string,
+) {
+  const confirm = f.messages[index]?.text?.match(
+    new RegExp(`confirm ${service} ([0-9a-f-]{36})`),
+  )?.[1];
+  const action = service === "github" ? "github" : "login";
   if (!confirm) throw Error("missing confirmation");
-  expect(f.prompts[1]).toMatchObject({
+  expect(f.prompts[index]).toMatchObject({
     channel: "DM-one",
     blocks: [
-      { text: { text: expect.stringContaining("alice") } },
+      { text: { text: expect.stringContaining(principal ? "didn't identify" : "alice") } },
       {
         elements: [
-          { action_id: "mikan.github.confirm", value: confirm },
-          { action_id: "mikan.github.cancel", value: confirm },
+          { action_id: `mikan.${action}.confirm`, value: confirm },
+          { action_id: `mikan.${action}.cancel`, value: confirm },
         ],
       },
     ],
   });
-  let sequence = 0;
+  let sequence = index * 100;
   const click = (
     decision = "confirm",
     options: {
+      action?: string;
       channel?: string;
       user?: string;
       message?: string;
@@ -2345,7 +2384,7 @@ async function approvalFixture() {
     receiver = f.github,
   ) => {
     const channel = options.channel ?? "DM-one",
-      ts = options.message ?? "500.000002";
+      ts = options.message ?? `500.${String(index + 1).padStart(6, "0")}`;
     return receiver.click({
       type: "block_actions",
       team: { id: options.team ?? "acme" },
@@ -2356,15 +2395,224 @@ async function approvalFixture() {
       actions: [
         {
           type: "button",
-          action_id: `mikan.github.${decision}`,
+          action_id: `mikan.${options.action ?? action}.${decision}`,
           value: options.value ?? confirm,
           action_ts: `600.${++sequence}`,
         },
       ],
     });
   };
-  return { f, click };
+  return { f, click, version: confirm };
 }
+test("numeric GitHub identities require explicit confirmation without promising or staging a continuation", async () => {
+  const { f, click } = await approvalFixture("github", "12345");
+  expect(JSON.stringify(f.prompts[1])).not.toMatch(/12345|continue/i);
+  expect(await f.computer()?.grant()).toBeUndefined();
+  await click();
+  expect(f.messages.at(-1)?.text).toBe("Connected to github.");
+  expect(f.pendingGitHub("acme")).toEqual([]);
+  await f.closeWork("waiting");
+  f.github.tick();
+  await f.github.drain();
+  expect(f.github.resumed).toEqual([]);
+});
+
+test("a live DM tool connects verified Cloud only after the original owner's generic confirmation, without a resume", async () => {
+  const { f, click } = await approvalFixture("google_cloud");
+  expect(JSON.stringify(f.prompts[1])).toContain("alice@example.com");
+  const account = () =>
+    f.vault.cloudAccount({ platform: "slack", installation: "acme", user: "one" }, "DM-one");
+  for (const wrong of [
+    { user: "two" },
+    { action: "github" },
+    { message: "500.000001" },
+    { thread: "100.123456" },
+  ]) {
+    await click("confirm", wrong);
+    await click("cancel", wrong);
+    expect(account()).toBeUndefined();
+  }
+  await f.closeWork("waiting");
+  await Promise.all([click(), click()]);
+  expect(account()?.account).toBe("account-a");
+  expect(await f.openMcp()).toBeUndefined();
+  expect(f.pendingGitHub("acme")).toEqual([]);
+  f.github.tick();
+  await f.github.drain();
+  expect(f.github.resumed).toEqual([]);
+});
+
+test.each(["expire", "cancel"])(
+  "generic confirmation does not activate Cloud after %s",
+  async (mode) => {
+    const { f, click } = await approvalFixture("google_cloud");
+    if (mode === "expire") f.advance(600001);
+    else await click("cancel");
+    await click();
+    expect(() => f.install()).toThrow("No confirmed Cloud account");
+    expect(f.pendingGitHub("acme")).toEqual([]);
+  },
+);
+
+test("lost Cloud confirmation acknowledgement falls back privately, without repost or accepting an unacknowledged card", async () => {
+  const { f, submit } = await loginPrompt("google_cloud");
+  expect((await submit()).status).toBe(303);
+  f.github.loseConfirmation();
+  f.advance(2000);
+  await f.poll();
+  const { click, version } = approvalCard(f, "google_cloud", 1);
+  await f.close();
+  const next = await fixture(
+    undefined,
+    undefined,
+    { stateDir: f.stateDir, signingKey: Buffer.alloc(32, 7), accounts: f.accounts },
+    "google_cloud",
+    undefined,
+    "interactive",
+  );
+  expect(next.prompts).toEqual([]);
+  expect(next.messages.at(-1)?.text).toContain(`confirm google_cloud ${version}`);
+  await click("confirm", {}, next.github);
+  expect(() => next.install()).toThrow("No confirmed Cloud account");
+  await next.confirm(version);
+  expect(next.install().account.generation).toBe(version);
+  expect(next.pendingGitHub("acme")).toEqual([]);
+});
+
+test("an unverified Cloud account never gets a confirmation button", async () => {
+  const { f, submit } = await loginPrompt("google_cloud");
+  expect((await submit()).status).toBe(303);
+  delete f.accounts.get("account-a")!.verifiedEmail;
+  f.advance(2000);
+  await f.poll();
+  expect(f.prompts).toHaveLength(1);
+  expect(f.messages.at(-1)?.text).toContain("Nothing was activated");
+  expect(f.messages.at(-1)?.text).not.toContain("/login");
+  expect(() => f.install()).toThrow("No confirmed Cloud account");
+});
+
+test.each(["sentry", "custom_oauth"])(
+  "%s accepts only the pinned provider account, even without display identity",
+  async (service) => {
+    const { f, click } = await approvalFixture(service, "opaque-42");
+    expect(JSON.stringify(f.prompts)).not.toContain("opaque-42");
+    const account = f.accounts.get("account-a")!;
+    account.providerAccountId = "switched";
+    await click();
+    expect(await f.openMcp()).toBeUndefined();
+    account.providerAccountId = "opaque-42";
+    await click();
+    expect(await f.openMcp()).toBeDefined();
+    expect(f.pendingGitHub("acme")).toEqual([]);
+  },
+);
+
+test("one live message can offer and redeem distinct services but coalesces duplicates", async () => {
+  const f = await fixture(undefined, undefined, undefined, "sentry", undefined, "interactive");
+  f.configured.add("google_cloud");
+  const send = (service: string) => f.vault.requestLogin(f.work, service);
+  const results = await Promise.all([send("sentry"), send("sentry"), send("google_cloud")]);
+  expect(results.filter((r) => r.includes("already"))).toHaveLength(1);
+  expect(f.prompts).toHaveLength(2);
+  const cards = [];
+  for (const [index, prompt] of f.prompts.slice().entries()) {
+    const service = /sentry/i.test(JSON.stringify(prompt)) ? "sentry" : "google_cloud";
+    f.useFamily(service);
+    expect((await loginPage(f, index).submit()).status).toBe(303);
+    f.advance(2000);
+    await f.poll();
+    cards.push(approvalCard(f, service, index + 2));
+  }
+  expect(f.starts()).toBe(2);
+  expect(f.prompts).toHaveLength(4);
+  await cards[0]!.click("cancel", { value: cards[1]!.version });
+  await cards[1]!.click("cancel", { value: cards[0]!.version });
+  for (const card of cards) await card.click();
+  expect(f.install().account.account).toBe("google_cloud-account-a");
+  expect(await f.openMcp()).toBeDefined();
+  expect(f.pendingGitHub("acme")).toEqual([]);
+});
+
+test("agent login refuses key-only and unconfigured services and reports configured alternatives", async () => {
+  const f = await fixture();
+  f.configured.add("openai");
+  for (const service of ["openai", "missing"]) {
+    const result = await f.vault.requestLogin(f.work, service);
+    expect(result).toContain("sentry");
+    expect(result).not.toContain("/pi-login");
+  }
+  expect(f.prompts).toEqual([]);
+});
+
+test("a provider expiration before the vault deadline permits a fresh prompt", async () => {
+  const f = await fixture(undefined, 101_000);
+  await f.enroll(false);
+  expect(f.notices.at(-1)).toContain("expired");
+  expect(await f.vault.requestLogin(f.work, "sentry")).toContain("button sent");
+});
+
+test.each([true, false])(
+  "expired enrollment (confirmation: %s) permits a fresh gesture without a typed command",
+  async (confirmation) => {
+    const f = await fixture(undefined, 2_000_000);
+    if (confirmation) await f.enroll(false);
+    else await f.requestEnrollment();
+    f.advance(600001);
+    expect(await f.vault.requestLogin(f.work, "sentry")).toContain("button sent");
+    expect((await loginPage(f).submit()).status).toBe(303);
+    expect(await f.confirm()).toContain("No matching");
+  },
+);
+
+test.each(["missing", "switched", "inactive", "email"])(
+  "a %s Cloud binding cannot be treated as connected or replaced",
+  async (mode) => {
+    const f = await fixture(undefined, undefined, undefined, "google_cloud");
+    await f.enroll();
+    const account = f.accounts.get("account-a")!;
+    account.status = "reauth_required";
+    if (mode === "missing") f.missing();
+    if (mode === "switched") account.providerAccountId = "other";
+    if (mode === "inactive") account.status = "disconnected";
+    if (mode === "email") account.verifiedEmail = "other@example.com";
+    expect(await f.vault.requestLogin(f.work, "google_cloud")).toContain("could not be verified");
+    expect(f.prompts).toHaveLength(0);
+    expect(f.starts()).toBe(1);
+  },
+);
+
+test("an exact reauth-required Cloud binding changes only after a fresh owner gesture", async () => {
+  const f = await fixture(undefined, undefined, undefined, "google_cloud");
+  await f.enroll();
+  const prior = f.install().account;
+  f.accounts.get("account-a")!.status = "reauth_required";
+  expect(await f.vault.requestLogin(f.work, "google_cloud")).toContain("button sent");
+  expect(f.install().account).toEqual(prior);
+  expect((await loginPage(f).submit()).status).toBe(303);
+  expect(() => f.install()).toThrow("No confirmed Cloud account");
+  f.advance(2000);
+  await f.poll();
+  await f.confirm();
+  expect(f.install().account.generation).not.toBe(prior.generation);
+});
+
+test.each(["recovered", "switched"])(
+  "reauthentication requires an exact stale binding on redemption: %s",
+  async (mode) => {
+    const f = await fixture();
+    await f.enroll();
+    const account = f.accounts.get("account-a")!;
+    account.status = "reauth_required";
+    expect(await f.vault.requestLogin(f.work, "sentry")).toContain("button sent");
+    if (mode === "recovered") account.status = "active";
+    else account.providerAccountId = "changed";
+    expect((await loginPage(f).submit()).status).toBe(410);
+    expect(f.starts()).toBe(1);
+    if (mode === "switched") expect(await f.openMcp()).toBeUndefined();
+    else expect(await f.openMcp()).toBeDefined();
+  },
+);
+
 test("GitHub approval waits for the original turn, then starts one child even with concurrent clicks and ticks", async () => {
   const { f, click } = await approvalFixture();
   await Promise.all([click(), click()]);
@@ -2386,6 +2634,7 @@ test("GitHub approval rejects forwarded buttons before accepting the original ow
   const { f, click } = await approvalFixture();
   for (const wrong of [
     { channel: "DM-two", user: "two" },
+    { action: "login" },
     { user: "two" },
     { channel: "C1" },
     { thread: "100.123456" },

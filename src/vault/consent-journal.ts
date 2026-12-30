@@ -15,6 +15,9 @@ export function consentJournal(db: DatabaseSync, marker: GrantMarker) {
     `CREATE INDEX IF NOT EXISTS consents_owner ON consents(json_extract(scope,'$[0]'), json_extract(scope,'$[1]'), json_extract(scope,'$[2]'))`,
   );
   return {
+    has(version: string) {
+      return !!db.prepare("SELECT 1 FROM consents WHERE version=?").get(version);
+    },
     pendingFor(owner: Owner) {
       return !!db
         .prepare(

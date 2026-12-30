@@ -39,7 +39,26 @@ export function enrollmentDelivery(delivery: NativeDelivery | undefined, syntax?
   return command && { ...command, thread: delivery.thread, reply: delivery.reply };
 }
 
-export function githubDecisionOf(source: NativeSource | undefined, actual: VerifiedInteraction) {
+export const loginActions = {
+  github: {
+    signin: "mikan.github.signin",
+    confirm: "mikan.github.confirm",
+    cancel: "mikan.github.cancel",
+  },
+  other: {
+    signin: "mikan.login.signin",
+    confirm: "mikan.login.confirm",
+    cancel: "mikan.login.cancel",
+  },
+} as const;
+
+export function loginDecisionAction(actionId: string) {
+  return Object.values(loginActions).find(
+    ({ confirm, cancel }) => actionId === confirm || actionId === cancel,
+  );
+}
+
+export function loginDecisionOf(source: NativeSource | undefined, actual: VerifiedInteraction) {
   const facts = source?.evidence(actual),
     delivery = source?.delivery(actual);
   if (
@@ -55,15 +74,11 @@ export function githubDecisionOf(source: NativeSource | undefined, actual: Verif
   )
     return;
   const { actionId, message, value } = facts.click;
-  const decision =
-    actionId === "mikan.github.confirm"
-      ? "confirm"
-      : actionId === "mikan.github.cancel"
-        ? "cancel"
-        : undefined;
-  if (!decision || !message || !value || !facts.occurrence) return;
+  const actions = loginDecisionAction(actionId);
+  if (!actions || !message || !value || !facts.occurrence) return;
   return Object.freeze({
-    decision,
+    decision: actionId === actions.confirm ? "confirm" : "cancel",
+    ...(actions === loginActions.github ? { service: "github" } : {}),
     version: value,
     message,
     installation: facts.installation,
@@ -84,7 +99,7 @@ export function divertEnrollmentCommands(
     install(receive) {
       source.install(async (actual) => {
         const delivery = source.delivery(actual);
-        if (decide && delivery && githubDecisionOf(source, actual)) {
+        if (decide && delivery && loginDecisionOf(source, actual)) {
           const response = await decide(actual);
           if (response) await delivery.ephemeral?.(response);
           return;

@@ -716,7 +716,7 @@ test("a verified Start tap enters the DM as the owner's own message; another per
   const delivery = source.delivery(received[0]!);
   expect(delivery?.text).toContain(request.text);
   expect(delivery?.thread).toBeNull();
-  expect(delivery?.offerGitHubLogin).toBeTypeOf("function");
+  expect(delivery?.offerLogin).toBeTypeOf("function");
   expect(f.reporter()).toBeTypeOf("function");
 });
 
@@ -1025,6 +1025,48 @@ test("a reporter cannot outlive its Start, even during the GitHub read", async (
   expect(f.posted).toHaveLength(1);
 });
 
+test("concurrent login tools share each service's result without hiding refusals", async () => {
+  const root = mkdtempSync(join(tmpdir(), "handoff-"));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  const r = await privateReceiptFixture(root);
+  const ask = vi.fn(async (candidate: object, service: string) => {
+    if (service === "unconfigured") return "OAuth unavailable";
+    const prompt = admittedOwnerWork(r.journal, candidate)?.loginPrompt;
+    if (!prompt) throw Error("Missing login prompt");
+    await prompt.send("https://example.invalid", service);
+    return `Sent ${service}`;
+  });
+  const tools = admittedWorkTools(r.journal, invocation(r.actual), undefined, ask)(r.actual);
+  const login = tools.find((tool) => tool.name === "request_login")!;
+  const alias = tools.find((tool) => tool.name === "request_github_login")!;
+  const requests = ["github", "google_cloud", "unconfigured", "google_cloud", "acme_tools"];
+  const results = await Promise.all([
+    ...requests.map((service, i) => runTestTool(login, { service }, { taskId: i + 1 })),
+    runTestTool(alias, {}, { taskId: 6 }),
+  ]);
+  expect(results.map((result) => result.content)).toEqual(
+    [
+      "Sent github",
+      "Sent google_cloud",
+      "OAuth unavailable",
+      "Sent google_cloud",
+      "Sent acme_tools",
+      "Sent github",
+    ].map((text) => [{ type: "text", text }]),
+  );
+  expect(r.postedButtons).toHaveLength(3);
+  for (const args of [
+    { service: "github", channel: "D2" },
+    { service: "github", token: "placeholder" },
+    { service: "https://example.invalid" },
+    { service: "a".repeat(257) },
+  ])
+    await expect(runTestTool(login, args, { taskId: 7 })).rejects.toThrow("Invalid");
+  await r.close();
+  await expect(runTestTool(login, { service: "github" })).rejects.toThrow("No active");
+  expect(ask).toHaveBeenCalledTimes(4);
+});
+
 test.each(["confirmed", "revoked", "restarted"])("GitHub continuation: %s", async (mode) => {
   const root = mkdtempSync(join(tmpdir(), "handoff-"));
   onTestFinished(() => rmSync(root, { recursive: true, force: true }));
@@ -1049,9 +1091,9 @@ test.each(["confirmed", "revoked", "restarted"])("GitHub continuation: %s", asyn
     if (text === "earlier") return "done";
     work = run.workId;
     const tools = admittedWorkTools(r.journal, invocation(run), undefined, async (candidate) => {
-      const prompt = admittedOwnerWork(r.journal, candidate)?.githubPrompt;
+      const prompt = admittedOwnerWork(r.journal, candidate)?.loginPrompt;
       if (!prompt) throw Error("Missing login prompt");
-      await prompt.send("https://example.invalid");
+      await prompt.send("https://example.invalid", "github");
       return "Login sent";
     })(run);
     await runTestTool(
@@ -1066,7 +1108,7 @@ test.each(["confirmed", "revoked", "restarted"])("GitHub continuation: %s", asyn
   await r.github.queued()();
   const done = vi.fn();
   const vault = {
-    githubDecision: async () => undefined,
+    loginDecision: async () => undefined,
     pendingGitHub: () =>
       done.mock.calls.length
         ? []

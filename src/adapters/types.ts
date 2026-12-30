@@ -42,7 +42,7 @@ export interface NativeDelivery {
     active: () => boolean,
     originOpen: () => boolean,
   ): () => Promise<void>;
-  offerGitHubLogin?(url: string): Promise<void>;
+  offerLogin?(url: string, service: string): Promise<void>;
   ephemeral?(text: string): Promise<void>;
   replyWithButton?(
     text: string,
@@ -63,7 +63,12 @@ export type NativeDisplay = Pick<
   "name" | "formattingGuide" | "channels" | "users" | "showsSuggestedReplies"
 >;
 export interface NativeDestination extends PrivateDestination {
-  confirmGitHub?(account: string, version: string, fallback: string): Promise<string>;
+  confirmLogin?(
+    account: string | undefined,
+    version: string,
+    fallback: string,
+    service: string,
+  ): Promise<string>;
 }
 export interface NativeRecovery extends FileTransport<FileRoute>, ReplyLookup<NativeDestination> {
   retired?(): boolean;

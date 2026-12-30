@@ -5,6 +5,10 @@ description: Optionally connect personal accounts to your own DM through OpenCon
 
 **You don't need OpenConnector to start mikan.** Leave both OpenConnector variables unset for chat, workspace files and local reminders. In this mode, `/login` replies “Personal accounts are not enabled here.” Setting up links for other web pages does not enable accounts.
 
+In a Slack DM, ask “Help me sign in to Google Cloud” or name another configured personal OAuth service. Mikan can send a private sign-in button. Authorize in the browser, then return to the same conversation to check the account and confirm or cancel. If a button cannot be confirmed, follow the private instructions instead. Never paste credentials or login links into chat.
+
+Signing in is not approval for an action. Only eligible GitHub requests can continue automatically. For other services, tell Mikan what to do next. Private dependency installation still needs a separate approval.
+
 ## Enable personal accounts
 
 1. Use an OpenConnector installation with authenticated access. Set `OPENCONNECTOR_ENDPOINT` to its MCP endpoint, for example `https://oc.example.com/mcp`, and `OPENCONNECTOR_ADMIN_TOKEN` to its admin token in the daemon's private environment. Keep that token on the host.

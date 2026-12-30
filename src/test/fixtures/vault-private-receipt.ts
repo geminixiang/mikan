@@ -5,7 +5,7 @@ import type { SlackSocketEventArgs } from "../../adapters/slack/types.js";
 import {
   divertEnrollmentCommands,
   enrollmentCommandOf,
-  githubDecisionOf,
+  loginDecisionOf,
 } from "../../adapters/enrollment-commands.js";
 import { enrollmentRouting } from "../../runtime/enrollment-routing.js";
 import type { VerifiedInteraction, Cause } from "../../identity/types.js";
@@ -24,7 +24,7 @@ import { startTurnJournal } from "../../runtime/turn-journal.js";
 
 type GitHubPort = Pick<
   Awaited<ReturnType<typeof mountPersonalVault>>,
-  "pendingGitHub" | "githubCurrent" | "githubDecision"
+  "pendingGitHub" | "githubCurrent" | "loginDecision"
 >;
 interface ReceiptFixtureOptions {
   onResume?(run: ReceiptRun, journal: ReturnType<typeof startTurnJournal>): Promise<void>;
@@ -158,7 +158,7 @@ export async function privateReceiptFixture(
   await mountLiveReceipts({
     ...identity,
     source: divertEnrollmentCommands(source, enrollment.route, async (handle) =>
-      vault?.githubDecision(handle),
+      vault?.loginDecision(handle),
     ),
     pendingGitHub: (team) => vault?.pendingGitHub(team) ?? [],
     githubCurrent: (team, user, dm, version) =>
@@ -361,7 +361,7 @@ export async function privateReceiptFixture(
       connect: (v: GitHubPort) => {
         vault = v;
       },
-      read: (handle: VerifiedInteraction) => githubDecisionOf(source, handle),
+      read: (handle: VerifiedInteraction) => loginDecisionOf(source, handle),
       recovery: source.recovery,
       interrupt(stage: "before attachment" | "after attachment") {
         interrupt = stage;

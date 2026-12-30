@@ -432,7 +432,7 @@ const native = ingress.bind({
       ...run,
       session: () => SessionStore.engineRegistration(run.sessionStorage(), run.sessionKey),
     }),
-  githubDecision: async (actual) => vault.current?.githubDecision(actual),
+  loginDecision: async (actual) => vault.current?.loginDecision(actual),
   pendingGitHub: vault.pendingGitHub,
   githubCurrent: (installation, user, office, version) =>
     vault.current?.githubCurrent(installation, user, office, version),
@@ -443,7 +443,7 @@ const localWorkTools = admittedWorkTools(
   journal,
   personalEngine,
   provisioner.projectedJobs.bind(provisioner),
-  vault.requestGitHubLogin,
+  vault.requestLogin,
   (source) => slackMessagingBot?.handoffs?.reporter(source),
 );
 const installs = privateInstalls({

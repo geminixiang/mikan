@@ -5,6 +5,10 @@ description: 在私信中管理个人 OpenConnector 账户。
 
 个人账户是可选功能。聊天、工作区文件和提醒不需要 OpenConnector。 [OpenConnector: `OPENCONNECTOR_ENDPOINT`, `OPENCONNECTOR_ADMIN_TOKEN`, `LINK_URL`](/sandbox/vault/#enable-personal-accounts)
 
+在 Slack 私信里说「帮我登录 Google Cloud」，或说出其他已配置个人 OAuth 的服务名称，Mikan 就能发送私人登录按钮。在浏览器授权后回到原对话，核对账号，再确认或取消。如果无法确认按钮是否送达，请按私信指引操作。不要把凭据或登录链接粘贴到聊天中。
+
+登录不等于批准操作。只有符合条件的 GitHub 请求可以自动继续。其他服务登录后，请告诉 Mikan 下一步做什么。安装私有依赖仍须另行批准。
+
 不加服务名即可查看已在本机配置的 OAuth 服务，不会启动授权。[配置和连接 GitHub（英文）](/sandbox/vault/#configure-a-provider-oauth-app)
 
 在私信中用 `/pi-login`（Slack）或 `/login`（Discord、Telegram）查看服务，加上服务名即可连接。Slack 用 `/pi-login forget <service>`，Discord 和 Telegram 用 `/login forget <service>`，即可停止 Mikan 使用该账户。团队的 OpenConnector 中仍保留账户连接，如需删除请联系管理员。个人账户不可用时，`/login` 会明确说明。登录链接仅限本人、短期有效且只能使用一次。不要打开别人的链接。如果提供方返回账户身份，连接后可在私信确认。

@@ -2,6 +2,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { test, expect, vi, onTestFinished } from "vitest";
+import { divertEnrollmentCommands, loginDecisionOf } from "../adapters/enrollment-commands.js";
+import { enrollmentNoticeDelivery } from "../runtime/reply-outbox.js";
 import { listenSlackReceipts } from "../adapters/slack/live-receipts.js";
 import { receiptProbe } from "./native-receipt-probe.js";
 import type { SlackSocketEventArgs } from "../adapters/slack/types.js";
@@ -166,75 +168,258 @@ test("Slack owner action uses the confirmed message and never falls through to p
   expect(ordinaryAction).not.toHaveBeenCalled();
 });
 
-test("GitHub sign-in stays in the verified Slack DM thread and never routes clicks into chat", async () => {
+async function loginSlack() {
   const listeners = new Map<string, (args: SlackSocketEventArgs) => unknown>();
   const ordinaryAction = vi.fn(async () => {});
-  let peer = "owner";
-  let direct = true;
-  let current = true;
+  const state = { peer: "owner", direct: true, current: true };
+  const reply = vi.fn().mockResolvedValue({ ok: true, channel: "D1", ts: "103.1" });
+  const ephemeral = vi.fn().mockResolvedValue({ ok: true });
   const post = vi
     .fn()
     .mockResolvedValue({ ok: true, channel: "D1", ts: "102.1", message: { thread_ts: "100.1" } });
   const slack = await listenSlackReceipts({
     ordinaryAction,
-    current: () => current,
+    current: () => state.current,
     socket: { on: (key, cb) => listeners.set(key, cb) },
     web: {
       auth: { test: async () => ({ ok: true, team_id: "acme", user_id: "bot" }) },
       conversations: {
-        info: async () => ({ ok: true, channel: { id: "D1", is_im: direct, user: peer } }),
+        info: async () => ({
+          ok: true,
+          channel: { id: "D1", is_im: state.direct, user: state.peer },
+        }),
       },
       users: {
         info: async () => ({
           ok: true,
-          user: { id: peer, team_id: "acme", is_bot: false, is_app_user: false },
+          user: { id: state.peer, team_id: "acme", is_bot: false, is_app_user: false },
         }),
       },
-      chat: { postMessage: post },
+      postOnce: post,
+      chat: { postMessage: reply, postEphemeral: ephemeral },
     },
   });
-  let offer: ((url: string) => Promise<void>) | undefined;
-  const intake = vi.fn(async (handle: Parameters<typeof slack.delivery>[0]) => {
-    offer = slack.delivery(handle)?.offerGitHubLogin;
-  });
-  slack.install(intake);
-  const message = listeners.get("message")!;
-  const event = {
-    type: "message",
-    channel: "D1",
-    channel_type: "im",
-    thread_ts: "100.1",
-    ts: "101.1",
-    user: "owner",
-    text: "Review my PRs",
+  return { slack, state, post, reply, ephemeral, listeners, ordinaryAction };
+}
+
+test.each([
+  ["github", "github", "Connect GitHub"],
+  ["google_cloud", "login", "Connect Google Cloud"],
+  ["googledrive", "login", "Connect Google Drive"],
+  ["googlecloud", "login", "Connect “googlecloud”"],
+  ["GitHub", "login", "Connect “GitHub”"],
+  ["custom".repeat(20), "login", "Sign in"],
+] as const)(
+  "%s sign-in stays in the verified Slack DM thread and never routes clicks into chat",
+  async (service, prefix, button) => {
+    const { slack, state, post, reply, listeners, ordinaryAction } = await loginSlack();
+    let offer: ((url: string, service: string) => Promise<void>) | undefined;
+    const intake = vi.fn(async (handle: Parameters<typeof slack.delivery>[0]) => {
+      offer = slack.delivery(handle)?.offerLogin;
+    });
+    slack.install(intake);
+    const message = listeners.get("message")!;
+    const event = {
+      type: "message",
+      channel: "D1",
+      channel_type: "im",
+      thread_ts: "100.1",
+      ts: "101.1",
+      user: "owner",
+      text: "Review my PRs",
+    };
+    const args = { ack: async () => {}, body: { team_id: "acme" }, event };
+    await message({ ...args, event: { ...event, user: "other" } });
+    expect(intake).not.toHaveBeenCalled();
+    await message(args);
+    if (!offer) throw Error("missing login offer");
+    const url = "https://example.invalid/enroll/test";
+    state.peer = "other";
+    await expect(offer(url, service)).rejects.toThrow();
+    state.peer = "owner";
+    state.direct = false;
+    await expect(offer(url, service)).rejects.toThrow();
+    state.current = false;
+    state.direct = true;
+    await expect(offer(url, service)).rejects.toThrow();
+    expect(post).not.toHaveBeenCalled();
+    state.current = true;
+    await offer(url, service);
+    expect(post).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ channel: "D1", thread_ts: "100.1" }),
+    );
+    const action = post.mock.calls[0]![0].blocks[1].elements[0];
+    expect(action).toMatchObject({
+      action_id: `mikan.${prefix}.signin`,
+      text: { text: button },
+      url,
+    });
+    expect(post.mock.calls[0]![0].text).not.toContain(url);
+    if (button === "Sign in") expect(post.mock.calls[0]![0].text).toContain(service);
+    expect(reply).not.toHaveBeenCalled();
+    const ack = vi.fn(async () => {});
+    await listeners.get("block_actions")!({
+      ack,
+      body: { type: "block_actions", actions: [action] },
+    });
+    expect(ack).toHaveBeenCalledOnce();
+    expect(ordinaryAction).not.toHaveBeenCalled();
+    expect(intake).toHaveBeenCalledOnce();
+  },
+);
+
+const version = "11111111-1111-1111-1111-111111111111";
+function confirmationNotice(service: string, account?: string) {
+  return {
+    id: "notice",
+    text: "Fallback instructions",
+    current: () => true,
+    destination: {
+      platform: "slack",
+      installation: "acme",
+      office: "D1",
+      peer: "owner",
+      thread: "100.1",
+      occurrence: "slack:D1:101.1",
+    },
+    login: { service, account, version, claim: vi.fn(() => true), posted: vi.fn() },
   };
-  const args = { ack: async () => {}, body: { team_id: "acme" }, event };
-  await message({ ...args, event: { ...event, user: "other" } });
-  expect(intake).not.toHaveBeenCalled();
-  await message(args);
-  if (!offer) throw Error("missing GitHub offer");
-  const url = "https://example.invalid/enroll/test";
-  peer = "other";
-  await expect(offer(url)).rejects.toThrow();
-  peer = "owner";
-  direct = false;
-  await expect(offer(url)).rejects.toThrow();
-  current = false;
-  direct = true;
-  await expect(offer(url)).rejects.toThrow();
-  expect(post).not.toHaveBeenCalled();
-  current = true;
-  await offer(url);
-  expect(post).toHaveBeenCalledExactlyOnceWith(
-    expect.objectContaining({ channel: "D1", thread_ts: "100.1" }),
-  );
-  const action = post.mock.calls[0]![0].blocks[1].elements[0];
-  const ack = vi.fn(async () => {});
-  await listeners.get("block_actions")!({
-    ack,
-    body: { type: "block_actions", actions: [action] },
+}
+
+test.each([
+  ["google_cloud", "Google Cloud", "owner@example.com", "login"],
+  ["sentry", "Sentry", undefined, "login"],
+  ["custom-id", "“custom-id”", "<@U1>", "login"],
+  ["github", "GitHub", "owner", "github"],
+  ["github", "GitHub", undefined, "github"],
+] as const)(
+  "%s confirmation #%# binds the decision to the verified DM, message and thread, not a Slack-provided service",
+  async (service, label, account, prefix) => {
+    const { slack, state, post, ephemeral, listeners, ordinaryAction } = await loginSlack();
+    const notice = confirmationNotice(service, account);
+    const ack = vi.fn();
+    const outbox = enrollmentNoticeDelivery([slack.recovery])({
+      next: vi.fn().mockReturnValueOnce(notice),
+      ack,
+    });
+    onTestFinished(outbox.close);
+    await outbox.retry();
+    expect(notice.login.posted).toHaveBeenCalledExactlyOnceWith("102.1");
+    expect(ack).toHaveBeenCalledExactlyOnceWith(notice.id);
+    const card = post.mock.calls[0]![0];
+    expect(card).toMatchObject({
+      channel: "D1",
+      thread_ts: "100.1",
+      text: notice.text,
+      mrkdwn: false,
+      parse: "none",
+      unfurl_links: false,
+      unfurl_media: false,
+    });
+    const prompt = card.blocks[0].text;
+    expect(prompt.type).toBe("plain_text");
+    expect(prompt.text).toContain(label);
+    if (account) expect(prompt.text).toContain(account);
+    else expect(prompt.text).toContain("didn't identify the account");
+    expect(prompt.text).not.toContain("undefined");
+    const resume = service === "github" && account;
+    const buttons = card.blocks[1].elements;
+    expect(buttons).toMatchObject([
+      {
+        action_id: `mikan.${prefix}.confirm`,
+        value: version,
+        text: { text: resume ? "Confirm and continue" : "Confirm" },
+      },
+      { action_id: `mikan.${prefix}.cancel`, value: version },
+    ]);
+    if (!resume) expect(prompt.text).not.toContain("continue");
+    if (service !== "github") expect(prompt.text).not.toContain("GitHub");
+    const decide = vi.fn(async (actual: Parameters<typeof slack.delivery>[0]) => {
+      const decision = loginDecisionOf(slack, actual);
+      expect(decision).toStrictEqual({
+        decision: decide.mock.calls.length === 1 ? "confirm" : "cancel",
+        ...(service === "github" ? { service } : {}),
+        version,
+        installation: "acme",
+        user: "owner",
+        office: "D1",
+        thread: "100.1",
+        message: "102.1",
+        occurrence: `button:D1:301.${decide.mock.calls.length}`,
+      });
+      return "Done";
+    });
+    const other = vi.fn(async () => {});
+    divertEnrollmentCommands(slack, other, decide).install(other);
+    const click = listeners.get("block_actions")!;
+    const body = {
+      type: "block_actions",
+      team: { id: "acme" },
+      user: { id: "owner" },
+      channel: { id: "D1" },
+      message: { ts: "102.1", thread_ts: "100.1" },
+      container: { channel_id: "D1", message_ts: "102.1", thread_ts: "100.1" },
+      actions: [{ ...buttons[0], service: "forged", action_ts: "301.1" }],
+    };
+    for (const override of [
+      { user: { id: "other" } },
+      { team: { id: "other" } },
+      { channel: { id: "D2" } },
+      { message: { ...body.message, ts: "101.1" } },
+      { container: { ...body.container, thread_ts: "99.1" } },
+      { actions: [{ ...body.actions[0], value: `github:${version}` }] },
+    ])
+      await click({ ack: async () => {}, body: { ...body, ...override } });
+    state.current = false;
+    await click({ ack: async () => {}, body });
+    expect(decide).not.toHaveBeenCalled();
+    state.current = true;
+    await click({ ack: async () => {}, body });
+    await click({
+      ack: async () => {},
+      body: { ...body, actions: [{ ...buttons[1], action_ts: "301.2" }] },
+    });
+    expect(decide).toHaveBeenCalledTimes(2);
+    expect(ephemeral).toHaveBeenCalledWith({
+      channel: "D1",
+      user: "owner",
+      thread_ts: "100.1",
+      text: "Done",
+    });
+    expect(other).not.toHaveBeenCalled();
+    expect(ordinaryAction).not.toHaveBeenCalled();
+  },
+);
+
+test("an unacknowledged Slack confirmation falls back to instructions without repeating the buttons", async () => {
+  const { slack, post, reply, state } = await loginSlack();
+  const notice = confirmationNotice("sentry");
+  notice.login.claim.mockReturnValueOnce(true).mockReturnValue(false);
+  const ack = vi.fn();
+  const next = vi.fn().mockReturnValueOnce(notice).mockReturnValueOnce(undefined);
+  const outbox = enrollmentNoticeDelivery([slack.recovery])({ next, ack });
+  onTestFinished(outbox.close);
+  state.peer = "other";
+  await outbox.retry();
+  expect(notice.login.claim).not.toHaveBeenCalled();
+  state.peer = "owner";
+  post.mockResolvedValueOnce({
+    ok: true,
+    channel: "D1",
+    ts: "102.1",
+    message: { thread_ts: "99.1" },
   });
-  expect(ack).toHaveBeenCalledOnce();
-  expect(ordinaryAction).not.toHaveBeenCalled();
-  expect(intake).toHaveBeenCalledOnce();
+  next.mockReturnValueOnce(notice);
+  await outbox.retry();
+  expect(notice.login.posted).not.toHaveBeenCalled();
+  expect(ack).not.toHaveBeenCalled();
+  next.mockReturnValueOnce(notice);
+  await outbox.retry();
+  expect(post).toHaveBeenCalledOnce();
+  expect(reply).toHaveBeenCalledExactlyOnceWith({
+    channel: "D1",
+    thread_ts: "100.1",
+    text: notice.text,
+  });
+  expect(ack).toHaveBeenCalledExactlyOnceWith(notice.id);
 });

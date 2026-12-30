@@ -41,7 +41,7 @@ interface Scope extends OwnerOffice {
 }
 type LoginTarget = Pick<NoticeDestination, "office" | "thread" | "occurrence">;
 interface Enrollment extends Scope, LoginTarget {
-  githubWork?: string;
+  loginWork?: string;
   command: string;
 }
 interface Receipt extends Enrollment {
@@ -61,9 +61,9 @@ interface OwnerAdmission {
   person: Owner;
   liveOffice?: string;
   reconnect?: { office: string; send(service: string, valid: () => boolean): Promise<void> };
-  githubPrompt?: LoginTarget & {
+  loginPrompt?: LoginTarget & {
     work: string;
-    send(url: string): Promise<void>;
+    send(url: string, service: string): Promise<void>;
   };
   current(): boolean;
   onClose(close: () => Promise<void>): void | (() => void);
@@ -85,10 +85,11 @@ export interface VaultHooks {
     retry(): Promise<void>;
     close(): void;
   };
-  readGitHubDecision?(actual: VerifiedInteraction): GitHubDecision | undefined;
+  readLoginDecision?(actual: VerifiedInteraction): LoginDecision | undefined;
 }
-interface GitHubDecision extends LoginTarget, Pick<Owner, "installation" | "user"> {
+interface LoginDecision extends LoginTarget, Pick<Owner, "installation" | "user"> {
   message: string;
+  service?: string;
   version: string;
   decision: "confirm" | "cancel";
 }
@@ -141,7 +142,7 @@ function grantStore(options: Options) {
         return;
       return { version: r.version, body: r.body };
     }
-    const github = githubContinuations({ db, marker, row, clock: options.clock, current });
+    const github = githubContinuations({ db, marker, row, current });
     return {
       github,
       consents: consentJournal(db, marker),
@@ -173,19 +174,19 @@ function grantStore(options: Options) {
       scopes,
       row,
       marker,
-      notices: enrollmentNotices(
+      notices: enrollmentNotices({
         db,
         current,
-        (version, phase) => {
+        marker,
+        clock: options.clock,
+        generation(version, phase) {
           const g = db.prepare("SELECT scope,family FROM generations WHERE version=?").get(version);
-          return (
-            typeof g?.scope === "string" &&
-            typeof g.family === "string" &&
-            row(g.scope, g.family, phase)?.version === version
-          );
+          if (typeof g?.scope !== "string" || typeof g.family !== "string") return;
+          const signed = row(g.scope, g.family, phase);
+          if (signed?.version !== version) return;
+          return { scope: g.scope, family: g.family, body: signed.body };
         },
-        github.approval,
-      ),
+      }),
       current,
       close() {
         closed = true;
@@ -273,11 +274,13 @@ async function requestOwnerConfirmation(
       db.exec("ROLLBACK");
       return false;
     }
-    const interactive = destination.githubWork && family === "github" && identity;
+    const interactive = destination.githubWork || destination.proactive;
     kernel.store.notices.enqueue(
-      interactive ? `github:${version}` : randomUUID(),
+      interactive ? `${family === "github" ? "github" : "login"}:${version}` : randomUUID(),
       destination,
-      interactive ? `${message} Confirming will continue the original request if safe.` : message,
+      destination.githubWork && identity
+        ? `${message} Confirming will continue the original request if safe.`
+        : message,
     );
     kernel.store.consents.forget(version);
     return true;
@@ -286,41 +289,40 @@ async function requestOwnerConfirmation(
   kernel.notices.delete(version);
   await kernel.outbox.retry();
 }
-async function githubDecision(kernel: Kernel, actual: VerifiedInteraction) {
-  const d = kernel.options.readGitHubDecision?.(actual);
+async function loginDecision(kernel: Kernel, actual: VerifiedInteraction) {
+  const d = kernel.options.readLoginDecision?.(actual);
   const unavailable =
-    "This GitHub confirmation is no longer available. Check the latest message in this DM.";
+    "This account confirmation is no longer available. Check the latest message in this DM.";
   if (!d || !enrollmentCurrent(kernel)) return unavailable;
   const person = { platform: "slack", installation: d.installation, user: d.user };
   const owner = { person, office: d.office, peer: d.user };
   const scope = officeKey(owner);
   if (!scope) return unavailable;
   const { store } = kernel;
-  const prior = store.row(scope, "github", "confirmation");
-  if (!prior || prior.version !== d.version) return unavailable;
-  const { destination, until, message, identity } = JSON.parse(prior.body);
+  const prior = store.notices.confirmation(d.version);
+  if (!prior || prior.scope !== scope) return unavailable;
+  const { destination, family: service, data } = prior;
   if (
-    !identity ||
-    !message ||
-    message !== d.message ||
-    !destination.githubWork ||
+    d.service !== (service === "github" ? "github" : undefined) ||
+    !data.message ||
+    data.message !== d.message ||
     destination.thread !== d.thread ||
     destination.office !== d.office ||
     destination.peer !== d.user ||
-    destination.installation !== d.installation ||
-    kernel.options.clock() >= until
+    destination.installation !== d.installation
   )
     return unavailable;
   if (d.decision === "cancel") {
     const removed = store.db
       .prepare("DELETE FROM families WHERE version=? AND phase='confirmation'")
       .run(d.version);
-    return removed.changes
+    if (!removed.changes) return unavailable;
+    return service === "github"
       ? "Cancelled. GitHub was not activated and the request will not continue."
-      : unavailable;
+      : `Cancelled. ${serviceLabel(service)} was not activated.`;
   }
   if (d.decision !== "confirm") return unavailable;
-  return confirmAccount(kernel, scope, "github", {
+  return confirmAccount(kernel, scope, service, {
     ...owner,
     occurrence: d.occurrence,
     thread: d.thread,
@@ -408,7 +410,7 @@ async function preparePage(
   if (!link)
     return `Couldn't start ${service} login on this installation. Ask the operator to check its setup.`;
   if (typeof link !== "string") {
-    const label = service === "github" ? "GitHub" : service === "sentry" ? "Sentry" : service;
+    const label = serviceLabel(service);
     return `${label} sign-in isn't set up on this installation yet (the OAuth app is missing in OpenConnector). Operator guide: https://geminixiang.github.io/sandbox/vault/#configure-a-provider-oauth-app`;
   }
   return {
@@ -474,31 +476,84 @@ async function usage(kernel: Kernel, receipt: Receipt, scope: string) {
 function enrollmentCurrent(kernel: Kernel) {
   return !kernel.signal.aborted && kernel.store.current();
 }
-async function githubOAuthReady(kernel: Kernel) {
+function serviceLabel(service: string) {
+  if (service === "github") return "GitHub";
+  if (service === "sentry") return "Sentry";
+  if (service === googleCloudService) return "Google Cloud";
+  return service;
+}
+async function loginSetup(kernel: Kernel, service: string) {
+  const unavailable = "OAuth setup could not be verified. Ask the operator to check OpenConnector.";
   try {
-    const auth = await kernel.deployment.enrollment("github");
-    return (
-      auth.includes("oauth2") && (await kernel.deployment.localOAuthServices()).includes("github")
-    );
+    const configured = await kernel.deployment.localOAuthServices();
+    if (
+      configured.includes(service) &&
+      (await kernel.deployment.enrollment(service)).includes("oauth2")
+    )
+      return;
+    const others = configured.filter((id) => id !== service);
+    return others.length
+      ? `${unavailable} Other configured local OAuth services: ${others.join(", ")}.`
+      : unavailable;
   } catch {
-    return false;
+    return unavailable;
   }
 }
-function githubOffer(kernel: Kernel, scope: string, receipt: Enrollment) {
+function loginOffer(kernel: Kernel, scope: string, service: string, receipt: Enrollment) {
   const { store, options } = kernel;
   const generation = () =>
-    store.db.prepare("SELECT version FROM generations WHERE scope=? AND family='github'").get(scope)
-      ?.version;
+    store.db
+      .prepare("SELECT version FROM generations WHERE scope=? AND family=?")
+      .get(scope, service)?.version;
   const prior = generation();
   const expiresAt = options.clock() + 600000;
   const isCurrent = () => enrollmentCurrent(kernel) && generation() === prior;
+  const linked = store.confirmed(scope, service);
+  async function checkBinding() {
+    const unavailable =
+      "The previous login could not be verified. Ask the operator to check OpenConnector.";
+    if (!isCurrent()) return unavailable;
+    if (!linked) {
+      if (!store.hasEnrollment(scope, service)) return;
+      const pending = store.row(scope, service, "pending");
+      if (pending && !store.consents.has(pending.version)) return;
+      const confirmation = store.row(scope, service, "confirmation");
+      const until = pending
+        ? readIntent(pending.body)?.expiresAt
+        : confirmation && JSON.parse(confirmation.body).until;
+      if (!until) return unavailable;
+      if (options.clock() >= until) return;
+      return `A ${serviceLabel(service)} login is already in progress. Finish it in this DM.`;
+    }
+    const [id, alias, tenant, principal, proof] = linked.binding;
+    if (tenant !== store.scopes.existing(receipt.person)) return unavailable;
+    const detail = await kernel.intents.boundConnection(
+      service,
+      [id, alias, tenant, principal],
+      AbortSignal.any([kernel.signal, AbortSignal.timeout(5000)]),
+    );
+    if (
+      !detail ||
+      (service === googleCloudService &&
+        (!detail.identity ||
+          store.marker(scope, service, linked.version, "verified-email", detail.identity) !==
+            proof))
+    )
+      return unavailable;
+    if (detail.status === "reauth_required") return;
+    return `${serviceLabel(service)} is already connected. Do not request another login.`;
+  }
   return {
     expiresAt,
     isCurrent,
+    async check() {
+      return (await checkBinding()) ?? loginSetup(kernel, service);
+    },
     async redeem() {
-      if (!(await githubOAuthReady(kernel))) return enrollmentResponse(503);
-      if (!isCurrent() || options.clock() >= expiresAt) return enrollmentResponse(410);
-      const result = await replaceEnrollment(kernel, scope, "github", receipt);
+      if (await loginSetup(kernel, service)) return enrollmentResponse(503);
+      if ((await checkBinding()) || !isCurrent() || options.clock() >= expiresAt)
+        return enrollmentResponse(410);
+      const result = await replaceEnrollment(kernel, scope, service, receipt);
       if (!result || typeof result === "string") return enrollmentResponse(503);
       if (!result.isCurrent() || options.clock() >= result.expiresAt)
         return enrollmentResponse(410);
@@ -506,9 +561,9 @@ function githubOffer(kernel: Kernel, scope: string, receipt: Enrollment) {
     },
   };
 }
-async function requestGitHubLogin(kernel: Kernel, work: object) {
+async function requestLogin(kernel: Kernel, work: object, service: string) {
   const admission = kernel.options.ownerAdmission?.(work);
-  const prompt = admission?.githubPrompt;
+  const prompt = admission?.loginPrompt;
   if (
     !admission ||
     !prompt ||
@@ -521,26 +576,27 @@ async function requestGitHubLogin(kernel: Kernel, work: object) {
   const person = admission.person;
   const owner = { office, person, peer: person.user };
   const scope = officeKey(owner);
-  if (!scope || !occurrence) throw Error("Missing GitHub login destination");
-  if (kernel.store.row(scope, "github", "confirmed"))
-    return "GitHub is already connected. Do not request another login.";
-  if (kernel.store.hasEnrollment(scope, "github"))
-    return "A GitHub login is already in progress. Finish it in this DM, or use /pi-login github to start over.";
-  const page = githubOffer(kernel, scope, {
+  if (!scope || !occurrence || !prompt.work) throw Error("Missing login destination");
+  if (typeof service !== "string" || !validConnectorId(service))
+    return "Invalid personal service name.";
+  const page = loginOffer(kernel, scope, service, {
     ...owner,
-    githubWork: prompt.work,
+    loginWork: prompt.work,
     thread,
     occurrence,
     command: "enroll",
   });
-  const configured = await githubOAuthReady(kernel);
-  if (!admission.current() || !page.isCurrent())
-    throw Error("GitHub login request is no longer current");
-  if (!configured)
-    return "GitHub OAuth setup could not be verified. Check /pi-login github or ask the operator to check OpenConnector.";
-  if (!(await kernel.pages.offer(scope, page, prompt.send)))
-    return "GitHub login was already requested in this DM. Do not send another prompt.";
-  return "Private GitHub sign-in button sent. Wait for the owner to confirm the account in this DM.";
+  const reason = await page.check();
+  if (!admission.current() || !page.isCurrent()) throw Error("Login request is no longer current");
+  if (reason) return reason;
+  const name = serviceLabel(service);
+  if (
+    !(await kernel.pages.offer(JSON.stringify([scope, service]), page, (url) =>
+      prompt.send(url, service),
+    ))
+  )
+    return `${name} login was already requested in this DM. Do not send another prompt.`;
+  return `Private ${name} sign-in button sent. Wait for the owner to confirm the account in this DM.`;
 }
 function mountReceipts(kernel: Kernel) {
   const { options, store } = kernel;
@@ -614,7 +670,10 @@ async function replaceEnrollment(
     });
   if (!linked && !pending && store.hasEnrollment(scope, service))
     throw Error("Unverified enrollment");
-  const replaced = store.applyCommand(scope, receipt.occurrence, () => {
+  const commandId = receipt.loginWork
+    ? JSON.stringify(["login", service, receipt.occurrence])
+    : receipt.occurrence;
+  const replaced = store.applyCommand(scope, commandId, () => {
     db.prepare(
       "DELETE FROM families WHERE version=(SELECT version FROM generations WHERE scope=? AND family=?)",
     ).run(scope, service);
@@ -639,7 +698,8 @@ async function replaceEnrollment(
     office: receipt.office,
     peer: receipt.peer,
     thread: receipt.thread,
-    githubWork: receipt.githubWork,
+    githubWork: service === "github" ? receipt.loginWork : undefined,
+    proactive: service !== "github" && receipt.loginWork ? true : undefined,
     occurrence: receipt.occurrence,
   });
 }
@@ -657,6 +717,8 @@ function finishConsent(
   kernel.notices.delete(version);
 }
 function expiredLogin(destination: NoticeDestination, family: string) {
+  if (destination.proactive || destination.githubWork)
+    return `${serviceLabel(family)} login expired. Ask for a fresh sign-in button in this DM.`;
   const login = loginCommand(destination.platform);
   return `Login expired. Start ${login} ${family} in this DM for a fresh link.`;
 }
@@ -725,14 +787,17 @@ function pollEnrollments(kernel: Kernel) {
           target.lastStatus === status
         )
           return;
+        const retry =
+          target.destination.proactive || target.destination.githubWork
+            ? "Ask for a fresh sign-in button in this DM."
+            : "Start /login again if you want to connect.";
         const text = {
-          denied: "Login was denied or cancelled. Start /login again if you want to connect.",
+          denied: `Login was denied or cancelled. ${retry}`,
           expired: expiredLogin(target.destination, family),
           unavailable:
             "The login provider is temporarily unavailable. I will retry the status check; do not submit your credentials again.",
           waiting: "Waiting for provider consent. Complete the pending login in your browser.",
-          unverified:
-            "I could not verify the provider account. Nothing was activated; try /login again or contact the operator.",
+          unverified: `I could not verify the provider account. Nothing was activated. ${retry}`,
         }[status];
         if (status === "waiting" || status === "unavailable") {
           kernel.store.notices.enqueue(randomUUID(), target.destination, text);
@@ -1097,9 +1162,9 @@ function teamReads({ deployment, signal }: Kernel) {
     },
   };
 }
-function githubLoginHandlers(kernel: Kernel) {
+function loginHandlers(kernel: Kernel) {
   return {
-    githubDecision: (actual: VerifiedInteraction) => githubDecision(kernel, actual),
+    loginDecision: (actual: VerifiedInteraction) => loginDecision(kernel, actual),
     pendingGitHub: (installation: string) =>
       kernel.store.github.pending(
         installation,
@@ -1114,7 +1179,7 @@ function githubLoginHandlers(kernel: Kernel) {
       ),
     githubCurrent: (installation: string, user: string, office: string, version: string) =>
       kernel.store.github.valid(JSON.stringify(["slack", installation, user, office]), version),
-    requestGitHubLogin: (work: object) => requestGitHubLogin(kernel, work),
+    requestLogin: (work: object, service: string) => requestLogin(kernel, work, service),
   };
 }
 export async function mountPersonalVault(options: Options) {
@@ -1144,7 +1209,7 @@ export async function mountPersonalVault(options: Options) {
     await outbox.retry();
     mountReceipts(kernel);
     return Object.freeze({
-      ...githubLoginHandlers(kernel),
+      ...loginHandlers(kernel),
       readTeamGitHub: team.read,
       callTeamMetabase: team.metabase,
       openOwnerMcp: mountOwnerMcp(kernel),

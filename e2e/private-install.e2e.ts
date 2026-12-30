@@ -426,7 +426,7 @@ test(
       issueLinkToken: issueTestLink,
       ownerAdmission: (work) => admittedOwnerWork(r.journal, work),
       installAdmission,
-      readGitHubDecision: r.github.read,
+      readLoginDecision: r.github.read,
       installReceipt: r.enrollment.installReceipt,
       readReceipt: r.enrollment.readReceipt,
       connectNotices: enrollmentNoticeDelivery([r.github.recovery]),
@@ -437,9 +437,33 @@ test(
     expect(mounted.cloudDownloads).toBe(true);
     expect(mounted.cloudReads).toBe(true);
 
-    async function login() {
+    async function requestCloudButton() {
+      const fx = await scenario("Help me connect Google Cloud");
+      try {
+        const tools = admittedWorkTools(
+          fx.journal,
+          fixtureEngine(fx.actual),
+          undefined,
+          mounted.requestLogin,
+        )(fx.actual);
+        const tool = tools.find((candidate) => candidate.name === "request_login");
+        if (!tool) throw Error("Missing connector login tool");
+        const result = await runTestTool(tool, { service: "google_cloud" }, { taskId: 1 });
+        expect(JSON.stringify(result)).not.toContain("/enroll/");
+        const card = fx.prompts.at(-1);
+        if (!isRecord(card) || !Array.isArray(card.blocks))
+          throw Error("Missing Cloud sign-in card");
+        const button: unknown = card.blocks.at(-1)?.elements?.[0];
+        if (!isRecord(button) || typeof button.url !== "string")
+          throw Error("Missing sign-in button");
+        return button.url;
+      } finally {
+        await fx.close();
+      }
+    }
+    async function login(button = false) {
       const before = r.messages.length;
-      const link = await r.loginSlash("one", "google_cloud");
+      const link = button ? await requestCloudButton() : await r.loginSlash("one", "google_cloud");
       if (!link?.startsWith(pageOrigin)) throw Error("No login link");
       const page = await mounted.handlePage(
         new Request(link, {
@@ -461,9 +485,16 @@ test(
         .map((message) => message.text ?? "")
         .join(" ");
       const command = text.match(/confirm google_cloud [0-9a-f-]{36}/)?.[0];
-      if (!command) throw Error("No confirmation command");
       expect(text).not.toContain("oct_");
-      await r.loginSlash("one", command);
+      if (button) {
+        const click = tap(r);
+        expect(click.actions[0]?.action_id).toBe("mikan.login.confirm");
+        await r.github.click(click);
+        expect(mounted.pendingGitHub("acme")).toHaveLength(0);
+      } else {
+        if (!command) throw Error("No confirmation command");
+        await r.loginSlash("one", command);
+      }
       expect(r.messages.slice(before).some((m) => m.text?.includes("Connected to"))).toBe(true);
     }
     let sequence = 1000;
@@ -725,7 +756,7 @@ test(
     await afterForget.close();
 
     await oc.mode("ok");
-    await login();
+    await login(true);
     const stale = await proposed("apps/six", "npm");
     await login();
     const count = dispatched;

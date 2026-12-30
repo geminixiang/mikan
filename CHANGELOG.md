@@ -11,6 +11,10 @@ change in a minor release.
 
 ## [Unreleased]
 
+### Added
+
+- Ask Mikan in a Slack DM to connect Google Cloud or another configured personal OAuth service. Use the private sign-in button and confirm the account back in the same conversation. The existing login commands still work.
+
 ### Fixed
 
 - A private install refused before Slack receives a confirmation request no longer hides the DM answer behind an unknown-outcome warning. The agent can correct the proposal without posting a second card.

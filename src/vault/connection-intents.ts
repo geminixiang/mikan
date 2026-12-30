@@ -48,12 +48,7 @@ const email = (v: unknown): v is string =>
   typeof v === "string" &&
   v.length <= 254 &&
   /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/.test(v);
-function verifiedConnection(
-  data: unknown,
-  service: string,
-  ownerScope: string,
-  expectedStatus: "active" | "reauth_required",
-) {
+function verifiedConnection(data: unknown, service: string, ownerScope: string) {
   if (
     !isRecord(data) ||
     !safeId(data.id) ||
@@ -61,7 +56,7 @@ function verifiedConnection(
     data.scope !== ownerScope ||
     typeof data.providerAccountId !== "string" ||
     !data.providerAccountId.trim() ||
-    data.status !== expectedStatus ||
+    (data.status !== "active" && data.status !== "reauth_required") ||
     data.authType !== "oauth2" ||
     data.marketplace !== undefined ||
     typeof data.alias !== "string" ||
@@ -69,17 +64,17 @@ function verifiedConnection(
     data.alias.trim() !== data.alias
   )
     return;
-  const { id, alias, providerAccountId: principal } = data;
+  const { id, alias, providerAccountId: principal, status } = data;
   if (service === googleCloudService) {
     if (!email(data.verifiedEmail) || !/^[!-~]{1,255}$/.test(principal)) return;
-    return { id, alias, identity: data.verifiedEmail, principal, ownerScope };
+    return { id, alias, status, identity: data.verifiedEmail, principal, ownerScope };
   }
   const login =
     service === "github" &&
     /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/.test(principal) &&
     !/^\d+$/.test(principal);
   const identity = email(principal) || login ? principal : undefined;
-  return { id, alias, identity, principal, ownerScope };
+  return { id, alias, status, identity, principal, ownerScope };
 }
 function issuer(options: Options, fence?: AbortSignal) {
   const url = new URL(options.endpoint);
@@ -98,17 +93,11 @@ function issuer(options: Options, fence?: AbortSignal) {
   return {
     origin: url.origin,
     admin,
-    async connection(
-      id: string,
-      service: string,
-      ownerScope: string,
-      status: "active" | "reauth_required",
-      signal?: AbortSignal,
-    ) {
+    async connection(id: string, service: string, ownerScope: string, signal?: AbortSignal) {
       if (!safeId(id)) return;
       try {
         const d = await envelope(await admin(`/v1/connections/by-id/${id}`, signal));
-        return d?.id === id ? verifiedConnection(d, service, ownerScope, status) : undefined;
+        return d?.id === id ? verifiedConnection(d, service, ownerScope) : undefined;
       } catch {
         return;
       }
@@ -277,19 +266,27 @@ export function openConnectionIntents(options: Options, fence?: AbortSignal) {
     db.exec(
       `CREATE TABLE IF NOT EXISTS requests(nonce TEXT PRIMARY KEY,binding TEXT NOT NULL,request TEXT UNIQUE,proof TEXT,until INTEGER NOT NULL,next INTEGER NOT NULL,phase TEXT NOT NULL,poll TEXT)`,
     );
+    async function boundConnection(
+      service: string,
+      binding: readonly [string, string, string, string],
+      signal: AbortSignal,
+    ) {
+      const [id, alias, ownerScope, principal] = binding;
+      if (!current() || !id || !ownerScope) return;
+      const detail = await server.connection(id, service, ownerScope, signal);
+      if (!detail || detail.alias !== alias || detail.principal !== principal) return;
+      return detail;
+    }
     return {
       close,
-      connection: (id: string, service: string, ownerScope: string, signal?: AbortSignal) =>
-        current() ? server.connection(id, service, ownerScope, "active", signal) : undefined,
-      async needsReauth(
-        service: string,
-        binding: readonly [string, string, string, string],
-        signal: AbortSignal,
-      ) {
-        const [id, alias, ownerScope, principal] = binding;
-        if (!current() || !id || !ownerScope) return false;
-        const detail = await server.connection(id, service, ownerScope, "reauth_required", signal);
-        return !!detail && detail.alias === alias && detail.principal === principal;
+      async connection(id: string, service: string, ownerScope: string, signal?: AbortSignal) {
+        if (!current()) return;
+        const detail = await server.connection(id, service, ownerScope, signal);
+        return detail?.status === "active" ? detail : undefined;
+      },
+      boundConnection,
+      async needsReauth(...args: Parameters<typeof boundConnection>) {
+        return (await boundConnection(...args))?.status === "reauth_required";
       },
       bind(input: Intent) {
         const { nonce, service, expiresAt, ownerScope } = input;

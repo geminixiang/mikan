@@ -134,6 +134,13 @@ function liveState(view: ConversationView): LiveState {
   return (view.docs[LiveDoc.definition.kind] ?? LiveDoc.definition.initial()) as LiveState;
 }
 
+function isGitHubLogin(name: string, args: unknown) {
+  return (
+    name === "request_github_login" ||
+    (name === "request_login" && isRecord(args) && args.service === "github")
+  );
+}
+
 function ownerCallIdentity(name: string, args: unknown) {
   return JSON.stringify([name, withoutLabel(args)], (_key, value: unknown) =>
     isRecord(value)
@@ -336,7 +343,7 @@ export class MikanAgentSession {
         execute: async (...args: Parameters<typeof tool.execute>) => {
           const current = () => acceptingTools && !this.runAborted;
           if (!current()) throw new Error("Turn tool registration retired");
-          if (claim || tool.name !== "request_github_login") fence?.otherTool?.();
+          if (claim || !isGitHubLogin(tool.name, args[0])) fence?.otherTool?.();
           if (!claim) return tool.execute(...args);
           const [, api, callContext] = args;
           if (

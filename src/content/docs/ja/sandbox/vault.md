@@ -5,6 +5,10 @@ description: DM で OpenConnector の個人アカウントを管理します。
 
 個人アカウントは任意です。チャット、ワークスペースのファイル、リマインダーに OpenConnector は不要です。 [OpenConnector: `OPENCONNECTOR_ENDPOINT`, `OPENCONNECTOR_ADMIN_TOKEN`, `LINK_URL`](/sandbox/vault/#enable-personal-accounts)
 
+Slack の DM で「Google Cloud にログインしたい」と伝えるか、個人用 OAuth が設定された別のサービス名を伝えると、Mikan が本人用のログインボタンを送れます。ブラウザーで認可した後、元の会話に戻ってアカウントを確認し、承認またはキャンセルします。ボタンの送信を確認できない場合は DM の案内に従ってください。認証情報やログインリンクをチャットに貼り付けないでください。
+
+ログインは操作の承認ではありません。条件を満たす GitHub の依頼だけが自動的に続行されます。他のサービスでは、ログイン後に次の作業を Mikan に伝えてください。非公開パッケージのインストールには別途承認が必要です。
+
 サービス名を省くと、認可を開始せずにローカルで設定済みの OAuth サービスを確認できます。[GitHub の設定と接続手順（英語）](/sandbox/vault/#configure-a-provider-oauth-app)
 
 DM で Slack は `/pi-login`、Discord と Telegram は `/login` を使い、サービス名を付けて接続します。Slack の `/pi-login forget <service>`、Discord と Telegram の `/login forget <service>` は Mikan のアクセスだけを解除します。チームの OpenConnector に残る接続を削除したい場合は管理者に依頼してください。個人アカウントを利用できない場合は `/login` に表示されます。リンクは本人専用で、有効期限が短く、1 回だけ使えます。他人のリンクは開かないでください。プロバイダーがアカウント情報を返した場合は DM で確認できます。

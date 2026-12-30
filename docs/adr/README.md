@@ -67,6 +67,7 @@ Numbers are stable. Gaps are intentional. When a decision changes, update the af
 - [0053 · Team Metabase](0053-team-metabase-reads.md)
 - [0056 · Personal Artifact Registry reads](0056-personal-repository-reads.md)
 - [0057 · Personal MCP account binding](0057-owner-mcp-account-binding.md)
+- [0058 · Connector login buttons](0058-connector-login-buttons.md)
 
 ### Upgrades
 

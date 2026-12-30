@@ -16,7 +16,7 @@ import { fileOutbox } from "./file-outbox.js";
 import type { FileTarget, FileTransport, DeliveryAuthority } from "./types.js";
 interface StoredDestination extends Pick<
   NativeDestination,
-  "peer" | "reply" | "confirmGitHub" | "editPreview"
+  "peer" | "reply" | "confirmLogin" | "editPreview"
 > {
   stream?: Pick<PrivateStream, "stop">;
 }
@@ -63,8 +63,9 @@ interface NoticePort {
         text: string;
         destination: OutboundReply;
         current(): boolean;
-        github?: {
-          account: string;
+        login?: {
+          account: string | undefined;
+          service: string;
           version: string;
           claim(): boolean;
           posted(message: string): void;
@@ -146,9 +147,9 @@ export function enrollmentNoticeDelivery(destinations: readonly DestinationLooku
               continue;
             }
             if (closed()) return;
-            if (notice.github && target.confirmGitHub && notice.github.claim()) {
-              const { account, version, posted } = notice.github;
-              const message = await target.confirmGitHub(account, version, notice.text);
+            if (notice.login && target.confirmLogin && notice.login.claim()) {
+              const { account, version, service, posted } = notice.login;
+              const message = await target.confirmLogin(account, version, notice.text, service);
               ifStillCurrent(notice, posted, message);
             } else await target.reply(notice.text);
             if (!closed()) port.ack(notice.id);

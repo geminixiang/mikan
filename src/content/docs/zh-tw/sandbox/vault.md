@@ -5,6 +5,10 @@ description: 在 DM 管理個人的 OpenConnector 帳號。
 
 個人帳號是選用功能。聊天、工作區檔案與提醒不需要 OpenConnector。 [OpenConnector: `OPENCONNECTOR_ENDPOINT`, `OPENCONNECTOR_ADMIN_TOKEN`, `LINK_URL`](/sandbox/vault/#enable-personal-accounts)
 
+在 Slack 私訊說「幫我登入 Google Cloud」，或說出已設定個人 OAuth 的其他服務名稱，Mikan 就能送出私人登入按鈕。在瀏覽器授權後回到原對話，核對帳號，再確認或取消。按鈕無法確認時，請依私訊指示操作。不要將憑證或登入連結貼到對話中。
+
+登入不等於核准操作。只有符合條件的 GitHub 請求可自動接續。其他服務登入後，請告訴 Mikan 下一步要做什麼。安裝私人依賴仍須另行核准。
+
 不加服務名稱就能查看已在本機設定的 OAuth 服務，不會開始授權。[設定與連結 GitHub（英文）](/sandbox/vault/#configure-a-provider-oauth-app)
 
 在 DM 用 `/pi-login`（Slack）或 `/login`（Discord、Telegram）查看服務，加上服務名稱即可連結。Slack 用 `/pi-login forget <service>`，Discord 和 Telegram 用 `/login forget <service>`，就能停止 Mikan 使用該帳號。帳號連線仍留在團隊的 OpenConnector，需要刪除時可請管理員處理。個人帳號無法使用時，`/login` 會直接說明。登入連結限本人、有效期短，且只能用一次。不要開別人的連結。在瀏覽器授權後回原本的 DM 核對帳號，照收到的指令確認才會啟用；帳號身分不明或不符就不要確認。

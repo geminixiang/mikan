@@ -221,6 +221,8 @@ describe("Google Cloud guidance", () => {
 
   test("distinguishes a private link from sandbox auth and current access", () => {
     const prompt = promptFor("slack");
+    expect(prompt).toContain("`request_login`");
+    expect(prompt).toContain("google_cloud");
     expect(prompt).toContain("`/pi-login google_cloud` only in their Slack DM");
     expect(prompt).toContain("Neither history nor a sandbox 401");
     expect(prompt).toContain("say what you cannot verify");

@@ -5,7 +5,6 @@ import type { GrantMarker, NoticeDestination } from "./types.js";
 interface Options {
   db: DatabaseSync;
   current(): boolean;
-  clock(): number;
   row(scope: string, family: string, phase: string): { version: string; body: string } | undefined;
   marker: GrantMarker;
 }
@@ -74,43 +73,5 @@ export function githubContinuations(options: Options) {
         ];
       });
   }
-  return { stage, pending, valid, approval: githubApproval(options) };
-}
-
-function githubApproval({ db, current, clock, row, marker }: Options) {
-  return function approval(version: string, d: NoticeDestination) {
-    const scope = JSON.stringify([d.platform, d.installation, d.peer, d.office]);
-    const prior = row(scope, "github", "confirmation");
-    if (!prior || prior.version !== version) return;
-    const data = JSON.parse(prior.body);
-    const destination: NoticeDestination = data.destination;
-    if (
-      !destination.githubWork ||
-      destination.thread !== d.thread ||
-      destination.occurrence !== d.occurrence ||
-      !data.identity ||
-      clock() >= data.until ||
-      data.message
-    )
-      return;
-    const account: string = data.identity;
-    let priorBody = prior.body;
-    function record(message: string | null) {
-      if (!current() || clock() >= data.until) return false;
-      const body = JSON.stringify({ ...data, message });
-      const result = db
-        .prepare(
-          "UPDATE families SET body=?,marker=? WHERE version=? AND phase='confirmation' AND body=?",
-        )
-        .run(body, marker(scope, "github", version, "confirmation", body), version, priorBody);
-      priorBody = body;
-      return result.changes === 1;
-    }
-    return {
-      account,
-      version,
-      claim: () => data.message === undefined && record(null),
-      posted: (message: string) => record(message),
-    };
-  };
+  return { stage, pending, valid };
 }

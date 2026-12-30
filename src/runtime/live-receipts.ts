@@ -1,3 +1,4 @@
+import { validConnectorId } from "../vault/connector-binding/transport.js";
 import { isGarRepositoryName } from "../gar-repository.js";
 import { isRetiredNewCommand } from "../adapters/commands/manifest.js";
 import { deliveryOrder, privateDeliveryRoute } from "./delivery-order.js";
@@ -21,7 +22,7 @@ const ownerButtonSchema = Type.Object(
   { additionalProperties: false },
 );
 
-type RequestGitHubLogin = (work: object) => Promise<string>;
+type RequestLogin = (work: object, service: string) => Promise<string>;
 type ActiveReceipt = ReturnType<typeof activeReceipt>;
 const issued = new WeakMap<object, ActiveReceipt>();
 type Projection = ReturnType<ReceiptRun["workspaceProjection"]>;
@@ -107,6 +108,8 @@ async function verifyWorkInvocation(engine: PersonalInvocation, caller: object) 
     receipt.work.engineMatches(proof.instance, proof.conversation);
 }
 const privateToolDescriptions: Partial<Record<string, string>> = {
+  request_login:
+    "Check a personal OAuth connection or send its private sign-in button in this Slack DM. Set service to the OpenConnector service ID, e.g. google_cloud for gcloud, github, gmail, googledrive, googlecalendar or sentry. Do not pass credentials or URLs. Wait for the owner to confirm.",
   request_github_login:
     "When a request needs personal GitHub access and it is not connected, ask the owner to connect with a private button. Never ask for credentials. Wait for account confirmation before doing the work.",
   start_job: [
@@ -134,21 +137,16 @@ async function registerOnce(
 type ReportPull = (pullRequest: string) => Promise<string>;
 interface WorkToolOptions {
   openJobs?: OpenJobs;
-  requestLogin?: RequestGitHubLogin;
+  requestLogin?: RequestLogin;
   report?: ReportPull;
 }
-function registeredWorkTools(
+function registeredTool(
   run: ReceiptRun,
-  work: Work,
   engine: PersonalInvocation,
-  handles: Map<string, RunningJob>,
-  { openJobs, requestLogin, report }: WorkToolOptions,
-): ToolRegistration[] {
-  async function currentWork() {
-    return (await verifyWorkInvocation(engine, run))?.() ? run : undefined;
-  }
-  let login: Promise<string> | undefined;
-  function tool(
+  currentWork: () => Promise<ReceiptRun | undefined>,
+) {
+  const logins = new Map<string, Promise<string>>();
+  return function tool(
     name: string,
     fields: readonly string[],
     execute: (args: Record<string, string>) => Promise<string>,
@@ -172,13 +170,36 @@ function registeredWorkTools(
           if (typeof value !== "string" || !value.trim()) throw new Error("Invalid argument");
           values[field] = value;
         }
-        const dispatch = () =>
-          registerOnce(run, task, JSON.stringify([name, values]), () => execute(values));
-        const text = await (name === "request_github_login" ? (login ??= dispatch()) : dispatch());
-        return textToolResult(text);
+        const service =
+          name === "request_github_login"
+            ? "github"
+            : name === "request_login"
+              ? values.service
+              : undefined;
+        if (service && !validConnectorId(service)) throw Error("Invalid service");
+        const digest = JSON.stringify(
+          service === "github" ? ["request_github_login", {}] : [name, values],
+        );
+        const result =
+          (service && logins.get(service)) ||
+          registerOnce(run, task, digest, () => execute(values));
+        if (service) logins.set(service, result);
+        return textToolResult(await result);
       },
     });
+  };
+}
+function registeredWorkTools(
+  run: ReceiptRun,
+  work: Work,
+  engine: PersonalInvocation,
+  handles: Map<string, RunningJob>,
+  { openJobs, requestLogin, report }: WorkToolOptions,
+): ToolRegistration[] {
+  async function currentWork() {
+    return (await verifyWorkInvocation(engine, run))?.() ? run : undefined;
   }
+  const tool = registeredTool(run, engine, currentWork);
   const jobKey = (ref: string) => `${work.anchor.sessionInstanceId}:${ref}`;
   const tools = [
     tool("schedule_periodic", ["text", "cron", "timezone"], async ({ text, cron, timezone }) => {
@@ -192,7 +213,11 @@ function registeredWorkTools(
       return "Scheduled";
     }),
   ];
-  if (requestLogin) tools.push(tool("request_github_login", [], () => requestLogin(run)));
+  if (requestLogin)
+    tools.push(
+      tool("request_login", ["service"], ({ service }) => requestLogin(run, service!)),
+      tool("request_github_login", [], () => requestLogin(run, "github")),
+    );
   if (report)
     tools.push(tool("report_to_channel", ["pull_request"], (args) => report(args.pull_request!)));
   if (openJobs)
@@ -242,13 +267,12 @@ export function admittedOwnerWork(journal: Journal, candidate: object) {
   return {
     liveOffice: receipt.liveOffice,
     reconnect: receipt.reconnect && { office: anchor.privateOfficeId, send: receipt.reconnect },
-    githubPrompt: receipt.offerGitHubLogin
+    loginPrompt: receipt.offerLogin
       ? {
-          send: async (url: string) => {
-            if (!receipt.current() || !receipt.offerGitHubLogin)
-              throw Error("Login request retired");
-            await receipt.offerGitHubLogin(url);
-            receipt.work.githubOffered();
+          send: async (url: string, service: string) => {
+            if (!receipt.current() || !receipt.offerLogin) throw Error("Login request retired");
+            await receipt.offerLogin(url, service);
+            if (service === "github") receipt.work.githubOffered();
           },
           work: anchor.workId,
           office: anchor.privateOfficeId,
@@ -421,7 +445,7 @@ export function admittedWorkTools(
   journal: Journal,
   engine: PersonalInvocation,
   openJobs?: OpenJobs,
-  requestLogin?: RequestGitHubLogin,
+  requestLogin?: RequestLogin,
   report?: (
     source: Record<"installation" | "channel" | "owner" | "occurrence", string>,
   ) => ReportPull | undefined,
@@ -435,7 +459,7 @@ export function admittedWorkTools(
       installProposal(run, admission, engine),
       registeredWorkTools(run, admission.work, engine, handles, {
         openJobs,
-        requestLogin: admission.offerGitHubLogin ? requestLogin : undefined,
+        requestLogin: admission.offerLogin ? requestLogin : undefined,
         report:
           run.platform === "slack" && occurrence
             ? report?.({
@@ -464,7 +488,7 @@ interface AdmittedReceipt extends ReceiptContext {
   prepareInstallOffer?: LiveDelivery["prepareInstallOffer"];
   directMessage?: boolean;
   authorized?: () => boolean;
-  offerGitHubLogin?: LiveDelivery["offerGitHubLogin"];
+  offerLogin?: LiveDelivery["offerLogin"];
   nativeOccurrence: string;
   native?: LiveReceiptOptions<unknown, unknown>["source"]["recovery"];
   owner: Person;
@@ -704,7 +728,7 @@ function activeReceipt(
     prepareInstallOffer: receipt.directMessage ? receipt.prepareInstallOffer : undefined,
     liveOffice: receipt.directMessage ? work.anchor.privateOfficeId : undefined,
     reconnect: reconnectSender(receipt, current),
-    offerGitHubLogin: receipt.offerGitHubLogin,
+    offerLogin: receipt.offerLogin,
   };
 }
 async function consumeReceipt(receipt: AdmittedReceipt) {
@@ -755,7 +779,7 @@ async function consumeReceipt(receipt: AdmittedReceipt) {
       sessionInstanceId: work.anchor.sessionInstanceId,
       sessionKey: work.sessionKey,
       current,
-      otherTool: receipt.offerGitHubLogin ? work.otherTool : undefined,
+      otherTool: receipt.offerLogin ? work.otherTool : undefined,
       forkPoint() {
         if (arguments.length || !active()) return undefined;
         scope.officeView();
@@ -988,7 +1012,7 @@ export function mountLiveReceipts<H, C>(options: LiveReceiptOptions<H, C>) {
         directMessage: receipt.origin === "own_message" && receipt.kind === "direct",
         nativeOccurrence: receipt.occurrence,
         owner,
-        offerGitHubLogin: delivery.offerGitHubLogin,
+        offerLogin: delivery.offerLogin,
         sendButton: delivery.replyWithButton,
         reply,
       });

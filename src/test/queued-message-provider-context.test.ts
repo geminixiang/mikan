@@ -317,7 +317,7 @@ test.each([
       ingress.evidence,
       SessionStore.settledAnswer,
     );
-    const native = ingress.bind({ journal, installations, githubDecision: async () => undefined });
+    const native = ingress.bind({ journal, installations, loginDecision: async () => undefined });
     const kind = conversation.startsWith("D") ? "direct" : "shared";
     const prompts: string[][] = [];
     const viewerLogs: string[][] = [];
@@ -473,7 +473,7 @@ test.each(["before marker", "before prompt", "during tool"])(
       const native = ingress.bind({
         journal,
         installations,
-        githubDecision: async () => undefined,
+        loginDecision: async () => undefined,
       });
       const commits: (() => Promise<void>)[] = [];
       const runtime = createConversationRuntime<VerifiedInteraction, Cause>(
@@ -1036,177 +1036,202 @@ for (const platform of ["slack", "telegram"] as const) {
   );
 }
 
-test.each(["login alone", "repeat login", "other tool first", "other tool last"])(
-  "real Pi tool registration gates GitHub continuation: %s",
-  async (mode) => {
-    const { models, faux } = createFauxModels();
-    const stateDir = join(workingDir, "state");
-    const workspace = createWorkspace({ root: workingDir, stateDir });
-    const address = createOfficeAddress("slack", "D1");
-    workspace.office(address).ensure();
-    const journal = startTurnJournal(
-      join(stateDir, "github.sqlite"),
-      storedOfficeRecords(stateDir, installSessionStorage, workspace),
-    );
-    let connect!: ConnectNativeSource,
-      tick!: () => void,
-      work = "";
-    const commits: (() => Promise<void>)[] = [];
-    const replies: string[] = [];
-    const done = vi.fn();
-    const ask = async (candidate: object) => {
-      const prompt = admittedOwnerWork(journal, candidate)?.githubPrompt;
-      if (!prompt) throw Error("no prompt");
-      work = prompt.work;
-      await prompt.send("https://example.invalid");
-      return "Login sent";
-    };
-    const personal = admittedWorkTools(journal, personalToolInvocations(), undefined, ask);
-    const packs: string[][] = [];
-    const runtime = createConversationRuntime<VerifiedInteraction, Cause>(
-      {
-        ...runtimeServices(stateDir),
-        models,
-        personalTools: (run) => {
-          const tools = personal(run);
-          packs.push(tools.map((t) => t.name));
-          return tools;
-        },
-        runnerFactory: localRunnerFactory(workspace, models, [
-          () => ({
-            tools: [
-              {
-                name: "report",
-                description: "Prior action",
-                parameters: Type.Object({ label: Type.String() }),
-                execute: async () => ({
-                  output: [{ type: "text" as const, text: "Done" }],
-                  details: undefined,
-                }),
-              },
-            ],
-            bindRun() {},
-          }),
-        ]),
+test.each([
+  "login alone",
+  "repeat login",
+  "other tool first",
+  "other tool last",
+  "generic github",
+  "mixed login",
+  "both aliases",
+])("real Pi tool registration gates GitHub continuation: %s", async (mode) => {
+  const { models, faux } = createFauxModels();
+  const stateDir = join(workingDir, "state");
+  const workspace = createWorkspace({ root: workingDir, stateDir });
+  const address = createOfficeAddress("slack", "D1");
+  workspace.office(address).ensure();
+  const journal = startTurnJournal(
+    join(stateDir, "github.sqlite"),
+    storedOfficeRecords(stateDir, installSessionStorage, workspace),
+  );
+  let connect!: ConnectNativeSource,
+    tick!: () => void,
+    work = "";
+  const commits: (() => Promise<void>)[] = [];
+  const replies: string[] = [];
+  const done = vi.fn();
+  const ask = async (candidate: object, service: string) => {
+    const prompt = admittedOwnerWork(journal, candidate)?.loginPrompt;
+    if (!prompt) throw Error("no prompt");
+    work = prompt.work;
+    await prompt.send("https://example.invalid", service);
+    return "Login sent";
+  };
+  const personal = admittedWorkTools(journal, personalToolInvocations(), undefined, ask);
+  const packs: string[][] = [];
+  const runtime = createConversationRuntime<VerifiedInteraction, Cause>(
+    {
+      ...runtimeServices(stateDir),
+      models,
+      personalTools: (run) => {
+        const tools = personal(run);
+        packs.push(tools.map((t) => t.name));
+        return tools;
       },
-      (install) => {
-        connect = (source) =>
-          install({
-            source,
-            journal,
-            ...createIdentity({
-              evidence: source.evidence,
-              hostRecords: journal.facts,
-              clock: Date.now,
-            }),
-            queue: (fn) => commits.push(fn),
-            installRegisteredTick: (fn) => {
-              tick = fn;
+      runnerFactory: localRunnerFactory(workspace, models, [
+        () => ({
+          tools: [
+            {
+              name: "report",
+              description: "Prior action",
+              parameters: Type.Object({ label: Type.String() }),
+              execute: async () => ({
+                output: [{ type: "text" as const, text: "Done" }],
+                details: undefined,
+              }),
             },
-            pendingGitHub: () => [
-              {
-                version: "test",
-                office: "D1",
-                installation: "fixture",
-                peer: "U1",
-                thread: null,
-                occurrence: "1000.1",
-                work,
-                done,
-              },
-            ],
-            githubCurrent: () => true,
-          });
+          ],
+          bindRun() {},
+        }),
+      ]),
+    },
+    (install) => {
+      connect = (source) =>
+        install({
+          source,
+          journal,
+          ...createIdentity({
+            evidence: source.evidence,
+            hostRecords: journal.facts,
+            clock: Date.now,
+          }),
+          queue: (fn) => commits.push(fn),
+          installRegisteredTick: (fn) => {
+            tick = fn;
+          },
+          pendingGitHub: () => [
+            {
+              version: "test",
+              office: "D1",
+              installation: "fixture",
+              peer: "U1",
+              thread: null,
+              occurrence: "1000.1",
+              work,
+              done,
+            },
+          ],
+          githubCurrent: () => true,
+        });
+    },
+  );
+  try {
+    const submit = await connectNativeReceipts(connect, {
+      platform: "slack",
+      installation: "fixture",
+      locate: async () => ({
+        peer: "U1",
+        reply: async (text, confirm) => {
+          replies.push(text);
+          confirm?.({ channel: "D1", message: "1001.2" });
+        },
+      }),
+    });
+    const offer = vi.fn(async () => {});
+    faux.setResponses([
+      ...(mode === "other tool first"
+        ? [
+            fauxAssistantMessage(fauxToolCall("report", { label: "Prior" }), {
+              stopReason: "toolUse",
+            }),
+          ]
+        : []),
+      fauxAssistantMessage(
+        mode === "generic github"
+          ? fauxToolCall("request_login", { service: "github" })
+          : fauxToolCall("request_github_login", {}),
+        { stopReason: "toolUse" },
+      ),
+      ...(mode === "mixed login" || mode === "both aliases"
+        ? [
+            fauxAssistantMessage(
+              fauxToolCall("request_login", {
+                service: mode === "mixed login" ? "google_cloud" : "github",
+              }),
+              { stopReason: "toolUse" },
+            ),
+          ]
+        : []),
+      ...(mode === "repeat login"
+        ? [
+            fauxAssistantMessage(fauxToolCall("request_github_login", {}), {
+              stopReason: "toolUse",
+            }),
+          ]
+        : []),
+      ...(mode === "other tool last"
+        ? [
+            fauxAssistantMessage(fauxToolCall("report", { label: "After" }), {
+              stopReason: "toolUse",
+            }),
+          ]
+        : []),
+      fauxAssistantMessage("Waiting for confirmation"),
+    ]);
+    await submit(
+      {
+        office: address,
+        user: "U1",
+        peer: "U1",
+        occurrence: "1000.1",
+        installation: "fixture",
+        kind: "direct",
+        origin: "own_message",
+      },
+      {
+        text: "Find my pending PRs",
+        thread: null,
+        materialize: async () => [],
+        offerLogin: offer,
+        reply: async (text, confirm) => {
+          replies.push(text);
+          confirm?.({ channel: "D1", message: "1000.2" });
+        },
       },
     );
-    try {
-      const submit = await connectNativeReceipts(connect, {
-        platform: "slack",
-        installation: "fixture",
-        locate: async () => ({
-          peer: "U1",
-          reply: async (text, confirm) => {
-            replies.push(text);
-            confirm?.({ channel: "D1", message: "1001.2" });
-          },
-        }),
-      });
-      const offer = vi.fn(async () => {});
-      faux.setResponses([
-        ...(mode === "other tool first"
-          ? [
-              fauxAssistantMessage(fauxToolCall("report", { label: "Prior" }), {
-                stopReason: "toolUse",
-              }),
-            ]
-          : []),
-        fauxAssistantMessage(fauxToolCall("request_github_login", {}), { stopReason: "toolUse" }),
-        ...(mode === "repeat login"
-          ? [
-              fauxAssistantMessage(fauxToolCall("request_github_login", {}), {
-                stopReason: "toolUse",
-              }),
-            ]
-          : []),
-        ...(mode === "other tool last"
-          ? [
-              fauxAssistantMessage(fauxToolCall("report", { label: "After" }), {
-                stopReason: "toolUse",
-              }),
-            ]
-          : []),
-        fauxAssistantMessage("Waiting for confirmation"),
-      ]);
-      await submit(
-        {
-          office: address,
-          user: "U1",
-          peer: "U1",
-          occurrence: "1000.1",
-          installation: "fixture",
-          kind: "direct",
-          origin: "own_message",
-        },
-        {
-          text: "Find my pending PRs",
-          thread: null,
-          materialize: async () => [],
-          offerGitHubLogin: offer,
-          reply: async (text, confirm) => {
-            replies.push(text);
-            confirm?.({ channel: "D1", message: "1000.2" });
-          },
-        },
-      );
-      await commits.shift()!();
-      expect(offer).toHaveBeenCalledOnce();
-      tick();
-      if (mode.startsWith("other tool")) {
-        expect(done).toHaveBeenCalledWith("unsafe");
-        expect(commits).toHaveLength(0);
-        return;
-      }
-      expect(done).toHaveBeenCalledWith("accepted");
-      expect(commits).toHaveLength(1);
-      faux.setResponses([
-        (ctx) => {
-          expect(userTextsOf(ctx).at(-1)).toContain("Find my pending PRs");
-          expect(packs).toHaveLength(2);
-          expect(packs[0]).toContain("request_github_login");
-          expect(packs[1]).not.toContain("request_github_login");
-          return fauxAssistantMessage("Resumed PR review.");
-        },
-      ]);
-      await commits.shift()!();
-      tick();
+    await commits.shift()!();
+    expect(offer).toHaveBeenCalledTimes(mode === "mixed login" ? 2 : 1);
+    expect(offer).toHaveBeenCalledWith("https://example.invalid", "github");
+    if (mode === "mixed login")
+      expect(offer).toHaveBeenCalledWith("https://example.invalid", "google_cloud");
+    tick();
+    if (mode.startsWith("other tool") || mode === "mixed login") {
+      expect(done).toHaveBeenCalledWith("unsafe");
       expect(commits).toHaveLength(0);
-      expect(replies.at(-1)).toContain("Resumed PR review.");
-    } finally {
-      await runtime.shutdown();
-      journal.close();
+      return;
     }
-  },
-);
+    expect(done).toHaveBeenCalledWith("accepted");
+    expect(commits).toHaveLength(1);
+    faux.setResponses([
+      (ctx) => {
+        expect(userTextsOf(ctx).at(-1)).toContain("Find my pending PRs");
+        expect(packs).toHaveLength(2);
+        expect(packs[0]).toContain("request_github_login");
+        expect(packs[1]).not.toContain("request_github_login");
+        expect(packs[0]).toContain("request_login");
+        expect(packs[1]).not.toContain("request_login");
+        return fauxAssistantMessage("Resumed PR review.");
+      },
+    ]);
+    await commits.shift()!();
+    tick();
+    expect(commits).toHaveLength(0);
+    expect(replies.at(-1)).toContain("Resumed PR review.");
+  } finally {
+    await runtime.shutdown();
+    journal.close();
+  }
+});
 
 async function approvalSlack() {
   const handlers = new Map<string, (args: SlackSocketEventArgs) => unknown>();
