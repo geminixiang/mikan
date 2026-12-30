@@ -13,6 +13,8 @@ import {
   fauxAssistantMessage,
   fauxProvider,
   fauxToolCall,
+  getCurrentTools,
+  getCurrentSystemPrompt,
 } from "@earendil-works/pi-ai";
 import type { Context, MutableModels } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
@@ -29,6 +31,7 @@ import {
   admittedWorkTools,
   admittedOwnerWork,
   cloudReadTools,
+  cloudContext,
 } from "../runtime/live-receipts.js";
 import { NativeIngress } from "../runtime/native-ingress.js";
 import { SessionLifecycle } from "../runtime/session-lifecycle.js";
@@ -1233,7 +1236,7 @@ test.each([
   }
 });
 
-async function approvalSlack() {
+async function approvalSlack(available = () => true) {
   const handlers = new Map<string, (args: SlackSocketEventArgs) => unknown>();
   const dispatch = vi.fn();
   const posted: { ts: string; text: string; blocks: unknown[] }[] = [];
@@ -1241,7 +1244,7 @@ async function approvalSlack() {
   const source = await listenSlackReceipts({
     current: () => true,
     installHost: {
-      available: () => true,
+      available,
       review: ({ manager }) => {
         const digest = (name: string) =>
           createHash("sha256")
@@ -1286,14 +1289,14 @@ async function approvalSlack() {
     },
   });
   const ack = async () => {};
-  const message = (ts: string) =>
+  const message = (ts: string, channel = "D1") =>
     handlers.get("message")!({
       ack,
       body: { team_id: "fixture" },
       event: {
         type: "message",
         channel_type: "im",
-        channel: "D1",
+        channel,
         ts,
         user: "U1",
         text: "Please set up the dependencies.",
@@ -1365,7 +1368,9 @@ test("native install approval: Pi tasks, crossed taps, replay and a reopened jou
       : fauxToolCall("propose_install", {
           manager,
           directory: ".",
-          source: `https://us-central1-${manager === "npm" ? "npm" : "python"}.pkg.dev/acme-lab-1234/internal`,
+          ...(manager === "npm"
+            ? { source: "https://us-central1-npm.pkg.dev/acme-lab-1234/internal" }
+            : {}),
         });
     faux.setResponses([
       fauxAssistantMessage(call, { stopReason: "toolUse" }),
@@ -1431,12 +1436,14 @@ test("native install approval: Pi tasks, crossed taps, replay and a reopened jou
   }
 });
 
-test("Pi limits repository lookup to the connected Slack DM turn", async () => {
+test("Pi shows current Cloud capabilities before acting and limits lookup to the linked DM", async () => {
   const { models, faux } = createFauxModels();
   const stateDir = join(workingDir, "state");
   const workspace = createWorkspace({ root: workingDir, stateDir });
   workspace.office(createOfficeAddress("slack", "D1")).ensure();
-  const slack = await approvalSlack();
+  workspace.office(createOfficeAddress("slack", "D2")).ensure();
+  let downloads = true;
+  const slack = await approvalSlack(() => downloads);
   const journal = startTurnJournal(
     join(stateDir, "lookup.sqlite"),
     storedOfficeRecords(stateDir, installSessionStorage, workspace),
@@ -1444,7 +1451,15 @@ test("Pi limits repository lookup to the connected Slack DM turn", async () => {
   );
   const engine = personalToolInvocations();
   const commits: (() => Promise<void>)[] = [];
-  let linked = true;
+  let linked = false;
+  const personal = admittedWorkTools(journal, engine, undefined, async () => "Login sent");
+  let loginEnabled = true;
+  const withoutLogin = admittedWorkTools(journal, engine);
+  const cloudAccount = vi.fn((_person: object, office: string) =>
+    linked && office === "D1"
+      ? { generation: "hidden-generation", account: "hidden-id", label: "hidden-label" }
+      : undefined,
+  );
   const name = "projects/acme-lab/locations/us-central1/repositories/tools";
   const readCloudRepository = vi.fn(
     async (_work: object, resource: string, _signal: AbortSignal, current: () => boolean) => {
@@ -1457,12 +1472,15 @@ test("Pi limits repository lookup to the connected Slack DM turn", async () => {
       ...runtimeServices(stateDir),
       models,
       runnerFactory: localRunnerFactory(workspace, models),
+      personalContext: (run, tools) => cloudContext(run, journal, tools, { cloudAccount }),
       personalTools: (run) =>
-        cloudReadTools(run, journal, engine, {
-          cloudReads: true,
-          cloudAccount: () => (linked ? { generation: "one" } : undefined),
-          readCloudRepository,
-        }),
+        (loginEnabled ? personal : withoutLogin)(run).concat(
+          cloudReadTools(run, journal, engine, {
+            cloudReads: !downloads,
+            cloudAccount,
+            readCloudRepository,
+          }),
+        ),
     },
     (install) =>
       install({
@@ -1485,12 +1503,75 @@ test("Pi limits repository lookup to the connected Slack DM turn", async () => {
       answers.push(reply.isError ? "unavailable" : contentText(reply.content, "\n"));
     return fauxAssistantMessage("Done.");
   }
+  async function beforeAction(ts: string, channel = "D1"): Promise<Record<string, string>> {
+    let descriptions: Record<string, string> = {};
+    let transcript = "";
+    let prompt = "";
+    faux.setResponses([
+      ({ messages }) => {
+        transcript = JSON.stringify(messages);
+        descriptions = Object.fromEntries(
+          getCurrentTools(messages).map((t) => [t.name, t.description]),
+        );
+        prompt = getCurrentSystemPrompt(messages);
+        return fauxAssistantMessage("OK");
+      },
+    ]);
+    await slack.message(ts, channel);
+    await commits.shift()!();
+    expect(transcript).not.toContain("hidden-");
+    if (channel === "D2") expect(transcript).not.toContain("Google Cloud: linked");
+    expect(prompt).not.toContain('Each tool requires a "label"');
+    expect(prompt).not.toContain("Install packages as needed");
+    expect(descriptions).not.toHaveProperty("mcp__owner__list_connections");
+    return { ...descriptions, currentStatus: prompt };
+  }
   try {
-    faux.setResponses([ask, answer, ask, answer]);
-    await slack.message("100.1");
+    const first = await beforeAction("100.1");
+    expect(first.currentStatus).toContain("no confirmed link");
+    expect(first.currentStatus).toContain("service=google_cloud");
+    expect(first.currentStatus).not.toContain("propose_install available");
+    linked = true;
+    const second = await beforeAction("100.2");
+    expect(second.currentStatus).toContain("Google Cloud: linked");
+    expect(second.currentStatus).toContain("propose_install available");
+    expect(second.currentStatus).toContain("IAM not checked");
+    expect(second.currentStatus).toContain("gcloud");
+    expect(second.currentStatus).toContain("list_connections");
+    expect(second).not.toHaveProperty(tool);
+    for (const detail of [
+      "uv sync",
+      "uv sync --locked",
+      "uv.lock",
+      "-python.pkg.dev",
+      "omit source",
+      "permission",
+      "node_modules",
+    ])
+      expect(second.propose_install).toContain(detail);
+    const sibling = await beforeAction("100.3", "D2");
+    expect(sibling.currentStatus).toContain("no confirmed link");
+    expect(cloudAccount).toHaveBeenCalledWith(
+      { platform: "slack", installation: "fixture", user: "U1" },
+      "D2",
+    );
+    downloads = false;
+    loginEnabled = false;
+    const readOnly = await beforeAction("100.4");
+    expect(readOnly).not.toHaveProperty("request_login");
+    expect(readOnly.currentStatus).toContain("Google Cloud: linked");
+    expect(readOnly.currentStatus).toContain("propose_install unavailable");
+    expect(readOnly).not.toHaveProperty("propose_install");
+    expect(readOnly).toHaveProperty(tool);
+    faux.setResponses([ask, answer]);
+    await slack.message("100.5");
     await commits.shift()!();
     linked = false;
-    await slack.message("100.2");
+    const revoked = await beforeAction("100.6");
+    expect(revoked.currentStatus).toContain("no confirmed link");
+    expect(revoked).not.toHaveProperty(tool);
+    faux.setResponses([ask, answer]);
+    await slack.message("100.7");
     await commits.shift()!();
     expect(readCloudRepository).toHaveBeenCalledOnce();
     expect(answers).toEqual([JSON.stringify({ name, format: "PYTHON" }), "unavailable"]);

@@ -85,6 +85,7 @@ import {
   admittedOwnerWork,
   admittedWorkTools,
   cloudReadTools,
+  cloudContext,
   verifiedComputerAdmission,
 } from "./runtime/live-receipts.js";
 import { interruptedTranscripts, personalToolInvocations } from "./sessions/session-store.js";
@@ -509,6 +510,7 @@ const handler: ConversationRuntime = createConversationRuntime(
       finish: journal.finishPublicJob,
       delivery: createRegistrationSource(connectNotices),
     }),
+    personalContext: (run, tools) => cloudContext(run, journal, tools, vault.current),
     personalTools: (run) =>
       localWorkTools(run).concat(cloudReadTools(run, journal, personalEngine, vault.current)),
     openOwnerMcp: async (run) => {

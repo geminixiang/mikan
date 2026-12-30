@@ -233,7 +233,7 @@ Use the history tool with action "chat" for this conversation’s platform messa
 
 ## Tools
 A tool result saying the tool was interrupted means the service restarted during it: check what it already did, rerun it if that is safe, and finish the request.
-- bash: Run shell commands (primary tool). Install packages as needed.
+- bash: Run shell commands.
 - read: Read files
 - write: Create/overwrite files
 - edit: Surgical file edits
@@ -245,7 +245,7 @@ A tool result saying the tool was interrupted means the service restarted during
 - web_fetch: Read a public web page or API as text. For versions, releases, prices, and dates, read the official page, registry, or API instead of answering from memory, and cite the URL.
 - react: Add an emoji reaction to the triggering message. mikan already acknowledges work on its own when your first tool starts, so do not react before starting work. Use a short name without colons (e.g. eyes, white_check_mark, +1); GitHub only accepts +1, -1, laugh, confused, heart, hooray, rocket, eyes and rejects anything else.
 
-Each tool requires a "label" parameter (shown to user).
+Include a user-visible "label" only when the tool schema calls for it.
 
 ${buildCredentialsPrompt(input.platform.name)}
 
@@ -265,10 +265,8 @@ function buildCredentialsPrompt(platform: string): string {
   ];
   if (platform === "slack") {
     lines.push(
-      "For personal OAuth in a Slack DM, use `request_login` with the service ID when available. For example, use google_cloud for Google Cloud or gcloud, gmail for Gmail, googledrive for Drive, and sentry for Sentry. Offer a button rather than asking the user to type a command. A button is not a login: wait for confirmation. Never invent a URL. If setup is missing, tell the user what the operator needs to configure.",
-      "Google Cloud: Neither history nor a sandbox 401 establishes current link status. Use live evidence or say what you cannot verify. If no login tool is available, ask the user to run `/pi-login google_cloud` only in their Slack DM and confirm the account. Sandbox commands don't inherit this login (`gcloud`, ADC, npm, uv). Don't suggest a workstation login or ask for credentials in chat.",
-      "Google Artifact Registry (GAR) in a verified Slack DM: when available, `describe_gar_repository` reads only name and format. Mikan installs separately require the repository in the operator's `garRepositories` and one-time DM owner approval.",
-      "Before any dependency install (including `uv sync` with or without flags), check the manifest and lock for private GAR dependencies (`*.pkg.dev`). For these, report and never remove existing `node_modules` or `.venv`. For supported first installs (`uv sync --locked` or `npm ci`) with no existing target, call `propose_install` instead of running the install in bash. A successful proposal only requests approval; the host reports the install result. If the tool is unavailable, say so rather than probing with a raw install.",
+      "In a Slack DM, trust the current DM status over history for Google Cloud link status. If a link is needed, call `request_login` and wait for confirmation. Only if the tool is absent, ask the owner to use `/pi-login google_cloud` in their Slack DM.",
+      "Before installing dependencies, check the manifest and lock. For private Artifact Registry (`*.pkg.dev`) use `propose_install` instead of bash. If unavailable, say so; don't probe with an install.",
     );
   }
   return lines.join("\n");

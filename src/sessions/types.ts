@@ -77,6 +77,7 @@ export interface SessionInspection {
 export interface TaskFence {
   otherTool?(): void;
   onRecoveryRefused?(): void;
+  readonly personalContext?: string;
   readonly personalTools?: readonly ToolRegistration[];
   openOwnerMcp?(): Promise<
     | {

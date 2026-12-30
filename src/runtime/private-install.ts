@@ -19,7 +19,9 @@ import { createRelayLeaf } from "../sandbox/github-leaf.js";
 import { installRelay } from "../sandbox/install-relay.js";
 import { installCommand, type startInstaller } from "../sandbox/installer.js";
 import type { ContainerMount } from "../sandbox/types.js";
-import { errorMessage } from "../unknown-values.js";
+import { parse as parseToml } from "smol-toml";
+import { isGarRepositoryName } from "../gar-repository.js";
+import { isRecord, errorMessage } from "../unknown-values.js";
 import type { InstallAdmission } from "../vault/personal-kernel.js";
 
 type Person = InstallAdmission["person"];
@@ -57,7 +59,7 @@ const defaults = {
   watchMs: 5_000,
 };
 type Limits = typeof defaults;
-type Reviewed = InstallReview & { inputs: InstallInputs };
+type Reviewed = InstallReview & { inputs: InstallInputs; source: string };
 type Failure = keyof typeof failures;
 const failures = {
   busy: "another install is already running in this conversation",
@@ -75,7 +77,7 @@ const refusals = {
     "source must be the exact HTTPS root of one Artifact Registry repository for this package manager, such as https://us-central1-npm.pkg.dev/project/repository.",
   unavailable: "Private installs are unavailable in this conversation.",
   account:
-    "No confirmed Google Cloud account in this DM. Ask the owner to run /pi-login google_cloud and confirm the account.",
+    "No confirmed Google Cloud account in this DM. Use request_login with service=google_cloud if available, otherwise /pi-login google_cloud in this DM. Wait for confirmation.",
   inputs:
     "The directory must contain regular manifest and lock files (package.json and package-lock.json, or pyproject.toml and uv.lock) and no symbolic links.",
   lock: "package-lock.json may only resolve packages from the approved repository or https://registry.npmjs.org, each with an integrity hash; git, file, link and workspace entries are not supported.",
@@ -101,10 +103,61 @@ export function parseInstallSource(text: string, manager: InstallManager) {
   const [root, project, repository, ...rest] = url.pathname.split("/");
   return root === "" && project && repository && !rest.length ? url : undefined;
 }
+function lockSource(lock: Buffer, manager: InstallManager) {
+  const roots = new Set<string>();
+  function add(value: unknown, index = false) {
+    if (typeof value !== "string") return;
+    const url = URL.parse(value);
+    const suffix = manager === "npm" ? "-npm.pkg.dev" : "-python.pkg.dev";
+    if (!url?.hostname.endsWith(suffix)) return;
+    const [, project, repository, ...rest] = url.pathname.split("/");
+    const location = url.hostname.slice(0, -suffix.length);
+    if (
+      url.href !== value ||
+      url.protocol !== "https:" ||
+      url.username ||
+      url.password ||
+      url.port ||
+      url.search ||
+      url.hash ||
+      !project ||
+      !repository ||
+      !isGarRepositoryName(
+        `projects/${project}/locations/${location}/repositories/${repository}`,
+      ) ||
+      (index && !["simple", "simple/"].includes(rest.join("/"))) ||
+      (manager === "uv" && !index && !url.pathname.endsWith(".whl"))
+    )
+      throw Error("Invalid registry");
+    roots.add(`${url.origin}/${project}/${repository}`);
+  }
+  function addPackage(pkg: unknown) {
+    if (!isRecord(pkg)) return;
+    if (isRecord(pkg.source)) {
+      add(pkg.source.registry, true);
+      add(pkg.source.url);
+    }
+    if (Array.isArray(pkg.wheels))
+      for (const wheel of pkg.wheels) if (isRecord(wheel)) add(wheel.url);
+  }
+  try {
+    if (manager === "uv") {
+      const packages = parseToml(lock.toString("utf8")).package;
+      if (!Array.isArray(packages)) return;
+      for (const pkg of packages) addPackage(pkg);
+    } else {
+      const data: unknown = JSON.parse(lock.toString("utf8"));
+      if (!isRecord(data) || !isRecord(data.packages)) return;
+      for (const pkg of Object.values(data.packages)) if (isRecord(pkg)) add(pkg.resolved);
+    }
+    return roots.size === 1 ? roots.values().next().value : undefined;
+  } catch {
+    return;
+  }
+}
 function review(deps: PrivateInstallDeps, target: InstallTarget): Reviewed | string {
   const { manager, directory, channel } = target;
-  const source = parseInstallSource(target.source, manager);
-  if (!source) return refusals.source;
+  if (target.source && !parseInstallSource(target.source, manager)) return refusals.source;
   const office = deps.office(channel);
   if (!office || !deps.available()) return refusals.unavailable;
   const person = { platform: "slack", installation: target.installation, user: target.owner };
@@ -112,12 +165,16 @@ function review(deps: PrivateInstallDeps, target: InstallTarget): Reviewed | str
   if (!account) return refusals.account;
   const inputs = readInstallInputs(office.dir, directory, manager);
   if (inputs === "target-exists")
-    return `${installLayout[manager].output} already exists there. Only a first install into a missing directory is supported.`;
+    return manager === "uv"
+      ? ".venv already exists. Check whether it works. Never delete it. For a fresh install, ask the owner for explicit permission to move it aside to an unused name. Scripts in the moved environment may still point to .venv. Once .venv is absent, call propose_install again."
+      : "node_modules already exists there. Only a first install into a missing directory is supported.";
   if (typeof inputs === "string") return refusals.inputs;
-  if (manager === "npm" && !npmLockAllowed(inputs.lock, source.href)) return refusals.lock;
+  const source = target.source || lockSource(inputs.lock, manager);
+  if (!source) return refusals.source;
+  if (manager === "npm" && !npmLockAllowed(inputs.lock, source)) return refusals.lock;
   const { label, generation } = account;
   const { digest, manifestDigest } = inputs;
-  return { account: account.account, generation, label, digest, manifestDigest, inputs };
+  return { account: account.account, generation, label, digest, manifestDigest, inputs, source };
 }
 interface Session {
   target: InstallTarget;
@@ -215,7 +272,7 @@ function quietly(warning: string, cleanup: () => void) {
 }
 async function execute(session: Session, stage: Stage, deps: PrivateInstallDeps, limits: Limits) {
   const { target, signal, stop } = session;
-  const source = parseInstallSource(target.source, target.manager);
+  const source = parseInstallSource(session.approved.source, target.manager);
   if (!source) return "start";
   const grant = admit(session, source, deps, limits);
   let socketDir: string | undefined;

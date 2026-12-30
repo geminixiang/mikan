@@ -18,8 +18,15 @@ interface InstallRelayOptions {
     signal: AbortSignal,
   ): Promise<void>;
 }
+const emptyGarUser = "Basic " + Buffer.from("oauth2accesstoken:").toString("base64");
+function acceptsAuth(req: IncomingMessage, host: string) {
+  const values = req.headersDistinct.authorization;
+  return (
+    !values ||
+    (host.endsWith("-python.pkg.dev") && values.length === 1 && values[0] === emptyGarUser)
+  );
+}
 const refusedHeaders = [
-  "authorization",
   "proxy-authorization",
   "cookie",
   "range",
@@ -34,6 +41,7 @@ function approvedSegments({ host, repository }: InstallRelayOptions, req: Incomi
     req.headersDistinct.host?.length !== 1 ||
     req.headers.host !== host ||
     req.method !== "GET" ||
+    !acceptsAuth(req, host) ||
     refusedHeaders.some((name) => name in req.headers) ||
     !path.startsWith("/") ||
     path.includes("?")

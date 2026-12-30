@@ -340,6 +340,10 @@ export interface ConversationRuntimeOptions extends Omit<
   publicJobs?: ReturnType<typeof publicOfficeJobs>;
   attachBytes?: TurnJournal["attachBytes"];
   openOwnerMcp?(run: ReceiptRun): ReturnType<NonNullable<TaskFence["openOwnerMcp"]>>;
+  personalContext?(
+    run: ReceiptRun,
+    tools: NonNullable<TaskFence["personalTools"]>,
+  ): string | undefined;
   personalTools?(run: ReceiptRun): NonNullable<TaskFence["personalTools"]>;
   models: { find(provider: string, id: string): Model<Api> | undefined };
   runnerFactory: RunnerFactory;

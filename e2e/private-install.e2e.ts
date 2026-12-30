@@ -131,7 +131,7 @@ function projects(dir: string) {
       }),
     },
     uv: {
-      "pyproject.toml": `[project]\nname="consumer"\nversion="0.1.0"\nrequires-python=">=3.13"\ndependencies=["acme-demo==1.0.0"]\n[[tool.uv.index]]\nname="internal"\nurl="${pySource}/simple/"\ndefault=true\n`,
+      "pyproject.toml": `[project]\nname="consumer"\nversion="0.1.0"\nrequires-python=">=3.13"\ndependencies=["acme-demo==1.0.0"]\n[[tool.uv.index]]\nname="internal"\nurl="${pySource.replace("https://", "https://oauth2accesstoken@")}/simple/"\ndefault=true\n`,
       "uv.lock": [
         'version = 1\nrevision = 3\nrequires-python = ">=3.13"\n',
         wheel("acme-demo", files.wheel, 'dependencies = [\n    { name = "transitonly" },\n]\n'),
@@ -507,8 +507,7 @@ test(
       });
     async function proposed(directory: string, tool: "npm" | "uv") {
       const fx = await scenario();
-      const source = tool === "npm" ? npmSource : pySource;
-      await proposal(fx, { manager: tool, directory, source });
+      await proposal(fx, { manager: tool, directory });
       await fx.close();
       return { fx, body: tap(fx) };
     }
@@ -664,6 +663,7 @@ test(
     ).toBeUndefined();
 
     const third = await proposed("apps/api", "uv");
+    expect(third.body.message.text).toContain("Private source: " + pySource);
     const uvDone = nextOutcome();
     await third.fx.github.click(third.body);
     expect(await uvDone).toBe(

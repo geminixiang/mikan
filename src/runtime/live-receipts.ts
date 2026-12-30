@@ -306,7 +306,7 @@ const proposalSchema = Type.Object(
       maxLength: 160,
       pattern: "^(?:[.]|[a-zA-Z0-9_][a-zA-Z0-9_.-]*(?:/[a-zA-Z0-9_][a-zA-Z0-9_.-]*)*)$",
     }),
-    source: Type.String({ maxLength: 200 }),
+    source: Type.Optional(Type.String({ maxLength: 200 })),
   },
   { additionalProperties: false },
 );
@@ -329,10 +329,10 @@ function installProposal(
     engine.wrap({
       name: "propose_install",
       description: [
-        "Ask this DM owner to approve one npm ci or uv sync --locked in one relative directory, using their Google Artifact Registry access for one repository.",
-        "source is that repository's exact HTTPS root, for example https://us-central1-npm.pkg.dev/project/repository.",
-        "This tool cannot approve or install; the owner taps a button and the host reports the result in this thread.",
-        "pnpm, pip, install scripts, source builds and an existing node_modules or .venv are not supported.",
+        "For private Google Artifact Registry packages, request DM owner approval here instead of running uv sync, uv sync --locked or npm ci in bash. Requires a linked Google Cloud account and one operator-approved repository.",
+        "Use manager=uv for pyproject.toml + uv.lock (locked wheels, no project install) or npm for package.json + package-lock.json (no scripts). Set directory relative to the workspace root, e.g. scratch/app or .",
+        "Normally omit source to detect it from the lock. Otherwise give the exact HTTPS root, e.g. https://us-central1-python.pkg.dev/project/repository (no /simple) or https://us-central1-npm.pkg.dev/project/repository.",
+        "First install only. Never delete .venv or node_modules. Use a clean project directory or ask permission before moving .venv aside. A proposal is not an install; wait for the host result.",
       ].join(" "),
       parameters: proposalSchema,
       async execute(args, _api, context) {
@@ -345,7 +345,7 @@ function installProposal(
         const intent = Object.freeze({
           manager: args.manager,
           directory: args.directory,
-          source: args.source,
+          source: args.source ?? "",
         });
         if (
           !(await computer.verify()) ||
@@ -439,6 +439,41 @@ export function cloudReadTools(
       },
     }),
   ];
+}
+
+export function cloudContext(
+  run: ReceiptRun,
+  journal: Journal,
+  tools: readonly ToolRegistration[],
+  vault?: Pick<RepositoryReader, "cloudAccount">,
+) {
+  const receipt = issued.get(run);
+  if (
+    run.platform !== "slack" ||
+    run.recovered ||
+    receipt?.journal !== journal ||
+    !receipt.liveOffice ||
+    !receipt.computer ||
+    !receipt.current()
+  )
+    return;
+  const linked = !!vault?.cloudAccount(run.owner, receipt.liveOffice);
+  const login = tools.some((t) => t.name === "request_login");
+  const install = tools.some((t) => t.name === "propose_install");
+  const status = !vault
+    ? "unavailable"
+    : linked
+      ? "linked (repository IAM not checked)"
+      : "no confirmed link available";
+  return [
+    `Current DM — Google Cloud: ${status}. Installer: propose_install ${install ? (linked ? "available" : "requires a confirmed link") : "unavailable"}.`,
+    "Host credentials are not available through gcloud auth list, ADC, shell commands or MCP list_connections. Empty results and 401s do not indicate a missing host login.",
+    !linked && vault && login
+      ? "For private GAR access call request_login with service=google_cloud and wait for confirmation."
+      : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
 }
 
 export function admittedWorkTools(

@@ -106,7 +106,8 @@ test("the model can only propose; a verified double click after the turn dispatc
     { manager: "pip" },
     { directory: "../other" },
     { confirm: true },
-    { source: undefined },
+    { source: 1 },
+    { label: "install" },
     { digest: "b".repeat(64) },
     { account: "other" },
   ]) {

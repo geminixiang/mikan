@@ -95,6 +95,8 @@ A sandbox `401` does not tell you whether your DM account is linked. Signing in 
 
 Review the project, account, source and lock before approving. The installer supports a first install with `uv sync --locked` (wheels only) or `npm ci` (no install scripts). It cannot replace an existing `.venv` or `node_modules`. Use a fresh checkout rather than deleting an environment to get past the check. A confirmation card is not an installation result. Wait for the host's reply.
 
+Ask “Set up the environment for the project in scratch/demo”. Mikan can identify a single private repository from the lockfile and show it for approval, without asking you for a URL. A missing account in `gcloud auth list` or MCP discovery is normal for host-managed Cloud access. If a previous attempt left a partial `.venv`, check it first. You can ask to move it aside to an unused path before starting over. Scripts in the moved environment may still point to the original path.
+
 ## Link or disconnect in your DM
 
 In your DM, use `/pi-login` on Slack or `/login` on Discord and Telegram. Add `<service>` to connect. Use `/pi-login forget <service>` on Slack or `/login forget <service>` on Discord and Telegram to stop Mikan using that service for you. The connection stays in your team’s OpenConnector; ask the operator if you want it removed. The enrollment link is personal, short-lived, and single-use. Never open someone else’s link. Never paste credentials or login links into chat.

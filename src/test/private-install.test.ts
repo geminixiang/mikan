@@ -1,3 +1,4 @@
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
@@ -8,13 +9,16 @@ import {
   readFileSync,
   readdirSync,
   realpathSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import https from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { expect, onTestFinished, test, vi } from "vitest";
+import { installConfirmation } from "../adapters/slack/install-confirmation.js";
 import type { InstallTarget } from "../adapters/slack/types.js";
 import * as log from "../log.js";
 import {
@@ -226,6 +230,7 @@ test.each([
   "http://us-central1-npm.pkg.dev/acme-lab-1234/internal",
   source + "/",
   source + "/extra",
+  source + "/../other",
   "https://us-central1-npm.pkg.dev/acme-lab-1234",
   source + "?x=1",
   source + "#x",
@@ -287,6 +292,129 @@ test("a uv install uses the Python layout and the uv command", async () => {
   expect(f.launches[0]?.options.host).toBe("us-central1-python.pkg.dev");
   f.settled();
 });
+
+const uvTarget = {
+  ...target,
+  manager: "uv",
+  source: "https://us-central1-python.pkg.dev/acme-lab-1234/internal",
+  thread: null,
+} as const;
+
+test("an existing .venv needs a separate owner decision before moving anything", () => {
+  const f = fixture();
+  const env = join(f.project, ".venv");
+  mkdirSync(env);
+  writeFileSync(join(env, "sentinel"), "keep");
+  const refusal = f.installs.review(uvTarget);
+  expect(refusal).toMatch(/check.*works/i);
+  expect(refusal).toMatch(/explicit permission.*move/i);
+  expect(refusal).toMatch(/scripts.*still.*\.venv/i);
+  expect(refusal).toContain("propose_install");
+  expect(readFileSync(join(env, "sentinel"), "utf8")).toBe("keep");
+  expect(f.launches).toHaveLength(0);
+});
+
+test.skipIf(["uv", "python3"].some((cmd) => spawnSync(cmd, ["--version"]).status !== 0))(
+  "offline uv: only an owner tap after a manual move installs at the original path",
+  async () => {
+    const f = fixture(async ({ candidate }) => {
+      const { commands, options } = f.launches[0]!;
+      const { argv, env } = commands[0]!;
+      const inputs = options.mounts[0]!.source;
+      const saved = join(f.root, "office-project");
+      renameSync(f.project, saved);
+      renameSync(inputs, f.project);
+      execFileSync(argv[0]!, argv.slice(1), {
+        cwd: f.project,
+        env: { ...offline, UV_LINK_MODE: env.UV_LINK_MODE },
+        stdio: "pipe",
+      });
+      renameSync(venv, candidate);
+      renameSync(f.project, inputs);
+      renameSync(saved, f.project);
+      return 0;
+    });
+    const offline = {
+      PATH: process.env.PATH,
+      HOME: f.root,
+      TMPDIR: f.root,
+      UV_OFFLINE: "1",
+      UV_NO_CACHE: "1",
+      UV_PYTHON_DOWNLOADS: "never",
+      UV_NO_BUILD: "1",
+      UV_NO_CONFIG: "1",
+    };
+    const run = (cmd: string, ...args: string[]) =>
+      execFileSync(cmd, args, {
+        cwd: f.project,
+        env: offline,
+        encoding: "utf8",
+        stdio: "pipe",
+      }).trim();
+    run(
+      "python3",
+      "-I",
+      fileURLToPath(new URL("../../e2e/private-install-artifacts.py", import.meta.url)),
+      f.root,
+    );
+    const wheel = join(f.root, "acme_demo-1.0.0-py3-none-any.whl");
+    const transit = join(f.root, "transitonly-1.0.0-py3-none-any.whl");
+    writeFileSync(
+      join(f.project, "pyproject.toml"),
+      `[project]
+name = "consumer"
+version = "0.1.0"
+requires-python = ">=3.10"
+dependencies = ["acme-demo @ ${pathToFileURL(wheel)}", "transitonly @ ${pathToFileURL(transit)}"]
+`,
+    );
+    rmSync(join(f.project, "uv.lock"));
+    run("uv", "lock");
+    const venv = join(f.project, ".venv");
+    const backup = join(f.project, ".venv-old");
+    renameSync(wheel, wheel + ".missing");
+    expect(() => run("uv", "sync", "--locked", "--no-install-project")).toThrow();
+    const original = lstatSync(venv).ino;
+    expect(existsSync(join(venv, "pyvenv.cfg"))).toBe(true);
+    expect(existsSync(join(venv, "bin/stagepy"))).toBe(false);
+    renameSync(wheel + ".missing", wheel);
+    const messages: Record<string, unknown>[] = [];
+    const done = barrier();
+    const active = () => true;
+    const approval = installConfirmation(
+      f.installs,
+      {
+        async postMessage(message) {
+          messages.push({ ...message, ts: "1.2" });
+          if (!("blocks" in message)) done.resolve();
+          return { ok: true, channel: message.channel, ts: "1.2" };
+        },
+      },
+      active,
+    );
+    const prepare = () => approval.offer(uvTarget)!(uvTarget, active, active);
+    expect(prepare).toThrow(/explicit permission/);
+    expect(messages).toHaveLength(0);
+    renameSync(venv, backup);
+    await prepare()();
+    expect(f.launches).toHaveLength(0);
+    const card = messages[0]!;
+    if (!Array.isArray(card.blocks)) throw Error("Missing approval card");
+    const button = card.blocks[1].elements[0];
+    approval.confirm(uvTarget, card, button.value);
+    await done.promise;
+    expect(messages[1]?.text).toMatch(/^Installed/);
+    expect(f.launches[0]?.options.mounts[1]?.target).toBe("/workspace/apps/web/.venv");
+    expect(lstatSync(backup).ino).toBe(original);
+    const script = join(venv, "bin/stagepy");
+    expect(readFileSync(script, "utf8")).toContain(`${venv}/bin/python`);
+    expect(prepare).toThrow(/explicit permission/);
+    expect(f.launches).toHaveLength(1);
+    expect(run(script)).toBe("synthetic-python");
+    expect(run("uv", "run", "--no-sync", "stagepy")).toBe("synthetic-python");
+    f.settled();
+  },
+);
 
 test("a review is refused with a sentence the model can act on", () => {
   const f = fixture();
@@ -565,4 +693,57 @@ test("shutdown retires a running install without publishing or reporting", async
   f.settled();
   const digest = createHash("sha256").update(lock).digest("hex");
   expect(f.installs.review(target)).toMatchObject({ digest });
+});
+
+const pythonRoot = "https://us-central1-python.pkg.dev/acme-lab-1234/internal";
+const uvPackages = (...registries: string[]) =>
+  registries
+    .map(
+      (registry, i) =>
+        `[[package]]\nname = "fixture-${i}"\nsource = { registry = "${registry}" }\n`,
+    )
+    .join("\n");
+
+test("approval derives a single private registry from the lock alongside public packages", () => {
+  const f = fixture();
+  writeFileSync(
+    join(f.project, "uv.lock"),
+    uvPackages("https://pypi.org/simple", pythonRoot + "/simple/", pythonRoot + "/simple"),
+  );
+  expect(f.installs.review({ ...target, source: "", manager: "uv" })).toMatchObject({
+    source: pythonRoot,
+  });
+  expect(f.installs.review({ ...target, source: "" })).toMatchObject({ source });
+  expect(f.launches).toHaveLength(0);
+});
+test.each([
+  uvPackages(pythonRoot + "/simple", pythonRoot + "2/simple"),
+  uvPackages("https://pypi.org/simple"),
+  uvPackages(pythonRoot.replace("https://", "https://example@") + "/simple"),
+  uvPackages(pythonRoot + "/simple?x=1"),
+  uvPackages(pythonRoot + "/../other/simple/"),
+  uvPackages(pythonRoot + "/%2e%2e/other/simple/"),
+  "# " + pythonRoot + "/simple",
+  "not TOML [",
+])("no install when the lock cannot identify one unambiguous private registry %#", (lockText) => {
+  const f = fixture();
+  writeFileSync(join(f.project, "uv.lock"), lockText);
+  expect(f.installs.review({ ...target, source: "", manager: "uv" })).toMatch(
+    /one Artifact Registry/,
+  );
+  expect(f.launches).toHaveLength(0);
+});
+
+test("a direct wheel source and an index must agree on a single approved root", () => {
+  const f = fixture();
+  const direct = `[[package]]
+name = "fixture"
+source = { url = "${pythonRoot}/files/fixture-1.0-py3-none-any.whl" }
+`;
+  const review = () => f.installs.review({ ...uvTarget, source: "" });
+  const file = join(f.project, "uv.lock");
+  writeFileSync(file, direct);
+  expect(review()).toMatchObject({ source: pythonRoot });
+  writeFileSync(file, direct + uvPackages(pythonRoot + "2/simple"));
+  expect(review()).toMatch(/one Artifact Registry/);
 });

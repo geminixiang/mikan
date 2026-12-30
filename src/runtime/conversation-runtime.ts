@@ -422,6 +422,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
       blockKit: actual.platform === "slack" ? actual.slackBlockKitStore() : undefined,
     };
     if (!engine) return { platformScope };
+    const personalTools = actual.fileInputOnly ? undefined : this.options.personalTools?.(actual);
     return {
       platformScope,
       taskFence: {
@@ -434,7 +435,8 @@ class ConversationRuntimeImpl implements ConversationRuntime {
           actual.fileInputOnly || !this.options.openOwnerMcp
             ? undefined
             : () => this.options.openOwnerMcp!(actual),
-        personalTools: actual.fileInputOnly ? undefined : this.options.personalTools?.(actual),
+        personalTools,
+        personalContext: personalTools && this.options.personalContext?.(actual, personalTools),
         conversation: engine.conversation,
         current: actual.current,
         claim: actual.claim,

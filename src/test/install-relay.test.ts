@@ -9,13 +9,13 @@ import { installRelay } from "../sandbox/install-relay.js";
 const host = "us-central1-npm.pkg.dev";
 const artifact = "/acme-lab-1234/internal/@acme/demo/-/demo-1.0.0.tgz";
 type Download = Parameters<typeof installRelay>[0]["download"];
-async function fixture(download: Download, budget = 1024) {
-  const leaf = createRelayLeaf(host);
+async function fixture(download: Download, budget = 1024, hostname = host) {
+  const leaf = createRelayLeaf(hostname);
   const controller = new AbortController();
   let spent = 0;
   const server = net.createServer(
     installRelay({
-      host,
+      host: hostname,
       repository: ["acme-lab-1234", "internal"],
       leaf,
       signal: controller.signal,
@@ -41,12 +41,12 @@ async function fixture(download: Download, budget = 1024) {
         {
           host: "127.0.0.1",
           port,
-          servername: host,
+          servername: hostname,
           ca: leaf.cert,
           path,
           agent: false,
           ...init,
-          headers: { host, ...init.headers },
+          headers: { host: hostname, ...init.headers },
         },
         (res) => {
           let text = "";
@@ -165,4 +165,29 @@ test("retiring the install closes its connections and reaches the download", asy
   expect((await pending).failed).toBe(true);
   expect(cancelled).toBe(true);
   expect((await f.request()).failed).toBe(true);
+});
+
+test("uv's username-only GAR placeholder never becomes a credential or crosses the relay", async () => {
+  const download = vi.fn(two);
+  const python = "us-central1-python.pkg.dev";
+  const path = "/acme-lab-1234/internal/files/demo-1.0-py3-none-any.whl";
+  const f = await fixture(download, 1024, python);
+  const basic = (s: string) => "Basic " + Buffer.from(s).toString("base64");
+  const allowed = basic("oauth2accesstoken:");
+  for (const authorization of [
+    basic("other:"),
+    basic("oauth2accesstoken:invalid"),
+    "Bearer invalid",
+    [allowed, allowed],
+  ]) {
+    expect((await f.request(path, { headers: { Authorization: authorization } })).status).toBe(403);
+  }
+  expect(
+    (await (await fixture(download)).request(artifact, { headers: { authorization: allowed } }))
+      .status,
+  ).toBe(403);
+  expect(download).not.toHaveBeenCalled();
+  expect((await f.request(path, { headers: { authorization: allowed } })).status).toBe(200);
+  expect(download).toHaveBeenCalledOnce();
+  expect(download.mock.calls[0]?.[0]).toEqual([python, ...path.slice(1).split("/")]);
 });

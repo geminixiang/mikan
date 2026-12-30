@@ -379,7 +379,7 @@ export class MikanAgentSession {
       const owner = access?.server;
       retireOwner = owner?.close;
       if (owner) bound.push(...owner.tools.map((tool) => bind(tool, fence, true)));
-      await this.installRunTools(attached, bound, owner, access?.warning);
+      await this.installRunTools(attached, bound, owner, access?.warning, fence?.personalContext);
       if (!(await this.checkCallBudget())) return;
       watch = await attached.conversation.watch(context);
       this.followed = followFrom(watch.value);
@@ -577,6 +577,7 @@ export class MikanAgentSession {
     registered: ToolRegistration[],
     owner?: { instructions?: string },
     warning?: string,
+    personalContext?: string,
   ): Promise<void> {
     const servers = this.sessionStore
       .mcpServers()
@@ -609,9 +610,13 @@ export class MikanAgentSession {
           "mikan",
           (input) => {
             if (!own(input.conversationId)) return;
-            return warning
-              ? `${this.systemPrompt}\n\n${warning} Mention this only if relevant.`
-              : this.systemPrompt;
+            return [
+              this.systemPrompt,
+              personalContext,
+              warning && `${warning} Mention this only if relevant.`,
+            ]
+              .filter(Boolean)
+              .join("\n\n");
           },
           { tag: false },
         ),

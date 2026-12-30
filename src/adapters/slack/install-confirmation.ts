@@ -57,7 +57,7 @@ function reviewText({ manager, directory, source }: InstallTarget, expected: Ins
     "Install locked dependencies with your Google Cloud access?",
     npm ? "npm ci --ignore-scripts" : "uv sync --locked --no-build",
     "Directory: " + directory,
-    "Private source: " + source,
+    "Private source: " + (expected.source ?? source),
     npm
       ? "Other packages: registry.npmjs.org only"
       : "Other packages: any wheel address in uv.lock (not checked by the host)",
@@ -70,6 +70,7 @@ function reviewText({ manager, directory, source }: InstallTarget, expected: Ins
 }
 function sameReview(live: InstallReview, expected: InstallReview) {
   return (
+    live.source === expected.source &&
     live.account === expected.account &&
     live.generation === expected.generation &&
     live.label === expected.label &&
@@ -105,8 +106,15 @@ export function installConfirmation<Reviewed extends InstallReview>(
       const review = host.review(target);
       if (typeof review === "string") throw Error(review);
       if (!active() || !current()) throw Error("Inactive install proposal");
-      const { account, generation, label, digest, manifestDigest } = review;
-      const expected = Object.freeze({ account, generation, label, digest, manifestDigest });
+      const { account, generation, label, digest, manifestDigest, source } = review;
+      const expected = Object.freeze({
+        account,
+        generation,
+        label,
+        digest,
+        manifestDigest,
+        source,
+      });
       const summary = reviewText(target, expected);
       const value = randomUUID();
       const card = {

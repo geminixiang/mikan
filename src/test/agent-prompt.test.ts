@@ -219,30 +219,16 @@ describe("Google Cloud guidance", () => {
     });
   }
 
-  test("distinguishes a private link from sandbox auth and current access", () => {
+  test("defers account state and install details to current tools", () => {
     const prompt = promptFor("slack");
-    expect(prompt).toContain("`request_login`");
-    expect(prompt).toContain("google_cloud");
-    expect(prompt).toContain("`/pi-login google_cloud` only in their Slack DM");
-    expect(prompt).toContain("Neither history nor a sandbox 401");
-    expect(prompt).toContain("say what you cannot verify");
-    expect(prompt).toContain("Sandbox commands don't inherit this login (`gcloud`, ADC, npm, uv)");
-    expect(prompt).toContain("Don't suggest a workstation login or ask for credentials in chat");
-  });
-
-  test("routes private GAR installs to approval before a shell command can create output", () => {
-    const prompt = promptFor("slack");
-    expect(prompt).toContain(
-      "Before any dependency install (including `uv sync` with or without flags)",
-    );
-    expect(prompt).toContain("pkg.dev");
-    expect(prompt).toContain("`describe_gar_repository` reads only name and format");
-    expect(prompt).toContain("operator's `garRepositories`");
-    expect(prompt).toContain("one-time DM owner approval");
-    expect(prompt).toContain("never remove existing `node_modules` or `.venv`");
-    expect(prompt).toContain("call `propose_install` instead of running the install in bash");
-    expect(prompt).toContain("successful proposal only requests approval");
-    expect(prompt).toContain("If the tool is unavailable, say so");
+    expect(prompt).toContain("current DM status");
+    expect(prompt).toContain("`/pi-login google_cloud`");
+    expect(prompt).toContain("manifest and lock");
+    expect(prompt).toContain("*.pkg.dev");
+    expect(prompt).toContain("`propose_install` instead of bash");
+    expect(prompt).not.toContain("Google Cloud: linked");
+    expect(prompt).not.toContain("uv sync");
+    expect(prompt).toContain('"label" only when');
   });
 
   test("does not advertise Slack Cloud workflows on other platforms", () => {

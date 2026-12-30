@@ -17,6 +17,8 @@ change in a minor release.
 
 ### Fixed
 
+- Show the agent the current Slack DM’s managed Google Cloud link and installer availability. Detect a single Artifact Registry source from uv and npm lockfiles and show it on the approval card. An empty native credential list does not imply that the DM needs another login.
+
 - A private install refused before Slack receives a confirmation request no longer hides the DM answer behind an unknown-outcome warning. The agent can correct the proposal without posting a second card.
 
 ## [2.0.0-beta.12]
