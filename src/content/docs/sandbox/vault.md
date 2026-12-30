@@ -97,6 +97,8 @@ A sandbox `401` does not tell you whether your DM account is linked. Signing in 
 
 Review the project, account, source and lock before approving. The installer supports a first install with `uv sync --locked` (wheels only) or `npm ci` (no install scripts). It cannot replace an existing `.venv` or `node_modules`. Use a fresh checkout rather than deleting an environment to get past the check. A confirmation card is not an installation result. Wait for the host's reply.
 
+After you press **Confirm installation**, look for an acceptance message and then a separate result in the same DM or thread. The Slack spinner alone does not mean the installer started. Approval expires after five minutes. If no result arrives, check the project and the original conversation before requesting another review.
+
 Ask “Set up the environment for the project in scratch/demo”. Mikan can identify a single private repository from the lockfile and show it for approval, without asking you for a URL. A missing account in `gcloud auth list` or MCP discovery is normal for host-managed Cloud access. If a previous attempt left a partial `.venv`, check it first. You can ask to move it aside to an unused path before starting over. Scripts in the moved environment may still point to the original path.
 
 ## Link or disconnect in your DM

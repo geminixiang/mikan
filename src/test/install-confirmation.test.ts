@@ -55,7 +55,8 @@ async function fixture(available = true) {
   }
   function tap(index = 0) {
     const prompt = f.prompts[index];
-    if (!isRecord(prompt) || !Array.isArray(prompt.blocks)) throw Error("Missing host prompt");
+    if (!isRecord(prompt) || typeof prompt.text !== "string" || !Array.isArray(prompt.blocks))
+      throw Error("Missing host prompt");
     const button = prompt.blocks.at(-1)?.elements[0];
     if (
       !isRecord(button) ||
@@ -144,6 +145,115 @@ test("the model can only propose; a verified double click after the turn dispatc
     expect.any(Function),
   );
 });
+test("Slack can flatten the fallback to one line without invalidating the approval", async () => {
+  const t = await fixture();
+  await t.invoke("propose_install", request);
+  await t.f.close();
+  const body = t.tap();
+  t.dispatch.mockReturnValue("accepted");
+  const before = t.f.messages.length;
+  const lines = body.message.text.split("\n");
+  expect(lines.length).toBeGreaterThan(1);
+  body.message.text = lines.join(" ");
+  await t.click(body);
+  await t.click(body);
+  expect(t.dispatch).toHaveBeenCalledTimes(1);
+  expect(t.f.messages.slice(before)).toEqual([
+    { channel: "D1", text: "Installation request accepted. I’ll report the result here." },
+  ]);
+});
+test("expired cards can explain a late tap once, without extending approval", async () => {
+  const t = await fixture();
+  vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  await t.invoke("propose_install", request);
+  await t.f.close();
+  const sent = Date.now();
+  vi.advanceTimersByTime(301000);
+  vi.setSystemTime(sent);
+  const before = t.f.messages.length;
+  const body = t.tap();
+  await t.click(body);
+  await t.click(body);
+  expect(t.dispatch).not.toHaveBeenCalled();
+  expect(t.f.messages.slice(before)).toEqual([
+    {
+      channel: "D1",
+      text: "This installation request expired or closed. Nothing was installed. Ask for a new review.",
+    },
+  ]);
+});
+test("wall clock corrections during Slack delivery do not shorten late feedback", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const start = Date.now();
+  const feedback = vi.fn();
+  const host = {
+    available: () => true,
+    review: () => ({ account: "a", generation: "1", label: "a", digest: "a", manifestDigest: "a" }),
+    dispatch: vi.fn(),
+  };
+  let value = "";
+  const approval = installConfirmation(
+    host,
+    {
+      async postMessage(m) {
+        if ("blocks" in m && Array.isArray(m.blocks)) {
+          const b = m.blocks[1];
+          if (b?.type === "actions" && "elements" in b && Array.isArray(b.elements))
+            value = b.elements[0].value;
+          vi.setSystemTime(start + 240000);
+        } else feedback();
+        return { ok: true, channel: "D1", ts: "1.1" };
+      },
+    },
+    () => true,
+  );
+  const route = {
+    owner: "one",
+    installation: "acme",
+    channel: "D1",
+    thread: null,
+    occurrence: "1.0",
+  };
+  await approval.offer(route)!(
+    { ...request, manager: "uv" },
+    () => true,
+    () => true,
+  )();
+  vi.setSystemTime(start);
+  vi.advanceTimersByTime(420000);
+  vi.setSystemTime(start + 12 * 60_000);
+  approval.confirm(route, { ts: "1.1" }, value);
+  expect(host.dispatch).not.toHaveBeenCalled();
+  expect(feedback).toHaveBeenCalledOnce();
+});
+test.each(["during review", "very late"])(
+  "elapsed time blocks a delayed click: %s",
+  async (mode) => {
+    const t = await fixture();
+    const monotonic = vi.spyOn(performance, "now").mockReturnValue(1000);
+    onTestFinished(() => monotonic.mockRestore());
+    await t.invoke("propose_install", request);
+    await t.f.close();
+    const before = t.f.messages.length;
+    if (mode === "very late") monotonic.mockReturnValue(661000);
+    else {
+      monotonic.mockReturnValue(300000);
+      vi.spyOn(t.state, "digest", "get").mockImplementation(() => {
+        monotonic.mockReturnValue(302000);
+        return createHash("sha256").update("version = 1").digest("hex");
+      });
+    }
+    await t.click(t.tap());
+    expect(t.dispatch).not.toHaveBeenCalled();
+    expect(t.f.messages.slice(before)).toHaveLength(mode === "very late" ? 0 : 1);
+  },
+);
 test("the tool is absent while the host cannot install", async () => {
   const available = await fixture();
   expect(available.tools().map((tool) => tool.name)).toContain("propose_install");
@@ -224,6 +334,9 @@ test.each([
   "manifest",
   "display",
   "fallback",
+  "partially flattened fallback",
+  "double-spaced fallback",
+  "flattened display and fallback",
   "message thread",
   "container thread",
   "owner",
@@ -247,6 +360,12 @@ test.each([
   if (mode === "digest") t.editLock();
   if (mode === "display") b.message.blocks[0].text.text = "other";
   if (mode === "fallback") b.message.text = "another digest";
+  if (mode === "partially flattened fallback") b.message.text = b.message.text.replace("\n", " ");
+  if (mode === "double-spaced fallback") b.message.text = b.message.text.replaceAll("\n", "  ");
+  if (mode === "flattened display and fallback") {
+    b.message.text = b.message.text.replaceAll("\n", " ");
+    b.message.blocks[0].text.text = b.message.text;
+  }
   if (mode === "message thread") b.message.thread_ts = "88.002";
   if (mode === "container thread") b.container.thread_ts = "88.002";
   if (mode === "user") b.user.id = "two";
@@ -259,8 +378,15 @@ test.each([
   if (mode === "thread") b.message.thread_ts = b.container.thread_ts = "88.002";
   if (mode === "message") b.message.ts = b.container.message_ts = "500.000003";
   if (mode === "value") b.actions[0]!.value = "unknown";
+  const before = t.f.messages.length;
   await t.click(b);
   expect(t.dispatch).not.toHaveBeenCalled();
+  if (mode === "display" || mode === "fallback")
+    expect(t.f.messages.slice(before).map((m) => m.text)).toEqual([
+      "I couldn’t verify the installation card. Nothing was installed. Ask for a new review.",
+    ]);
+  if (["thread", "channel", "owner", "team", "message", "value", "user"].includes(mode))
+    expect(t.f.messages.slice(before)).toEqual([]);
 });
 test("a lookalike owner_button is not an installation grant", async () => {
   const t = await fixture();

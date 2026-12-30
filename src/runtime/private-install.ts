@@ -326,27 +326,40 @@ function commandFailure(session: Session, stage: Stage, exit: number) {
   });
   return session.refusedDownloads ? "download" : "command";
 }
-async function install(session: Session, deps: PrivateInstallDeps, limits: Limits) {
+function prepare(session: Session, deps: PrivateInstallDeps, limits: Limits) {
   const { target, approved, office } = session;
-  let stage: Stage | undefined;
   try {
     const root = deps.workspaceRoot();
     if (deps.freeBytes(root) < limits.reserveBytes) return "space";
     const { manager, directory } = target;
     const { inputs } = approved;
-    stage = openInstallStage({ root, office: office.key, directory, manager, inputs });
+    return {
+      root,
+      stage: openInstallStage({ root, office: office.key, directory, manager, inputs }),
+    };
+  } catch (error) {
+    log.logWarning("Private install could not be staged", errorMessage(error));
+    return "start";
+  }
+}
+async function install(
+  session: Session,
+  deps: PrivateInstallDeps,
+  limits: Limits,
+  { root, stage }: { root: string; stage: Stage },
+) {
+  try {
     const exit = await execute(session, stage, deps, limits);
     if (typeof exit === "string") return exit;
     if (exit !== 0) return commandFailure(session, stage, exit);
     if (await exceedsAny([stage.candidate], limits)) return "size";
     if (deps.freeBytes(root) < limits.reserveBytes) return "space";
-    return stage.publish(office.dir);
+    return stage.publish(session.office.dir);
   } catch (error) {
     log.logWarning("Private install failed", errorMessage(error));
     return "start";
   } finally {
-    const staged = stage;
-    if (staged) quietly("Install stage could not be removed", () => staged.discard());
+    quietly("Install stage could not be removed", () => stage.discard());
   }
 }
 function resultText(target: InstallTarget, outcome: Awaited<ReturnType<typeof install>> | "busy") {
@@ -389,13 +402,19 @@ export function privateInstalls(deps: PrivateInstallDeps, overrides: Partial<Lim
       const stop = new AbortController();
       const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(limits.deadlineMs)]);
       const session = { target, approved, office, stop, signal, refusedDownloads: 0 };
-      const done = install(session, deps, limits)
+      const staged = prepare(session, deps, limits);
+      if (typeof staged === "string") {
+        void tell(staged);
+        return;
+      }
+      const done = install(session, deps, limits, staged)
         .catch(() => "start" as const)
         .then((outcome) => {
           running.delete(key);
           return tell(outcome);
         });
       running.set(key, { stop, done });
+      return "accepted";
     },
   };
   return {

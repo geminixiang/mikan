@@ -17,6 +17,8 @@ change in a minor release.
 
 ### Fixed
 
+- Accept Slack’s single-line fallback for installation cards while still checking the exact displayed review. Notify the DM owner when a request is accepted, a bound card fails validation or a recent approval has expired.
+
 - After GitHub confirmation in a Slack DM, Mikan can offer Google Cloud sign-in for private dependencies or request a separate installation approval if Cloud is already connected. Confirming Cloud tells you how to continue without replaying the clone.
 
 - Distinguish Slack DMs from shared channels before the model acts. Show the current GitHub sign-in state to the agent, and mark short live DM answers that used no tools so a text reply is not mistaken for an action.

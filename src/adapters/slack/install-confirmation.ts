@@ -14,18 +14,24 @@ import type { NativeDelivery } from "../types.js";
 export const installAction = "mikan:install:confirm";
 const confirmLabel = "Confirm installation";
 const validMs = 300_000;
+const lateFeedbackMs = 300_000;
+const expired =
+  "This installation request expired or closed. Nothing was installed. Ask for a new review.";
+const invalid =
+  "I couldn’t verify the installation card. Nothing was installed. Ask for a new review.";
 const changed =
   "The files or the account changed after this request was shown, so nothing was installed. Ask again to review the current state.";
 interface Pending {
   target: InstallTarget;
   expected: InstallReview;
   message: string;
-  expires: number;
+  remaining: () => number;
+  feedbackDeadline: number;
   summary: string;
   originOpen: () => boolean;
 }
 function matches(message: Record<string, unknown>, summary: string, value: string) {
-  if (message.text !== summary) return false;
+  if (message.text !== summary && message.text !== summary.replaceAll("\n", " ")) return false;
   const blocks = message.blocks;
   if (!Array.isArray(blocks) || blocks.length !== 2) return false;
   const [section, actions] = blocks;
@@ -127,16 +133,27 @@ export function installConfirmation<Reviewed extends InstallReview>(
       return async () => {
         if (!active() || !current()) throw Error("Inactive install proposal");
         const expires = Date.now() + validMs;
+        const deadline = performance.now() + validMs;
+        const feedbackDeadline = deadline + lateFeedbackMs;
+        const remaining = () => Math.min(expires - Date.now(), deadline - performance.now());
         const sent = await chat.postMessage(card);
         if (
           !active() ||
           !current() ||
           !confirmedThreadPost(sent, target.channel, target.thread) ||
-          Date.now() >= expires
+          remaining() <= 0
         )
           throw Error("Unconfirmed install review");
-        pending.set(value, { target, expected, message: sent.ts, expires, summary, originOpen });
-        setTimeout(() => pending.delete(value), expires - Date.now()).unref();
+        pending.set(value, {
+          target,
+          expected,
+          message: sent.ts,
+          remaining,
+          feedbackDeadline,
+          summary,
+          originOpen,
+        });
+        setTimeout(() => pending.delete(value), feedbackDeadline - performance.now()).unref();
       };
     };
   }
@@ -147,7 +164,7 @@ export function installConfirmation<Reviewed extends InstallReview>(
   ) {
     const entry = pending.get(value);
     if (!entry) return;
-    const { target, expected, expires, summary } = entry;
+    const { target, expected, remaining, summary } = entry;
     if (
       route.installation !== target.installation ||
       route.channel !== target.channel ||
@@ -158,15 +175,17 @@ export function installConfirmation<Reviewed extends InstallReview>(
     )
       return;
     pending.delete(value);
-    const open = () => entry.originOpen() && current() && Date.now() < expires;
-    if (!open() || !matches(message, summary, value)) return;
+    if (performance.now() >= entry.feedbackDeadline) return;
+    const open = () => entry.originOpen() && current() && remaining() > 0;
     const report = reporter(target);
+    const notify = (text: string) => void report(text).catch(() => undefined);
+    if (!open()) return notify(expired);
+    if (!matches(message, summary, value)) return notify(invalid);
     const live = host.review(target);
-    if (typeof live === "string" || !sameReview(live, expected)) {
-      void report(changed).catch(() => undefined);
-      return;
-    }
-    if (open()) host.dispatch(target, live, report);
+    if (typeof live === "string" || !sameReview(live, expected)) return notify(changed);
+    if (!open()) return notify(expired);
+    if (host.dispatch(target, live, report) === "accepted")
+      notify("Installation request accepted. I’ll report the result here.");
   }
   return { offer, confirm };
 }

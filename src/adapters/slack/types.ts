@@ -287,5 +287,5 @@ export interface InstallHost<Reviewed extends InstallReview = InstallReview> {
     target: InstallTarget,
     approved: Reviewed,
     report: (text: string) => Promise<void>,
-  ): void;
+  ): "accepted" | void;
 }

@@ -177,7 +177,7 @@ function fixture(
     const reviewed = installs.review(wanted);
     if (typeof reviewed === "string") throw Error(reviewed);
     const done = barrier();
-    installs.dispatch(wanted, reviewed, (text) => {
+    const status = installs.dispatch(wanted, reviewed, (text) => {
       reports.push(text);
       done.resolve();
       if (broken.report === "throws") throw Error("Slack client failed");
@@ -185,7 +185,7 @@ function fixture(
         ? Promise.reject(Error("Slack refused"))
         : Promise.resolve();
     });
-    return done.promise;
+    return done.promise.then(() => status);
   }
   const output = join(project, "node_modules");
   return {
@@ -386,7 +386,7 @@ dependencies = ["acme-demo @ ${pathToFileURL(wheel)}", "transitonly @ ${pathToFi
       {
         async postMessage(message) {
           messages.push({ ...message, ts: "1.2" });
-          if (!("blocks" in message)) done.resolve();
+          if ("text" in message && message.text?.startsWith("Installed")) done.resolve();
           return { ok: true, channel: message.channel, ts: "1.2" };
         },
       },
@@ -403,7 +403,8 @@ dependencies = ["acme-demo @ ${pathToFileURL(wheel)}", "transitonly @ ${pathToFi
     const button = card.blocks[1].elements[0];
     approval.confirm(uvTarget, card, button.value);
     await done.promise;
-    expect(messages[1]?.text).toMatch(/^Installed/);
+    expect(messages[1]?.text).toMatch(/^Installation request accepted/);
+    expect(messages[2]?.text).toMatch(/^Installed/);
     expect(f.launches[0]?.options.mounts[1]?.target).toBe("/workspace/apps/web/.venv");
     expect(lstatSync(backup).ino).toBe(original);
     const script = join(venv, "bin/stagepy");
@@ -576,7 +577,7 @@ test.each(["root", "free"] as const)(
 test("a stage that cannot be created is reported once and frees the office", async () => {
   const f = fixture(installed);
   writeFileSync(join(f.root, ".mikan-install"), "not a directory");
-  await f.run();
+  expect(await f.run()).toBeUndefined();
   rmSync(join(f.root, ".mikan-install"));
   await f.run();
   expect(f.reports).toEqual([
