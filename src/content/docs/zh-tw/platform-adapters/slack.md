@@ -41,7 +41,7 @@ Slack 有明確的 channel 與 thread 模型，因此 session keys 會據此分�
 
 ## 回覆與格式
 
-Mikan 會區分目前是私訊還是共享頻道，並在處理私訊時檢查本機 GitHub 連結狀態。帳號已連結不代表能讀取指定的私有儲存庫。短回覆中的 _Text only · No tools called_ 表示這一輪只有文字，沒有呼叫工具，不代表先前的操作結果。文字承諾不等於登入，請以實際登入卡片和私訊中的帳號確認結果為準。
+Mikan 會區分目前是私訊還是共享頻道，並在處理私訊時檢查本機 GitHub 連結狀態。帳號已連結不代表能讀取指定的私有儲存庫。文字承諾不等於登入，請以實際登入卡片和私訊中的帳號確認結果為準。
 
 Agent 寫的是標準 Markdown/GFM（也就是平台中立的 response source）。Adapter 透過 Slack 原生的 `markdown` block 來 render，因此是 Slack 自己把 Markdown——粗體、斜體、刪除線、行內與 fenced code、連結、巢狀清單與 blockquote——轉成 rich text。舊式 Slack 風格的 `<url|label>` 連結會在 render 前轉成 `[label](url)`。Markdown 的 pipe table 會 render 成原生 Slack table block。
 

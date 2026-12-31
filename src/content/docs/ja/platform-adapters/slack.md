@@ -41,7 +41,7 @@ Slack には明確な channel と thread モデルがあるため、session key 
 
 ## 返信と形式
 
-Mikan は DM と共有チャンネルを区別し、DM ではその時点の GitHub アカウント連携状態を確認します。連携済みでも特定のリポジトリへのアクセスは保証されません。短い返信の _Text only · No tools called_ は、今回の応答でツールを呼び出さずテキストのみを返したことを示し、過去の操作には言及しません。ログインは回答本文だけで判断せず、実際のログインカードと DM でのアカウント確認結果をご覧ください。
+Mikan は DM と共有チャンネルを区別し、DM ではその時点の GitHub アカウント連携状態を確認します。連携済みでも特定のリポジトリへのアクセスは保証されません。ログインは回答本文だけで判断せず、実際のログインカードと DM でのアカウント確認結果をご覧ください。
 
 agent は標準の Markdown/GFM（platform 中立な response source）を書きます。Adapter はそれを Slack のネイティブ `markdown` block で render するため、bold、italic、strikethrough、inline およびフェンス付き code、link、ネストしたリスト、blockquote といった Markdown は Slack 自身がリッチテキストへ変換します。旧来の Slack 形式の `<url|label>` link は、render の前に `[label](url)` へ変換されます。Markdown のパイプ表はネイティブの Slack table block として render されます。
 

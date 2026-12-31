@@ -32,7 +32,6 @@ import { REACT_TOOL } from "./tools/react.js";
 
 import * as log from "../log.js";
 import { errorMessage } from "../unknown-values.js";
-import { responseParts } from "../adapters/response-parts.js";
 import { formatBudgetStop } from "./budget-stop.js";
 
 interface LlmOperationSpan {
@@ -102,15 +101,6 @@ export function createRunState(): RunnerSessionState {
   };
 }
 
-function observedToolUse(session: MikanAgentSession, runState: RunnerSessionState): boolean {
-  if (runState.toolCallCount || runState.completedTools.length) return true;
-  return session.lastRunMessages.some(
-    (message) =>
-      message.role === "toolResult" ||
-      (message.role === "assistant" && message.content.some((part) => part.type === "toolCall")),
-  );
-}
-
 export function activateRunPresentation(
   runState: RunnerSessionState,
   context: RunPresentationContext,
@@ -154,17 +144,9 @@ export function activateRunPresentation(
     wait,
     async finish(session, platform, eventSessionLink) {
       await wait();
-      const { status, toolCalls } = session.getLastRunStats();
+      const status = session.getLastRunStats().status;
       if (status === "aborted") runState.stopReason = "aborted";
       await finalizeRunResponse(responder, session, runState, {
-        textOnly:
-          context.liveSlackDm &&
-          status === "completed" &&
-          !context.signal?.aborted &&
-          runState.stopReason === "stop" &&
-          !runState.budgetExceeded &&
-          toolCalls === 0 &&
-          !observedToolUse(session, runState),
         model: session.model,
         sessionConversation,
         sessionUuid,
@@ -288,12 +270,7 @@ async function publishFinalResponse(
       runState.triggerAttribution,
       options?.triggerSessionLink,
     );
-    const receipt = "_Text only · No tools called_\n\n";
-    const response =
-      options?.textOnly && receipt.length + finalResponse.length <= responseParts.slack.maxLength
-        ? receipt + finalResponse
-        : formatResponseWithToolProgress(finalResponse, runState);
-    await responder.replaceResponse(response, {
+    await responder.replaceResponse(formatResponseWithToolProgress(finalResponse, runState), {
       final: true,
       suggestions: suggestions.length > 0 ? suggestions : undefined,
     });

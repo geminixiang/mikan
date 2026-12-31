@@ -21,7 +21,7 @@ change in a minor release.
 
 ### Fixed
 
-- Distinguish Slack DMs from shared channels before the model acts. Show the current GitHub sign-in state to the agent, and mark short live DM answers that used no tools so a text reply is not mistaken for an action.
+- Distinguish Slack DMs from shared channels before the model acts. Show the current GitHub sign-in state to the agent. Leave ordinary DM replies free of tool-count labels.
 - After GitHub confirmation in a Slack DM, Mikan can offer Google Cloud sign-in for private dependencies. Cloud confirmation tells you how to continue without replaying the clone. An empty native credential list does not imply that the DM needs another login.
 
 ## [2.0.0-beta.12]

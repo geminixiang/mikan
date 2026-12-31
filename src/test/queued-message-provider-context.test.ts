@@ -1706,7 +1706,7 @@ test("Pi shows current Cloud capabilities before acting and limits lookup to the
   try {
     const first = await beforeAction("100.1");
     expect(first.currentStatus).toContain("GitHub: not linked");
-    expect([...slack.replies.values()]).toEqual(["_Text only · No tools called_\n\nOK"]);
+    expect([...slack.replies.values()]).toEqual(["OK"]);
     expect(first.currentStatus).toContain("no confirmed link");
     expect(first.currentStatus).toContain("service=google_cloud");
     expect(first.currentStatus).toContain("before installing");

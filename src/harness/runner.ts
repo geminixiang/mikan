@@ -204,11 +204,6 @@ async function presentTurn(
     if (signal?.aborted) return { stopReason: "aborted" };
     const { sessionConversation, triggerAttribution } = prepared;
     presentation = activateRunPresentation(runState, {
-      liveSlackDm:
-        message.address.platform === "slack" &&
-        message.conversationKind === "direct" &&
-        submission.taskFence?.resume === false &&
-        submission.taskFence.personalContext !== undefined,
       responder,
       sessionConversation,
       userName: message.userName,

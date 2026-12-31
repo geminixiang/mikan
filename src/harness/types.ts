@@ -93,7 +93,6 @@ export interface RunPresentation {
 }
 
 export interface RunPresentationContext {
-  liveSlackDm?: boolean;
   responder: TurnResponder;
   sessionConversation: string;
   userName: string | undefined;
@@ -117,7 +116,6 @@ export interface SessionEventHandlerParams {
 }
 
 export interface FinalizeRunResponseOptions {
-  textOnly?: boolean;
   triggerSessionLink?: string;
   platform?: string;
   model?: Model<Api>;
