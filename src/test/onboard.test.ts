@@ -3,6 +3,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -13,10 +14,20 @@ import { tmpdir } from "node:os";
 import { verifyWebhookSignature } from "../adapters/github/webhook.js";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { loadMikanEnv, pinOperatorInstallation } from "../env-manifest.js";
+import {
+  assertStateMigrated,
+  beginOnboarding,
+  loadMikanEnv,
+  pinOperatorInstallation,
+} from "../env-manifest.js";
 import { operatorInstallation } from "../office/operator-view.js";
 import * as prompts from "@clack/prompts";
-import { runOnboardCommand, renderEnvFile, runOnboardWizard as onboard } from "../cli/onboard.js";
+import {
+  onboardInstallation,
+  runOnboardCommand,
+  renderEnvFile,
+  runOnboardWizard as onboard,
+} from "../cli/onboard.js";
 import type { OnboardIo } from "../cli/types.js";
 import { slackAppApi, slackAppManifest } from "../adapters/slack/app-config.js";
 import type { SlackAppApi } from "../adapters/slack/types.js";
@@ -116,6 +127,141 @@ describe("renderEnvFile", () => {
   test("updates existing keys in place and keeps unrelated lines", () => {
     const existing = "# comment\nA=old\nKEEP=x\n";
     expect(renderEnvFile(existing, { A: "new", C: "3" })).toBe("# comment\nA=new\nKEEP=x\nC=3\n");
+  });
+});
+
+describe("first installation", () => {
+  beforeEach(() => {
+    const tty = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
+    Object.defineProperty(process.stdin, "isTTY", { configurable: true, value: true });
+    vi.mocked(prompts.select).mockImplementation(
+      async ({ options }) =>
+        (options.find((option) => option.label === "Telegram") ?? options[0]!).value,
+    );
+    vi.mocked(prompts.password).mockResolvedValue("synthetic input");
+    vi.mocked(prompts.confirm).mockResolvedValue(true);
+    vi.mocked(prompts.log.info).mockClear();
+    return () => {
+      if (tty) Object.defineProperty(process.stdin, "isTTY", tty);
+      else Reflect.deleteProperty(process.stdin, "isTTY");
+    };
+  });
+
+  test.each([".onboarding.lock/team", "migrations.json", "settings.json/sub", "mikan.env"])(
+    "rejects a workspace colliding with %s before creating any state",
+    async (path) => {
+      const state = join(dir, ".mikan");
+      expect(await onboardInstallation(state, join(state, path))).toBe(1);
+      expect(existsSync(state)).toBe(false);
+      expect(await onboardInstallation(state, join(state, "workspace"))).toBe(0);
+    },
+  );
+  test.each([
+    ".MIKAN/settings.json",
+    ".mikan/ſettings.json",
+    ".MIKAN",
+    ".MIKAN/.onboarding.lock/team",
+  ])("rejects case-ambiguous state overlap at %s without creating either path", async (path) => {
+    const state = join(dir, ".mikan");
+    expect(await onboardInstallation(state, join(dir, path))).toBe(1);
+    expect(existsSync(state)).toBe(false);
+    expect(existsSync(join(dir, path))).toBe(false);
+  });
+  test.each(["workspace", "nested/workspace", "../external/workspace"])(
+    "cancelling before save lets a first-time user retry and start with %s",
+    async (path) => {
+      const state = join(dir, ".mikan");
+      const workspace = join(state, path);
+      vi.mocked(prompts.confirm).mockResolvedValueOnce(false);
+      expect(await onboardInstallation(state, workspace)).toBe(1);
+      expect(existsSync(join(state, "settings.json"))).toBe(false);
+      expect(existsSync(join(state, "mikan.env"))).toBe(false);
+      assertStateMigrated(state, workspace, () => []).close();
+      const before = readFileSync(join(state, "migrations.json"));
+      expect(await onboardInstallation(state, workspace)).toBe(0);
+      expect(readFileSync(join(state, "migrations.json"))).toEqual(before);
+      assertStateMigrated(state, workspace, () => []).close();
+    },
+  );
+
+  test.each(["state", "workspace"])(
+    "refuses a pre-existing %s before asking for credentials",
+    async (target) => {
+      const state = join(dir, ".mikan");
+      const workspace = join(dir, "work");
+      const existing = target === "state" ? state : workspace;
+      mkdirSync(existing, { mode: 0o700 });
+      const error = vi.spyOn(console, "error").mockImplementation(() => {});
+      vi.mocked(prompts.select).mockClear();
+      expect(await onboardInstallation(state, workspace)).toBe(1);
+      expect(prompts.select).not.toHaveBeenCalled();
+      expect(error).toHaveBeenCalledWith(
+        expect.stringContaining(target === "state" ? "not migrated" : "upgrade guide"),
+      );
+      expect(existsSync(existing)).toBe(true);
+      expect(existsSync(join(state, "settings.json"))).toBe(false);
+      expect(existsSync(join(state, "migrations.json"))).toBe(false);
+      expect(existsSync(join(state, ".onboarding.lock"))).toBe(false);
+      if (target === "workspace") expect(existsSync(state)).toBe(false);
+    },
+  );
+
+  test("rejects a different installation's workspace before prompting", async () => {
+    const state = join(dir, "a");
+    const other = join(dir, "b");
+    for (const path of [state, other]) {
+      const setup = beginOnboarding(path, join(path, "workspace"));
+      setup.recordFreshBaseline();
+      setup.release();
+    }
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.mocked(prompts.select).mockClear();
+    expect(await onboardInstallation(state, join(other, "workspace"))).toBe(1);
+    expect(prompts.select).not.toHaveBeenCalled();
+    expect(error).toHaveBeenCalledWith(expect.stringContaining("does not belong"));
+    expect(existsSync(join(state, "settings.json"))).toBe(false);
+  });
+
+  test("a workspace replaced during confirmation cannot receive settings", async () => {
+    const state = join(dir, ".mikan");
+    const workspace = join(state, "workspace");
+    const setup = beginOnboarding(state, workspace);
+    setup.recordFreshBaseline();
+    setup.release();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.mocked(prompts.confirm).mockImplementationOnce(async () => {
+      renameSync(workspace, workspace + "-old");
+      mkdirSync(workspace, { mode: 0o700 });
+      return true;
+    });
+    expect(await onboardInstallation(state, workspace)).toBe(1);
+    expect(existsSync(join(state, "settings.json"))).toBe(false);
+    expect(existsSync(join(state, "mikan.env"))).toBe(false);
+  });
+
+  test("foreground and PM2 start with the same explicit workspace", async () => {
+    const state = join(dir, ".mikan");
+    const workspace = join(dir, "team's $HOME");
+    expect(await onboardInstallation(state, workspace)).toBe(0);
+    const command = vi
+      .mocked(prompts.log.info)
+      .mock.calls.find(([line]) => line.startsWith("mikan --env-file"))![0];
+    const argv = execFileSync("sh", ["-c", `set -- ${command}; printf '%s' "$5"`], {
+      env: { HOME: dir },
+      encoding: "utf8",
+    });
+    expect(argv).toBe(workspace);
+    const args = execFileSync(
+      process.execPath,
+      ["-p", 'JSON.stringify(require("./.mikan/ecosystem.config.cjs").apps[0].args)'],
+      {
+        cwd: dir,
+        env: { HOME: dir },
+        encoding: "utf8",
+      },
+    );
+    expect(JSON.parse(args)).toEqual(["--sandbox=oci", workspace]);
+    assertStateMigrated(state, argv, () => []).close();
   });
 });
 

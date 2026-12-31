@@ -20,6 +20,10 @@ import Install from "../../Install.astro";
 
 <Install />
 
+全新安装时，让 `mikan onboard` 创建 `~/.mikan` 和工作区。要使用其他位置，请指定尚不存在的路径，例如 `mikan onboard ~/mikan-work`。如果提示目录已存在，请先检查所有者和内容。保留旧安装，只有确认目录未使用且为空时，才将其移到别处。
+
+向导在询问凭据前会将两个目录配对。如果在保存前取消，请保留这两个目录并重新运行相同的 `mikan onboard` 命令。配对信息会保留，设置和凭据不会保存。
+
 1. 先在 Telegram 向 [@BotFather](https://t.me/BotFather) 发送 `/newbot`，取得 bot token。准备一个模型 API key，用运行 mikan 的账号确认 `docker info` 可用。Linux 建议使用 rootless Podman；仅加入 Docker 用户组不代表容器能写入工作区。
 2. 在终端运行 `mikan onboard`。依次选择 Telegram 并输入 token、选择模型提供商并输入 API key、选择推荐的沙箱镜像，最后确认保存。非交互模式只会创建设置模板。
 3. 启动和重启都使用向导打印的命令。以下是推荐镜像的示例。它会加载保存的密钥，已导出的同名变量优先。

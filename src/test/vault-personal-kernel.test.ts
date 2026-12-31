@@ -152,6 +152,8 @@ async function fixture(
   const initialFamily = family;
   const configured = new Set([family]);
   let now = 100_000;
+  let connectionStatus = "connected";
+  let verified = true;
   let seq = at ? 1000 : 0;
   const tokenDeletes: string[] = [];
   let issuerRequests = 0;
@@ -238,7 +240,8 @@ async function fixture(
           id: appId,
           alias: target.alias,
           scope: JSON.parse(String(init?.body)).scope,
-          verifiedEmail: family === "google_cloud" ? target.principal + "@example.com" : undefined,
+          verifiedEmail:
+            family === "google_cloud" && verified ? target.principal + "@example.com" : undefined,
           providerAccountId:
             family === "github" || family === "google_cloud"
               ? target.principal
@@ -257,7 +260,7 @@ async function fixture(
     if (path.startsWith("/v1/connection-requests/"))
       return data({
         connectionRequestId: path.split("/").at(-1),
-        status: "connected",
+        status: connectionStatus,
         appId,
         service: family,
         expiresAt,
@@ -574,6 +577,12 @@ async function fixture(
       peer = changes.peer ?? peer;
     },
     requestEnrollment,
+    omitVerifiedEmail: () => {
+      verified = false;
+    },
+    denyLogin: () => {
+      connectionStatus = "failed";
+    },
     holdIssuer: (path: string) => {
       const entered = barrier(),
         resume = barrier();
@@ -705,7 +714,11 @@ function garReply(type?: string, length = 2, head = false) {
   if (type) headers.set("X-OO-Connector-Content-Type", type);
   return new Response(head ? null : Uint8Array.of(1, 2), { headers });
 }
-async function restorePriorConsent(stateDir: string, phase: "confirmed" | "confirmation") {
+async function restorePriorConsent(
+  stateDir: string,
+  phase: "confirmed" | "confirmation",
+  override?: string,
+) {
   const { endpoint } = await import("./fixtures/open-connector/dispatch.js");
   const db = new DatabaseSync(join(stateDir, "personal-vault.sqlite"));
   try {
@@ -716,7 +729,7 @@ async function restorePriorConsent(stateDir: string, phase: "confirmed" | "confi
       .get(phase)!;
     const data = JSON.parse(String(row.body));
     if (phase === "confirmation") delete data.garComputer;
-    const body = JSON.stringify(phase === "confirmed" ? data.slice(0, 5) : data);
+    const body = override ?? JSON.stringify(phase === "confirmed" ? data.slice(0, 5) : data);
     const payload = [
       "v2",
       "fixture-issuer",
@@ -1221,6 +1234,84 @@ test("Google Cloud stays out of owner MCP before and after DM confirmation", asy
   expect(await f.tokenIds()).toEqual([]);
 });
 
+test("owner discovery cannot silently replace the verified connection alias", async () => {
+  const f = await fixture();
+  await f.enroll();
+  const active = f.accounts.get("account-a")!;
+  f.oc.settings.apps = () => [{ ...active, alias: "other" }];
+  expect(await f.openMcp()).toBeUndefined();
+  expect(await f.tokenIds()).toEqual([]);
+});
+
+test.each(["unopened", "confirmation", "denied", "unverified"])(
+  "Cloud login (%s) cannot disable a confirmed Sentry connection indefinitely",
+  async (stage) => {
+    const f = await fixture(undefined, 2_000_000);
+    await f.enroll();
+    const first = await f.openMcp();
+    expect(first).toBeDefined();
+    await first!.revoke();
+    f.useFamily("google_cloud");
+    if (stage === "unopened") await f.requestEnrollment();
+    else {
+      if (stage === "denied") f.denyLogin();
+      if (stage === "unverified") f.omitVerifiedEmail();
+      await f.enroll(false);
+    }
+    if (stage === "confirmation" || stage === "unopened") expect(await f.openMcp()).toBeUndefined();
+    f.advance(86400000);
+    await f.poll();
+    const resumed = await f.openMcp();
+    expect(resumed).toBeDefined();
+    await resumed!.revoke();
+    expect(f.cloudAccount()).toBeUndefined();
+    await f.close();
+    const next = await fixture(undefined, 2_000_000, {
+      stateDir: f.stateDir,
+      signingKey: Buffer.alloc(32, 7),
+      accounts: f.accounts,
+    });
+    next.advance(86400000);
+    const afterRestart = await next.openMcp();
+    expect(afterRestart).toBeDefined();
+    await afterRestart!.revoke();
+    expect(next.cloudAccount()).toBeUndefined();
+  },
+);
+
+test.each(["null", "{", '{"until":0}'])(
+  "a signed but invalid confirmation (%s) never counts as expired",
+  async (body) => {
+    const f = await fixture();
+    await f.enroll();
+    f.useFamily("google_cloud");
+    await f.enroll(false);
+    await restorePriorConsent(f.stateDir, "confirmation", body);
+    f.advance(86400000);
+    expect(await f.openMcp()).toBeUndefined();
+    expect(f.cloudAccount()).toBeUndefined();
+  },
+);
+
+test("an expired Sentry confirmation never falls back to another DM's binding", async () => {
+  const f = await fixture();
+  await f.enroll();
+  f.useFamily("gmail");
+  await f.enroll();
+  f.setReceipt({ office: "other-dm" });
+  f.useFamily("sentry");
+  await f.enroll(false);
+  expect(await f.openMcp()).toBeUndefined();
+  f.advance(86400000);
+  await f.poll();
+  const client = await f.openMcp();
+  expect(client).toBeDefined();
+  await client!.revoke();
+  expect(f.mintAccounts.at(-1)).toEqual([
+    expect.objectContaining({ connectionId: "gmail-account-a" }),
+  ]);
+});
+
 test("Cloud consent pauses owner MCP; stale confirmed Cloud access does not block Sentry", async () => {
   const f = await fixture(undefined, undefined, undefined, "google_cloud");
   await f.enroll();
@@ -1611,20 +1702,26 @@ function actionBody(connectionName: unknown, actionId = "sentry.list_organizatio
   });
 }
 
-test.each([null, 123, {}])("a nonstring alias %j cannot excuse reauthentication", async (alias) => {
-  const f = await fixture();
-  await f.enroll();
-  const lease = await f.openMcp();
-  if (!lease) throw Error("Missing owner client");
-  const active = f.accounts.get("account-a")!;
-  f.actionFailure.mockImplementationOnce(() => {
+test.each([null, 123, {}, "", " "])(
+  "an invalid alias %j cannot dispatch or excuse reauthentication",
+  async (alias) => {
+    const f = await fixture();
+    await f.enroll();
+    const lease = await f.openMcp();
+    if (!lease) throw Error("Missing owner client");
+    const reply = await lease.post(actionBody(alias));
+    expect(await reply.json()).toMatchObject({
+      result: { structuredContent: { ok: false, error: { code: "connection_required" } } },
+    });
+    expect(f.actionFailure).not.toHaveBeenCalled();
+    expect(f.oc.dispatches).toEqual([]);
+    const active = f.accounts.get("account-a")!;
     f.accounts.set(active.id, { ...active, status: "reauth_required" });
-    return "oauth_reauth_required";
-  });
-  await expect(lease.post(actionBody(alias))).rejects.toThrow("no longer verified");
-  expect(f.actionFailure).toHaveBeenCalledOnce();
-  expect(await f.tokenIds()).toEqual([]);
-});
+    await expect(lease.post(actionBody(alias))).rejects.toThrow("retired");
+    expect(f.actionFailure).not.toHaveBeenCalled();
+    expect(await f.tokenIds()).toEqual([]);
+  },
+);
 
 test.each(["gmail only", "with issuer-managed sibling"])(
   "an action cannot report an ungranted Sentry account: %s",
@@ -2635,7 +2732,11 @@ async function loginPrompt(service: string) {
   return loginPage(f);
 }
 
-async function approvalFixture(service = "github", principal?: string) {
+async function approvalFixture(
+  service = "github",
+  principal?: string,
+  expected = principal ? "didn't identify" : "alice",
+) {
   const legacy = service === "github";
   const { f, submit } = legacy ? await githubPrompt("interactive") : await loginPrompt(service);
   expect((await submit()).status).toBe(303);
@@ -2643,14 +2744,14 @@ async function approvalFixture(service = "github", principal?: string) {
   f.advance(2000);
   await f.poll();
   expect(f.prompts).toHaveLength(2);
-  return approvalCard(f, service, 1, principal);
+  return approvalCard(f, service, 1, expected);
 }
 
 function approvalCard(
   f: Awaited<ReturnType<typeof fixture>>,
   service: string,
   index: number,
-  principal?: string,
+  expected = "alice",
 ) {
   const confirm = f.messages[index]?.text?.match(
     new RegExp(`confirm ${service} ([0-9a-f-]{36})`),
@@ -2660,7 +2761,7 @@ function approvalCard(
   expect(f.prompts[index]).toMatchObject({
     channel: "DM-one",
     blocks: [
-      { text: { text: expect.stringContaining(principal ? "didn't identify" : "alice") } },
+      { text: { text: expect.stringContaining(expected) } },
       {
         elements: [
           { action_id: `mikan.${action}.confirm`, value: confirm },
@@ -2704,6 +2805,18 @@ function approvalCard(
   };
   return { f, click, version: confirm };
 }
+test("Sentry shows its numeric user ID before confirmation and keeps checking the principal", async () => {
+  const { f, click } = await approvalFixture("sentry", "42", "Sentry user ID 42");
+  expect(f.messages[1]?.text).toContain("Sentry user ID 42");
+  const account = f.accounts.get("account-a")!;
+  account.providerAccountId = "43";
+  await click();
+  expect(await f.openMcp()).toBeUndefined();
+  account.providerAccountId = "42";
+  await click();
+  expect(f.messages.at(-1)?.text).toContain("Sentry user ID 42");
+});
+
 test("numeric GitHub identities require explicit confirmation without promising or staging a continuation", async () => {
   const { f, click } = await approvalFixture("github", "12345");
   expect(JSON.stringify(f.prompts[1])).not.toMatch(/12345|continue/i);
@@ -2747,6 +2860,7 @@ test("a live DM tool connects verified Cloud only after the original owner's gen
   await Promise.all([click(), click()]);
   expect(account()?.account).toBe("account-a");
   expect(f.messages.at(-1)?.text).toContain("reply here to continue");
+  expect(f.messages.at(-1)?.text).toContain("Artifact Registry only");
   expect(await f.openMcp()).toBeUndefined();
   expect(f.pendingGitHub("acme")).toEqual([]);
   f.github.tick();
@@ -2892,6 +3006,17 @@ test.each(["missing", "switched", "inactive", "email"])(
     expect(f.starts()).toBe(1);
   },
 );
+
+test("checking an existing Cloud login explains the actual scope without opening another login", async () => {
+  const f = await fixture(undefined, undefined, undefined, "google_cloud");
+  await f.enroll();
+  const reply = await f.vault.requestLogin(f.work, "google_cloud");
+  expect(reply).toContain("already connected");
+  expect(reply).toContain("Artifact Registry only");
+  expect(reply).toContain("Cloud Logging");
+  expect(f.prompts).toHaveLength(0);
+  expect(f.starts()).toBe(1);
+});
 
 test("an exact reauth-required Cloud binding changes only after a fresh owner gesture", async () => {
   const f = await fixture(undefined, undefined, undefined, "google_cloud");

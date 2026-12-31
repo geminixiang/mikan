@@ -99,6 +99,13 @@ Treat the output as private: it lists relative paths and reasons, not file conte
 - `shared-path` or `office-path`: review literal references in global and local `MEMORY.md`, direct skill Markdown files and `skills/<name>/SKILL.md`. `shadowed-path` means a local directory or file could take the place of the old office or public path. Do not blindly replace strings.
 - `legacy-chat`: follow the cutover below. `unavailable`, `missing-office` and `unregistered` require checking paths, access and ownership. A symlink or inspected text file larger than 1 MiB is not followed or read as ordinary input. The per-file scan bound is not a limit on the user's files.
 
+Run `mikan office preflight` against both the stopped original and the restored pair **before starting a daemon on the copy**. A byte-for-byte copy can still change file identities.
+
+- `personal-schedule-unmatched`: a surviving file no longer matches the registration. It will not fire as registered. Keep the original offline, check for a replacement, then have the original owner verify the destination and recreate only missing future tasks in their DM if switching to the copy.
+- `schedule-replay-risk`: a pending immediate or one-shot notice and its copied file can produce two runs. Stop and reconcile delivery and external effects before restarting. Do not edit journal IDs, grant a copied file access or replay work of unknown outcome.
+
+This check cannot prove a restore is complete. Compare an independent inventory too: deleted files, accepted notices and completed effects are outside this check.
+
 Exit 0 only covers these checks. Inspect nested checkouts, other scripts, virtual environments, scheduled actions, hooks, credentials and old session references separately. Verify that local commits, staged and unstaged changes, ignored files and pending deliverables survive on a disposable copy.
 
 For a confirmed old link, test Git's own `worktree repair` **inside an isolated new-layout guest** on the copy, not against host paths or the original. When both checkouts moved, name the verified linked checkout explicitly; running `worktree repair` with no path can leave it broken. Substitute the two verified guest paths:

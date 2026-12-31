@@ -7,6 +7,8 @@ description: 在私信中管理个人 OpenConnector 账户。
 
 在 Slack 私信里说「帮我登录 GitHub」，或说出其他已配置个人 OAuth 的服务名称，Mikan 就能发送私人登录按钮。在浏览器授权后回到原对话，核对账号，再确认或取消。如果无法确认按钮是否送达，请按私信指引操作。不要把凭据或登录链接粘贴到聊天中。
 
+如果 Sentry 提供数字用户 ID，请核对后再确认。只有一个已确认的 Workspace 或 Sentry 账号时，可以省略连接名称；有多个候选项时请明确指定。登录期间个人工具可能暂停，登录过期后其他已确认的服务可以继续使用，过期账号不会被激活。管理员提供的连接如果没有已签名的别名，即使名称是 `default` 也要明确指定。
+
 只有符合条件的 GitHub 请求可以自动继续。例如，请 Mikan 克隆私有仓库并准备环境。确认 GitHub 账号后，Mikan 可以克隆仓库，并提示你登录 Google Cloud 以获取[私有软件包](#artifact-registry)。请先了解私信计算机的读取权限，再确认 Cloud 账号，然后在同一消息串中回复「继续配置环境」。Mikan 不会再次克隆仓库。
 
 不加服务名即可查看已在本机配置的 OAuth 服务，不会启动授权。[配置和连接 GitHub（英文）](/sandbox/vault/#configure-a-provider-oauth-app)

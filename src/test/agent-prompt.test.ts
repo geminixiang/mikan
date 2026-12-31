@@ -260,6 +260,7 @@ describe("host conversation and access", () => {
     expect(prompt).toContain("wait for confirmation");
     expect(prompt).toContain("`git` and `gh` over HTTPS");
     expect(prompt).toContain("`request_login`");
+    expect(prompt).toContain("examples, not an exhaustive list");
     expect(prompt).not.toContain("personal: true");
     expect(prompt).not.toContain("/pi-login");
   });
@@ -292,7 +293,8 @@ describe("host conversation and access", () => {
       });
       expect(prompt).toContain("call `request_login` first");
       expect(prompt).not.toContain("For GitHub sign-in");
-      expect(prompt).toContain("only for services listed by the tool");
+      expect(prompt).toContain("only for service IDs allowed by its schema");
+      expect(prompt).toContain("examples, not an exhaustive list");
       expect(prompt).not.toMatch(/request_github_login|pi-login|\/login/);
     },
   );

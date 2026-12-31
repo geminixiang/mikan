@@ -6,4 +6,6 @@ title: Google Cloud
 
 この連携では Cloud 全般へのアクセスは許可されず、`gcloud` へのログインや Application Default Credentials の設定も行いません。`/pi-login forget google_cloud` で新たな読み取りを停止できます。ダウンロード済みのファイルやキャッシュは残ることがあります。
 
+この連携で Cloud Logging、Cloud Run のサービス設定、IAM ポリシーは参照できません。MCP 検索が空でも IAM 権限の有無は判断できません。
+
 [個人アカウント](/ja/sandbox/vault/)と[2.0 アップグレード](/upgrade-2.0.0/)を参照してください。

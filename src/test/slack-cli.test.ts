@@ -67,6 +67,20 @@ describe("mikan slack", () => {
     expect(existsSync(join(stateDir, SLACK_APP_CUSTOMIZATION_FILE))).toBe(false);
   });
 
+  test.each([["token"], ["set", "--name", "acme-bot"]])(
+    "%s before onboarding neither reads a token nor rotates it",
+    async (...argv) => {
+      const missing = join(stateDir, ".mikan");
+      const api = apps();
+      const readSecret = vi.fn(async () => "synthetic input");
+      expect(await runSlackCommand(argv, { stateDir: missing, apps: api, readSecret })).toBe(1);
+      expect(api.rotate).not.toHaveBeenCalled();
+      expect(readSecret).not.toHaveBeenCalled();
+      expect(console.error).toHaveBeenCalledWith(expect.stringContaining("mikan onboard"));
+      expect(existsSync(missing)).toBe(false);
+    },
+  );
+
   test("token checks the refresh token with Slack and stores the rotated pair privately", async () => {
     const api = apps();
 

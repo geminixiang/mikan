@@ -376,11 +376,18 @@ interface CloudGetOptions {
   signal: AbortSignal;
   principal: string;
 }
-interface ExpectedAccount {
+interface PinnedAccount {
   connectionId: string;
   accountId: string;
+  alias: string;
 }
-type OwnerConnection = string | ExpectedAccount;
+export type OwnerConnection =
+  | string
+  | { connectionId: string; githubAlias: string }
+  | PinnedAccount;
+function pinned(connection: OwnerConnection): connection is PinnedAccount {
+  return typeof connection !== "string" && !("githubAlias" in connection);
+}
 function connectionId(connection: OwnerConnection) {
   return typeof connection === "string" ? connection : connection.connectionId;
 }
@@ -401,7 +408,9 @@ function mintPolicy(action: MintAction, scope: string, name: string) {
     allowedConnections = owner ? action.connections.map(connectionId) : [];
   } else allowedConnections = [action.connection];
   const expectedAccounts = owner
-    ? action.connections.filter((entry) => typeof entry !== "string")
+    ? action.connections
+        .filter(pinned)
+        .map((pin) => ({ connectionId: pin.connectionId, accountId: pin.accountId }))
     : [];
   if (
     expectedAccounts.length &&
@@ -794,19 +803,44 @@ async function startDeployment(options: PrepareOpenConnectorOptions) {
   };
 }
 
-function selectGitHubConnection(body: string, alias: string | undefined) {
-  if (!alias) return body;
+function actionService(actionId: unknown) {
+  return typeof actionId === "string"
+    ? /^([a-zA-Z0-9_-]{1,256})\..+$/.exec(actionId)?.[1]
+    : undefined;
+}
+function bindOwnerApps(apps: OwnerApp[], connections: readonly OwnerConnection[]) {
+  const selected = new Map(connections.map((entry) => [connectionId(entry), entry]));
+  return apps
+    .filter((app) => selected.has(app.id))
+    .map(({ id, service, alias: listed }) => {
+      const grant = selected.get(id);
+      if (typeof grant !== "object")
+        return { id, service, alias: listed, verifiedAlias: undefined };
+      const github = "githubAlias" in grant;
+      const alias = github ? grant.githubAlias : grant.alias;
+      if ((github && service !== "github") || !alias || (listed !== undefined && listed !== alias))
+        throw Error("Unverified owner MCP alias");
+      return { id, service, alias, verifiedAlias: alias };
+    });
+}
+function selectOwnerConnection(body: string, bound: ReturnType<typeof bindOwnerApps>) {
   const rpc: unknown = JSON.parse(body);
   if (!isRecord(rpc) || rpc.method !== "tools/call" || !isRecord(rpc.params)) return body;
   const { name, arguments: args } = rpc.params;
-  if (
-    (name !== "get_action_guide" && name !== "execute_action") ||
-    !isRecord(args) ||
-    typeof args.actionId !== "string" ||
-    !args.actionId.startsWith("github.") ||
-    Object.hasOwn(args, "connectionName")
-  )
+  if ((name !== "get_action_guide" && name !== "execute_action") || !isRecord(args)) return body;
+  const explicit = Object.hasOwn(args, "connectionName");
+  if (explicit && typeof args.connectionName === "string" && args.connectionName.trim())
     return body;
+  const service = actionService(args.actionId);
+  const apps = bound.filter((app) => app.service === service);
+  if (!apps.length && !explicit) return body;
+  const alias = apps.length === 1 && !explicit ? apps[0]?.verifiedAlias : undefined;
+  if (!alias)
+    return ownerErrorResponse(
+      rpc.id,
+      "connection_required",
+      "Use list_connections and pass an explicit connectionName.",
+    );
   args.connectionName = alias;
   return JSON.stringify(rpc);
 }
@@ -844,8 +878,8 @@ function inspectOwnerReply(body: string, reply: BufferedMcpReply, bound: OwnerAp
     throw Error("Invalid owner OAuth error");
   const args = rpc.params.arguments;
   const service =
-    rpc.params.name === "execute_action" && isRecord(args) && typeof args.actionId === "string"
-      ? /^([a-zA-Z0-9_-]{1,256})\..+$/.exec(args.actionId)?.[1]
+    rpc.params.name === "execute_action" && isRecord(args)
+      ? actionService(args.actionId)
       : undefined;
   const alias = schemaField(args, "connectionName");
   const reported = schemaField(data, "connection");
@@ -878,6 +912,9 @@ function inspectOwnerReply(body: string, reply: BufferedMcpReply, bound: OwnerAp
 function oauthErrorResponse({ id, code }: { id: number | string; code: string }) {
   const text =
     code === "oauth_reauth_required" ? "Account reconnection required." : "Account refresh failed.";
+  return ownerErrorResponse(id, code, text);
+}
+function ownerErrorResponse(id: unknown, code: string, text: string) {
   return Response.json({
     jsonrpc: "2.0",
     id,
@@ -895,7 +932,7 @@ export async function bindOwnerMcp(
   current: () => boolean,
   stop: AbortSignal,
   eligible: (
-    apps: readonly { id: string; service: string }[],
+    apps: readonly OwnerApp[],
     signal: AbortSignal,
     check?: OwnerReplyCheck,
   ) => readonly OwnerConnection[] | undefined | Promise<readonly OwnerConnection[] | undefined>,
@@ -905,11 +942,8 @@ export async function bindOwnerMcp(
   const apps = await runtime.ownerApps(scope);
   const ownerConnections = current() && (await eligible(apps, stop));
   if (!ownerConnections || !ownerConnections.length || !current()) return;
-  const selected = new Set(ownerConnections.map(connectionId));
-  const bound = apps.filter((app) => selected.has(app.id));
-  const github = bound.filter((app) => app.service === "github");
-  const alias = github.length === 1 ? github[0]?.alias : undefined;
-  if (!deployment.accountBindings && ownerConnections.some((entry) => typeof entry !== "string"))
+  const bound = bindOwnerApps(apps, ownerConnections);
+  if (!deployment.accountBindings && ownerConnections.some(pinned))
     throw new AccountPinRefused("issuer");
   const token = await runtime.mintOwner(ownerConnections, scope);
   if (!current()) {
@@ -926,7 +960,8 @@ export async function bindOwnerMcp(
         return isDeepStrictEqual(allowed, ownerConnections);
       };
       if (!(await authorized()) || !current()) throw Error("Owner MCP work retired");
-      const request = selectGitHubConnection(body, alias);
+      const request = selectOwnerConnection(body, bound);
+      if (request instanceof Response) return request;
       const reply = await token.ownerPost(request, signal);
       const inspected = inspectOwnerReply(request, reply, bound);
       if (!(await authorized(inspected?.check)) || !current() || signal.aborted)

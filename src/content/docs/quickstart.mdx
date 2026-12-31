@@ -34,6 +34,10 @@ Use `Node.js >=24.15.0`. Run these commands under the same account that will run
 
 ## Set up once
 
+For a fresh install, let `mikan onboard` create **both** `~/.mikan` and the workspace. To use a different workspace, pass a new path, for example `mikan onboard ~/mikan-work`. If setup reports an existing directory, check its contents and ownership first. Keep any earlier installation intact. Only move an unused directory aside after verifying it is empty.
+
+Setup pairs the two directories before asking for credentials. If you cancel before saving, keep both directories and rerun the same `mikan onboard` command. The pairing stays in place; settings and credentials are not saved.
+
 Run `mikan onboard` in a terminal. Piping input only creates a settings template.
 
 1. Choose **Telegram** and paste the BotFather token.

@@ -1,4 +1,5 @@
 import { mountPreflight } from "./mount-preflight.js";
+import { schedulePreflight } from "./schedule-preflight.js";
 import { inspectSessionIndex } from "../sessions/session-index.js";
 import { copyRegisteredSessions, historyFootprint, scheduleDirectory } from "./registered-file.js";
 import { periodicDefinitions } from "../events/index.js";
@@ -66,7 +67,10 @@ export function operatorOffices(stateDir: string, pin: typeof pinOperatorInstall
   }
   return {
     preflight: (workspace: string) =>
-      inspect((rows) => mountPreflight(stateDir, workspace, new Set(rows.map((r) => r.key)))),
+      inspect((rows, identity) => [
+        ...mountPreflight(stateDir, workspace, new Set(rows.map((r) => r.key))),
+        ...schedulePreflight(stateDir, identity, rows),
+      ]),
     list: () => inspect((rows) => rows),
     schedules: (key?: string) =>
       inspect((rows, identity) =>

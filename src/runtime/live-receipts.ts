@@ -110,7 +110,7 @@ async function verifyWorkInvocation(engine: PersonalInvocation, caller: object) 
 }
 const privateToolDescriptions: Partial<Record<string, string>> = {
   request_login:
-    "Check a personal OAuth connection or send its private sign-in button in this Slack DM. Set service to the OpenConnector service ID, e.g. google_cloud for gcloud, github, gmail, googledrive, googlecalendar or sentry. Do not pass credentials or URLs. Wait for the owner to confirm.",
+    "Check a personal OAuth connection or send its private sign-in button in this Slack DM. Set service to the OpenConnector service ID, e.g. google_cloud for Artifact Registry only (not gcloud, Cloud Logging, Cloud Run or IAM), github, gmail, googledrive, googledocs, googlesheets, googlecalendar, googlechat, googleforms, googlemeet, googleslides, googletasks or sentry. Do not pass credentials or URLs. Wait for the owner to confirm.",
   request_github_login:
     "When a request needs personal GitHub access and it is not connected, ask the owner to connect with a private button. Never ask for credentials. Wait for account confirmation before doing the work.",
   start_job: [
@@ -380,6 +380,7 @@ export function cloudContext(
   journal: Journal,
   tools: readonly ToolRegistration[],
   vault?: Pick<RepositoryReader, "cloudAccount"> & {
+    cloudDownloads: boolean;
     loginState(work: object, service: string): string;
   },
 ) {
@@ -399,21 +400,24 @@ export function cloudContext(
   const status = !vault
     ? "unavailable"
     : linked
-      ? "linked (repository IAM not checked). Linking does not guarantee package access. On managed Artifact Registry hosts, Mikan only allows reads under operator-approved paths"
+      ? "linked (repository IAM not checked)"
       : account
-        ? login
-          ? "NOT connected for package access. The old login covers repository descriptions only; computer access needs confirmation. For private packages call request_login with service=google_cloud now, not uv or npm"
-          : "computer access needs confirmation"
+        ? "NOT connected for package access; computer access needs confirmation"
         : "no confirmed link available";
+  const packages = !vault?.cloudDownloads
+    ? "package relay unavailable"
+    : linked
+      ? "uv and npm can request private packages from operator-approved repositories; linking does not guarantee access"
+      : login
+        ? "For private GAR packages call request_login with service=google_cloud before installing. After Google Cloud confirmation the owner must reply here to continue. This does not apply to GitHub confirmation"
+        : "package access not confirmed";
+  const lookup = tools.some((t) => t.name === "describe_gar_repository")
+    ? "describe_gar_repository can check the name and format of an approved repository separately."
+    : "No repository description tool this turn.";
   return [
-    `Current private Slack DM. GitHub: ${vault?.loginState(run, "github") ?? "unavailable"} (host binding, not repository permissions). Google Cloud: ${status}.`,
-    "Host credentials are not available through gcloud auth list, ADC, shell commands or MCP list_connections. Empty results and 401s do not indicate a missing host login.",
-    !linked && vault && login
-      ? "If the project needs private GAR packages, call request_login with service=google_cloud before installing. After Google Cloud confirmation the owner must reply here to continue. This does not apply to GitHub confirmation."
-      : "",
-  ]
-    .filter(Boolean)
-    .join(" ");
+    `Current private Slack DM. GitHub: ${vault?.loginState(run, "github") ?? "unavailable"} (host binding, not repository permissions). Google Cloud: ${status}. Artifact Registry only: ${packages}. ${lookup}`,
+    "When asked what Google Cloud can do, describe those capabilities and limits. This link does not sign in the gcloud CLI or provide ADC, Cloud Logging, Cloud Run, IAM or general Cloud APIs. For unsupported Cloud requests, answer directly. Do not initiate login, search MCP or probe gcloud on the assumption this link provides CLI credentials. A separate user-managed login is independent. Google Cloud is deliberately absent from MCP search_actions and list_connections; empty results and 401s do not establish IAM denial or a missing host login.",
+  ].join(" ");
 }
 
 export function admittedEventSchedule(run: ReceiptRun) {

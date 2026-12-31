@@ -88,10 +88,11 @@ async function issuer(root: string, service: string, actionId: string) {
       }),
     }),
   });
+  const alias = randomUUID();
   async function set(scope: string, accountId: string): Promise<string> {
     const row = await database.connectionStore.set(
       service,
-      accountId === second ? "sibling" : "default",
+      accountId === second ? "sibling" : alias,
       {
         authType: "oauth2",
         accessToken: randomUUID(),
@@ -247,17 +248,15 @@ test.each(["sentry", "gmail"])(
       const client = await connectOwnerMcp(lease);
       onTestFinished(client.close);
       const action = client.tools.find((t) => t.name === "mcp__owner__execute_action");
-      if (!action) throw Error("No OC action");
+      const guide = client.tools.find((t) => t.name === "mcp__owner__get_action_guide");
+      if (!action || !guide) throw Error("No OC action or guide");
       const input = service === "gmail" ? {} : { organizationIdOrSlug: "acme" };
       return {
-        call: () =>
-          runTestTool(action, {
-            label: "Read",
-            actionId,
-            input,
-            connectionName: work === other ? "sibling" : "default",
-          }),
-        sibling: (id: string) => runTestTool(action, { label: "Read", actionId: id, input: {} }),
+        guide: () => runTestTool(guide, { label: "Guide", actionId }),
+        call: (connectionName?: string) =>
+          runTestTool(action, { label: "Read", actionId, input, connectionName }),
+        sibling: (id: string, connectionName?: string) =>
+          runTestTool(action, { label: "Read", actionId: id, input: {}, connectionName }),
         close: client.close,
       };
     }
@@ -265,12 +264,22 @@ test.each(["sentry", "gmail"])(
     const b = await open(other);
     expect(oc.echoes).toEqual([first, second]);
     expect(await oc.count()).toBe(2);
+    expect((await a.guide()).structuredOutput).toMatchObject({ structuredContent: { ok: true } });
+    expect((await a.call("default")).structuredOutput).toMatchObject({
+      structuredContent: { ok: false },
+    });
+    expect(oc.calls()).toBe(0);
     expect((await a.call()).structuredOutput).toMatchObject({ structuredContent: { ok: true } });
     expect(oc.calls()).toBe(1);
     expect(oc.dispatch).toEqual([first]);
-    const explicit = await a.sibling("metabase.get_current_user");
+    const omitted = await a.sibling("metabase.get_current_user");
+    expect(omitted.structuredOutput).toMatchObject({
+      structuredContent: { ok: false, error: { code: "connection_required" } },
+    });
+    expect(oc.siblings).toEqual([]);
+    const explicit = await a.sibling("metabase.get_current_user", "default");
     expect(explicit.structuredOutput).toMatchObject({ structuredContent: { ok: true } });
-    const virtual = await a.sibling("dealnews.list_blog_posts");
+    const virtual = await a.sibling("dealnews.list_blog_posts", "default");
     expect(virtual.structuredOutput).toMatchObject({
       structuredContent: { ok: false, error: { code: "connection_not_allowed" } },
     });
@@ -284,6 +293,9 @@ test.each(["sentry", "gmail"])(
     expect((await b.call()).structuredOutput).toMatchObject({ structuredContent: { ok: true } });
     expect(oc.calls()).toBe(2);
     expect(oc.dispatch).toEqual([first, second]);
+    await dm.loginSlash("two", `forget ${service}`);
+    await expect(b.call()).rejects.toThrow();
+    expect(oc.calls()).toBe(2);
     await b.close();
     expect(await oc.count()).toBe(0);
   },

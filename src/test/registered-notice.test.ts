@@ -1,13 +1,14 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { MessagingQueueMap } from "../adapters/shared.js";
 import { ActorExecutionResolver } from "../sandbox/workspace-launch.js";
 import { installSessionStorage } from "../sessions/session-store.js";
 import { storedOfficeRecords, connectOfficeRecords } from "../office/scope.js";
 import { startTurnJournal } from "../runtime/turn-journal.js";
 import { expect, test, onTestFinished } from "vitest";
 import { createRegistrationSource, noticeTransportRegistry } from "../runtime/registered-notice.js";
-import type { ConversationMessage, QueueOutcome } from "../runtime/types.js";
+import type { ConnectNotices, ConversationMessage, QueueOutcome } from "../runtime/types.js";
 import { createWorkspace } from "./workspace-fixture.js";
 
 function host(fail?: "work" | "reply") {
@@ -137,5 +138,70 @@ test.each(["full", "closed"] as const)(
     expect(await deliver({ kind: "scheduled", text: "notice" })).toBe("accepted");
     await h.commits[1]!();
     expect(h.messages).toHaveLength(1);
+  },
+);
+
+test.each([
+  ["telegram", "topic-7", undefined, "thread"],
+  ["telegram", "topic-7", "42", "thread"],
+  ["telegram", "42", "42", "thread"],
+  ["discord", "42", undefined, "reply"],
+  ["discord", "42", "42", "thread"],
+] as const)(
+  "%s job in session %s with native thread %s keeps its destination across restart",
+  async (platform, suffix, thread, method) => {
+    const dir = mkdtempSync(join(tmpdir(), "job-notice-"));
+    const open = () => startTurnJournal(join(dir, "journal.sqlite"), connectOfficeRecords);
+    let journal = open();
+    onTestFinished(() => {
+      journal.close();
+      rmSync(dir, { recursive: true, force: true });
+    });
+    const address = { platform, conversationId: "123" };
+    const sessionKey = `123:${suffix}`;
+    const facts = {
+      address,
+      sessionKey,
+      thread,
+      kind: "job-completed" as const,
+      occurrence: "job:1",
+      fireId: "1",
+    };
+    expect(journal.registerPublicJob("1", facts, "check")).toBe(true);
+    expect(journal.finishPublicJob("1", "Job check: exit 0")).toBe(true);
+    journal.close();
+    journal = open();
+    const transports = noticeTransportRegistry(journal, connectOfficeRecords, () => false);
+    const queues = new MessagingQueueMap("jobs");
+    const posts: string[][] = [];
+    transports.install(
+      platform,
+      queues.noticeTarget({
+        platform,
+        closed: () => false,
+        kind: () => "shared",
+        post: async (...args) => posts.push(["top", ...args]),
+        postReply: async (...args) => posts.push(["reply", ...args]),
+        postInThread: async (...args) => posts.push(["thread", ...args]),
+      }),
+    );
+    const messages: ConversationMessage[] = [];
+    const connect: ConnectNotices = (lookup) =>
+      transports.connect(lookup, async (message) => {
+        messages.push(message);
+        return "done";
+      });
+    await transports.ready(platform, connect);
+    await queues.close();
+    expect(messages).toMatchObject([
+      {
+        sessionKey,
+        threadTs: method === "thread" ? suffix : undefined,
+        userId: "JOB",
+        text: "Job check: exit 0",
+      },
+    ]);
+    expect(posts).toEqual([[method, "123", suffix, "done"]]);
+    expect(journal.pendingNotices(platform)).toEqual([]);
   },
 );

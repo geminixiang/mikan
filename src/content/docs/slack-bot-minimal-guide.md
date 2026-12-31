@@ -13,7 +13,8 @@ the bottom, generate one for your workspace, and copy its **Refresh Token** (`xo
 - New app: run `mikan onboard`, pick Slack, then **Create a new Slack app for me**. mikan creates
   the app, prints its install link, and asks for the bot token and the Socket Mode token, the two
   steps Slack keeps in its web pages.
-- Existing app: run `mikan slack token` and paste the refresh token. On its next start mikan
+- Existing app: on a new installation, run `mikan onboard` first, select Slack, and choose
+  **Use a Slack app I already created**. After setup, run `mikan slack token` and paste the refresh token. On its next start mikan
   replaces the app's configuration with its own manifest; settings added by hand in Slack are
   removed.
 - Name and description: `mikan slack set --name <name> --description <text>` saves them in

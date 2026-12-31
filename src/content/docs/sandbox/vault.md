@@ -7,6 +7,8 @@ description: Optionally connect personal accounts to your own DM through OpenCon
 
 In a Slack DM, name the personal OAuth service you want to connect, for example “Help me sign in to GitHub.” Mikan can send a private sign-in button. Authorize in the browser, then return to the same conversation to check the account and confirm or cancel. If a button cannot be confirmed, follow the private instructions instead. Never paste credentials or login links into chat.
 
+When Sentry supplies a numeric user ID, verify that ID before confirming. For a single confirmed Workspace or Sentry account, Mikan selects its verified connection if you omit the name. If there is more than one choice, specify the connection. An unfinished login can pause personal tools. After it expires, other confirmed services can be used again; the expired account is not connected. For a connection supplied by an operator without a signed alias, specify its name even when it is called `default`.
+
 Only eligible GitHub requests can continue automatically. For example, if you ask Mikan to clone a private repository and set it up, Mikan can clone after GitHub confirmation and offer Google Cloud sign-in for [private packages](#artifact-registry-in-slack-dms). Check what the DM computer can read before confirming Cloud. Then reply “Continue setup” in the same thread. Confirming Cloud won't replay the clone.
 
 ## Enable personal accounts

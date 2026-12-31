@@ -9,6 +9,7 @@ import {
   endpoint,
   openConnectorFixture,
   ownerA,
+  ownerB,
   rawAction,
 } from "./fixtures/open-connector/dispatch.js";
 
@@ -19,6 +20,11 @@ function setup(independentAuth = true) {
   const issued = new Map<string, string>();
   const switches = { loseMintResponse: false, failDelete: 0 };
   const fetch = vi.fn<typeof globalThis.fetch>(async (url, init) => {
+    if (String(url).endsWith("/openapi.json")) {
+      const schema = { properties: { expectedAccounts: { type: "array" } } };
+      const schemas = { RuntimeTokenCreateRequest: schema, RuntimeTokenSummary: schema };
+      return Response.json({ components: { schemas } });
+    }
     if (init?.method === "DELETE" && issued.size > 1 && switches.failDelete === 200)
       return Response.json({ id: new URL(String(url)).pathname.split("/").at(-1), revoked: true });
     if (init?.method === "DELETE" && issued.size > 1 && switches.failDelete)
@@ -57,6 +63,53 @@ function setup(independentAuth = true) {
   };
   return { bind, config, oc, switches, issued, fetch };
 }
+
+test.each([
+  { signed: true, ambiguous: false },
+  { signed: false, ambiguous: false },
+  { signed: true, ambiguous: true },
+  { signed: false, ambiguous: true },
+])("owner guides and actions use only a sole signed alias (%j)", async ({ signed, ambiguous }) => {
+  const { bind, oc } = setup();
+  const eligible = ambiguous ? [ownerA, ownerB] : [ownerA];
+  const select = await bind(() =>
+    eligible.map(({ id, alias, principal }) =>
+      signed ? { connectionId: id, accountId: principal, alias } : id,
+    ),
+  );
+  oc.settings.apps = (scope) =>
+    [ownerA, ownerB].map(({ id, alias }) => ({
+      scope,
+      id,
+      alias: signed ? undefined : alias,
+      service: "sentry",
+      authType: "oauth2",
+      status: "active",
+    }));
+  const lease = await select();
+  if (!lease) throw Error("Missing owner client");
+  onTestFinished(lease.revoke);
+  const call = async (name: string, connectionName?: unknown) => {
+    const args = { actionId: "sentry.list_organization_integrations", connectionName, input: {} };
+    const params = { name, arguments: args };
+    const reply = await lease.post(
+      JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params }),
+    );
+    return reply.json();
+  };
+  const expected =
+    ambiguous || !signed ? { ok: false, error: { code: "connection_required" } } : { ok: true };
+  for (const name of ["get_action_guide", "execute_action"]) {
+    for (const invalid of [null, "", " ", false])
+      expect(await call(name, invalid)).toMatchObject({
+        result: { structuredContent: { ok: false, error: { code: "connection_required" } } },
+      });
+    expect(await call(name)).toMatchObject({ result: { structuredContent: expected } });
+  }
+  expect(oc.dispatches).toEqual(signed && !ambiguous ? ["alice"] : []);
+  await call("execute_action", ownerB.alias);
+  expect(oc.dispatches).toEqual(ambiguous ? ["bob"] : signed ? ["alice"] : []);
+});
 
 test.each(["throw", "deny"])(
   "discarded MCP replies leave no unread body on %s",

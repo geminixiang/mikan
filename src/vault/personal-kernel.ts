@@ -5,6 +5,7 @@ import { createHmac, randomUUID } from "node:crypto";
 import { githubComputerBindings, type ComputerAdmission } from "./github-computer-bindings.js";
 import {
   bindOwnerMcp,
+  type OwnerConnection,
   forwardGarDownload,
   forwardCloudRead,
   googleCloudService,
@@ -16,7 +17,7 @@ import { Value } from "typebox/value";
 
 import { enrollmentPages, enrollmentResponse } from "./enrollment-pages.js";
 import { readIntent, openConnectionIntents, type PollStatus } from "./connection-intents.js";
-import { enrollmentNotices } from "./enrollment-notices.js";
+import { confirmationLabel, enrollmentNotices, readConfirmation } from "./enrollment-notices.js";
 import type { Intent, NoticeDestination, Owner, GrantMarker } from "./types.js";
 import { consentJournal } from "./consent-journal.js";
 import { githubContinuations } from "./github-continuations.js";
@@ -31,6 +32,8 @@ import {
 const bindingFields = [Type.String(), Type.String(), Type.String(), Type.String()] as const;
 const connectionSchema = Type.Tuple([...bindingFields]);
 const cloudBinding = Type.Tuple([...bindingFields, Type.String()]);
+const cloudScope =
+  "Artifact Registry only. This does not sign in gcloud or grant Cloud Logging, Cloud Run or IAM access.";
 const computerConsent = "gar-computer-v1";
 const computerBinding = Type.Tuple([
   ...bindingFields,
@@ -267,8 +270,9 @@ async function requestOwnerConfirmation(
     ? " While linked, every process on this DM computer, including hooks and background jobs, can read private packages from operator-approved repositories using your account. Cached packages may remain after you unlink."
     : "";
   const login = loginCommand(destination.platform);
-  const message = identity
-    ? `Provider-verified account identifier: ${identity}.${access} Confirm this is your ${service} account. In this DM send ${login} confirm ${family} ${version}. If it is not yours, send ${login} forget ${family}.`
+  const label = confirmationLabel(service, identity, principal);
+  const message = label
+    ? `Provider-verified account identifier: ${label}.${access} Confirm this is your ${service} account. In this DM send ${login} confirm ${family} ${version}. If it is not yours, send ${login} forget ${family}.`
     : `Account connected (identity not reported) for ${service}. If you completed this login, send ${login} confirm ${family} ${version} in this DM. Otherwise send ${login} forget ${family}.`;
   const updated = withImmediateTransaction(db, () => {
     const update = db.prepare(
@@ -347,9 +351,10 @@ async function confirmAccount(
   const unavailable = "No matching account confirmation is pending in this DM. Start /login again.";
   if (kernel.signal.aborted || !prior || prior.version !== receipt.confirmation) return unavailable;
   const { version } = prior;
-  const { binding, until, destination, identity, garComputer } = JSON.parse(prior.body);
+  const approval = readConfirmation(prior.body);
+  if (!approval) return unavailable;
+  const { binding, until, destination, identity, garComputer } = approval;
   if (
-    !Value.Check(connectionSchema, binding) ||
     destination.peer !== receipt.peer ||
     destination.thread !== receipt.thread ||
     kernel.options.clock() >= until
@@ -378,6 +383,7 @@ async function confirmAccount(
     confirmedBinding = slackCloud ? [...binding, proof, computerConsent] : [...binding, proof];
   }
   const body = JSON.stringify(confirmedBinding);
+  const label = confirmationLabel(service, identity, principal);
   const confirmed = store.applyCommand(scope, receipt.occurrence, () => {
     const changed = store.db
       .prepare(
@@ -390,7 +396,8 @@ async function confirmAccount(
     store.notices.enqueue(
       `ready:${version}`,
       destination,
-      `Connected to ${service}${identity ? ` as ${identity}` : ""}.` +
+      `Connected to ${service}${label ? ` as ${label}` : ""}.` +
+        (slackCloud ? " " + cloudScope : "") +
         (service === googleCloudService && destination.proactive
           ? " If you were setting up a project, reply here to continue."
           : ""),
@@ -517,7 +524,7 @@ function pendingLogin(kernel: Kernel, scope: string, service: string) {
   const pending = store.row(scope, service, "pending");
   if (pending && !store.consents.has(pending.version)) return;
   const row = store.row(scope, service, "confirmation");
-  const confirmation = row && JSON.parse(row.body);
+  const confirmation = row && readConfirmation(row.body);
   if (
     service === googleCloudService &&
     confirmation?.destination.platform === "slack" &&
@@ -593,7 +600,8 @@ function loginOffer(kernel: Kernel, scope: string, service: string, receipt: Enr
       needsComputerConsent(receipt.person, service, linked.binding[5] === computerConsent)
     )
       return;
-    return `${serviceLabel(service)} is already connected. Do not request another login.`;
+    const scopeHint = service === googleCloudService ? " " + cloudScope : "";
+    return `${serviceLabel(service)} is already connected.${scopeHint} Do not request another login.`;
   }
   return {
     expiresAt,
@@ -715,11 +723,7 @@ async function replaceEnrollment(
   const pending = row(scope, service, "pending");
   const candidate = row(scope, service, "confirmation");
   const linked =
-    row(scope, service, "confirmed") ??
-    (candidate && {
-      version: candidate.version,
-      body: JSON.stringify(JSON.parse(candidate.body).binding),
-    });
+    row(scope, service, "confirmed") ?? (candidate && readConfirmation(candidate.body));
   if (!linked && !pending && store.hasEnrollment(scope, service))
     throw Error("Unverified enrollment");
   const commandId = receipt.loginWork
@@ -918,20 +922,93 @@ function actionReconnect(
       await reconnect.send(service, valid);
   };
 }
+function ownerEnrollments(store: Kernel["store"], owner: Owner) {
+  return store.db
+    .prepare(
+      `SELECT scope,family,phase FROM generations LEFT JOIN families USING(version) WHERE json_extract(scope,'$[0]')=? AND json_extract(scope,'$[1]')=? AND json_extract(scope,'$[2]')=?`,
+    )
+    .all(owner.platform, owner.installation, owner.user);
+}
+
+function endedEnrollment(kernel: Kernel, scope: string, family: string, phase: unknown) {
+  if (phase !== "pending" && phase !== "confirmation") return false;
+  const signed = kernel.store.row(scope, family, phase);
+  if (!signed || kernel.store.consents.has(signed.version)) return false;
+  if (phase === "pending") return !!readIntent(signed.body);
+  const approval = readConfirmation(signed.body);
+  return !!approval && kernel.options.clock() >= approval.until;
+}
+
+function confirmedApps(
+  kernel: Kernel,
+  owner: Owner,
+  scope: string,
+): Parameters<typeof bindOwnerMcp>[4] {
+  const { store, intents } = kernel;
+  return async (apps, checkSignal, check) => {
+    if (store.consents.pendingFor(owner)) return;
+    const ids = new Map<
+      string,
+      { service: string; accountId: string; alias: string } | undefined
+    >();
+    const managed = new Set(requiresPersonalLogin);
+    const ended = new Set<string>();
+    const deadline = AbortSignal.any([checkSignal, AbortSignal.timeout(10_000)]);
+    for (const r of ownerEnrollments(store, owner)) {
+      if (typeof r.family !== "string") return;
+      managed.add(r.family);
+      if (r.phase === null) continue;
+      if (typeof r.scope !== "string") return;
+      if (r.phase !== "confirmed") {
+        if (!endedEnrollment(kernel, r.scope, r.family, r.phase)) return;
+        ended.add(r.family);
+        continue;
+      }
+      const record = store.confirmed(r.scope, r.family);
+      if (!record || record.binding[2] !== scope) return;
+      const [id, alias, , principal] = record.binding;
+      ids.set(id, undefined);
+      if (r.family === googleCloudService) continue;
+      if (record.binding.length !== 4) return;
+      const app = apps.find((item) => item.id === id && item.service === r.family);
+      if (!app) continue;
+      if (app.alias !== undefined && app.alias !== alias) return;
+      const expected = check?.(r.family, record.binding);
+      if (expected === "mismatch") return;
+      const detail = await intents.connection(id, r.family, scope, deadline);
+      if (!detail) {
+        if (
+          expected !== "reauth" ||
+          !(await intents.needsReauth(r.family, record.binding, deadline))
+        )
+          continue;
+      } else if (detail.alias !== alias || detail.principal !== principal) continue;
+      if (store.row(r.scope, r.family, "confirmed")?.version !== record.version) return;
+      ids.set(id, { service: r.family, accountId: principal, alias });
+    }
+    return apps.flatMap<OwnerConnection>(({ id, service }) => {
+      if (service === googleCloudService || ended.has(service)) return [];
+      const binding = ids.get(id);
+      if ((managed.has(service) || ids.has(id)) && binding?.service !== service) return [];
+      return [
+        binding && requiresPersonalLogin.has(service)
+          ? { connectionId: id, accountId: binding.accountId, alias: binding.alias }
+          : binding && service === "github"
+            ? { connectionId: id, githubAlias: binding.alias }
+            : id,
+      ];
+    });
+  };
+}
+
 function mountOwnerMcp(kernel: Kernel) {
-  const { options, intents, store, deployment, leases, signal } = kernel;
+  const { options, store, deployment, leases, signal } = kernel;
   return async (work: object) => {
     const admission = options.ownerAdmission?.(work);
     if (!admission?.current() || signal.aborted) return;
     const owner = admission.person;
-    const ownerRows = () =>
-      store.db
-        .prepare(
-          `SELECT scope,family,phase FROM generations LEFT JOIN families USING(version) WHERE json_extract(scope,'$[0]')=? AND json_extract(scope,'$[1]')=? AND json_extract(scope,'$[2]')=?`,
-        )
-        .all(owner.platform, owner.installation, owner.user);
     const existing = store.scopes.existing(owner);
-    if (!existing && ownerRows().length) return;
+    if (!existing && ownerEnrollments(store, owner).length) return;
     const scope = existing ?? store.scopes.enroll(owner);
     const controller = new AbortController();
     const stop = AbortSignal.any([signal, controller.signal]);
@@ -940,44 +1017,7 @@ function mountOwnerMcp(kernel: Kernel) {
       admission.current() &&
       store.current() &&
       store.scopes.existing(owner) === scope;
-    const confirmed: Parameters<typeof bindOwnerMcp>[4] = async (apps, checkSignal, check) => {
-      if (store.consents.pendingFor(owner)) return;
-      const ids = new Map<string, { service: string; accountId: string } | undefined>();
-      const managed = new Set(requiresPersonalLogin);
-      const deadline = AbortSignal.any([checkSignal, AbortSignal.timeout(10_000)]);
-      for (const r of ownerRows()) {
-        if (typeof r.family !== "string") return;
-        managed.add(r.family);
-        if (r.phase === null) continue;
-        if (typeof r.scope !== "string" || r.phase !== "confirmed") return;
-        const record = store.confirmed(r.scope, r.family);
-        if (!record || record.binding[2] !== scope) return;
-        const [id, alias, , principal] = record.binding;
-        ids.set(id, undefined);
-        if (r.family === googleCloudService) continue;
-        if (record.binding.length !== 4) return;
-        if (!apps.some((app) => app.id === id && app.service === r.family)) continue;
-        const expected = check?.(r.family, record.binding);
-        if (expected === "mismatch") return;
-        const detail = await intents.connection(id, r.family, scope, deadline);
-        if (!detail) {
-          if (
-            expected !== "reauth" ||
-            !(await intents.needsReauth(r.family, record.binding, deadline))
-          )
-            continue;
-        } else if (detail.alias !== alias || detail.principal !== principal) continue;
-        if (store.row(r.scope, r.family, "confirmed")?.version !== record.version) return;
-        ids.set(id, { service: r.family, accountId: principal });
-      }
-      return apps.flatMap(({ id, service }) => {
-        if (service === googleCloudService) return [];
-        const binding = ids.get(id);
-        if ((managed.has(service) || ids.has(id)) && binding?.service !== service) return [];
-        const accountId = requiresPersonalLogin.has(service) ? binding?.accountId : undefined;
-        return [accountId === undefined ? id : { connectionId: id, accountId }];
-      });
-    };
+    const confirmed = confirmedApps(kernel, owner, scope);
     if (!current()) return;
     const key = JSON.stringify(["owner-mcp", owner.platform, owner.installation, owner.user]);
     const track = reserveLease(leases, key);

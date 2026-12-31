@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { inspect } from "node:util";
 import { expect, onTestFinished, test, vi } from "vitest";
@@ -129,9 +132,11 @@ test.each(["ENOSPC", "EACCES", "EIO", "EPERM", "EROFS"])(
     vi.spyOn(console, "error").mockImplementation((line) => {
       safe = line === "Could not store the Slack configuration token: " + code + ".";
     });
+    const stateDir = mkdtempSync(join(tmpdir(), "mikan-slack-write-"));
+    onTestFinished(() => rmSync(stateDir, { recursive: true, force: true }));
     expect(
       await runSlackCommand(["token"], {
-        stateDir: p.stateDir,
+        stateDir,
         apps: p.apps,
         readSecret: async () => marker,
       }),

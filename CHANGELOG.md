@@ -11,6 +11,13 @@ change in a minor release.
 
 ## [Unreleased]
 
+### Fixed
+
+- Retry a cancelled first setup with the same workspace. Check existing pairs before prompting, keep custom workspace paths in startup instructions and PM2, and check for the local state directory before rotating a Slack configuration token.
+- In DMs, use the sole verified connection for GitHub, Workspace and Sentry when no name is supplied. Require a name for ambiguous or unsigned connections, including operator-provided defaults. Show numeric Sentry IDs for confirmation. An expired login no longer indefinitely blocks unrelated confirmed services.
+- Explain that the Google Cloud link is for Artifact Registry, not general `gcloud` access. Mark job completions as `[JOB]` in the model input and return public job results to the originating Telegram topic or Discord reply.
+- Warn in [office preflight](src/content/docs/upgrade-2.0.0.md#read-only-path-preflight) when a restored copy could silently lose a personal timer or duplicate a pending office reminder. No automatic repair or replay.
+
 ### Changed
 
 - Immediate, one-shot and recurring [office events](docs/adr/0060-office-events-in-the-originating-session.md) now queue as system notices in the DM, channel, thread or topic where you created them. They share history and wait for other turns. Legacy files without a session suffix stay at the top level. Disable thread, topic and Discord message-reply timers before downgrading: older builds can post them at the top level.

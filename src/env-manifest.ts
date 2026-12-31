@@ -1,3 +1,4 @@
+import { SETTINGS_FILENAME } from "./settings/index.js";
 import { REGISTRY_MAX_BYTES, REGISTRY_FILENAME } from "./office/registry-file.js";
 import { randomUUID } from "node:crypto";
 import {
@@ -12,7 +13,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import {
   atomicWritePrivateFile,
   openDirectoryNoFollow,
@@ -606,7 +607,9 @@ export function assertStateMigrated(
     }
     const record = readMigrationRecord(state);
     if (!record || RELEASED_MIGRATION_IDS.some((id) => !record.ids.has(id))) {
-      throw new Error(`State at ${stateDir} is not migrated: ${UNMIGRATED_STATE_MESSAGE}`);
+      throw new Error(
+        `State at ${stateDir} is not migrated. For an older installation, ${UNMIGRATED_STATE_MESSAGE}. For a fresh install, let mikan onboard create both directories. Preserve existing data.`,
+      );
     }
     const workspace = pinDir(workspaceDir);
     pinned.push(workspace);
@@ -644,15 +647,12 @@ function createExclusiveDir(path: string): boolean {
 }
 
 interface Onboarding {
+  assertUnchanged(): void;
   recordFreshBaseline(): void;
   release(): void;
 }
 
-export function beginOnboarding(stateDir: string, workspaceDir: string): Onboarding {
-  assertTrustedAncestors(stateDir);
-  assertTrustedAncestors(workspaceDir);
-  const createdState = createExclusiveDir(stateDir);
-  const state = pinDir(stateDir);
+function lockOnboarding(state: PinnedDir) {
   const lockPath = pinnedPath(state, ONBOARDING_LOCK_FILENAME);
   let lock: number;
   try {
@@ -662,29 +662,115 @@ export function beginOnboarding(stateDir: string, workspaceDir: string): Onboard
       0o600,
     );
   } catch (error) {
-    closeSync(state.fd);
     if (errorCode(error) === "EEXIST") {
-      throw new Error(`Another onboarding holds ${join(stateDir, ONBOARDING_LOCK_FILENAME)}`, {
+      throw new Error(`Another onboarding holds ${join(state.path, ONBOARDING_LOCK_FILENAME)}`, {
         cause: error,
       });
     }
     throw error;
   }
-  writeFileSync(lock, `${process.pid}\n`);
-  const createdWorkspace = createdState && createExclusiveDir(workspaceDir);
-  const workspace = createdWorkspace ? pinDir(workspaceDir) : undefined;
+  return {
+    fd: lock,
+    release() {
+      closeSync(lock);
+      assertUnmoved(state);
+      unlinkSync(lockPath);
+    },
+  };
+}
+
+function onboardingWorkspace(stateDir: string, workspaceDir: string) {
+  const state = resolve(stateDir).normalize("NFC").toUpperCase().toLowerCase();
+  const path = resolve(workspaceDir).normalize("NFC").toUpperCase().toLowerCase();
+  if (state === path || state.startsWith(path + sep))
+    throw Error("State must be outside the workspace");
+  const prefix = state + sep;
+  if (!path.startsWith(prefix)) return "external";
+  const first = path.slice(prefix.length).split(sep)[0]!;
+  if (
+    [
+      ONBOARDING_LOCK_FILENAME,
+      MIGRATION_RECORD_FILENAME,
+      REGISTRY_FILENAME,
+      SETTINGS_FILENAME,
+      "mikan.env",
+      "models.json",
+      ".slack.json",
+      "ecosystem.config.cjs",
+      "conversations",
+      "personal-vault",
+      "run-journal.sqlite",
+    ].includes(first)
+  )
+    throw Error("Workspace overlaps Mikan state; choose a separate directory");
+  return "nested";
+}
+
+export function beginOnboarding(
+  stateDir: string,
+  workspaceDir: string,
+  legacyOfficeKeys?: () => readonly string[],
+): Onboarding {
+  assertTrustedAncestors(stateDir);
+  assertTrustedAncestors(workspaceDir);
+  const pinned: PinnedDir[] = [];
+  let existing: StateFence | undefined;
+  let lock: ReturnType<typeof lockOnboarding> | undefined;
   let open = true;
-  const release = () => {
+  function pin(path: string) {
+    const dir = pinDir(path);
+    pinned.push(dir);
+    return dir;
+  }
+  function newWorkspace() {
+    if (createExclusiveDir(workspaceDir)) return pin(workspaceDir);
+    if (legacyOfficeKeys)
+      throw new Error(
+        `Workspace ${workspaceDir} already exists. For a fresh install let mikan onboard create a new directory. Preserve any existing data and follow the 2.0 upgrade guide for an older installation.`,
+      );
+    return undefined;
+  }
+  function assertUnchanged() {
+    if (!open) throw new Error("Onboarding was already released");
+    existing?.assertUnchanged();
+    for (const dir of pinned) assertUnmoved(dir);
+  }
+  function release() {
     if (!open) return;
     open = false;
-    closeSync(lock);
-    assertUnmoved(state);
-    unlinkSync(lockPath);
-    closePinned(workspace ? [state, workspace] : [state]);
-  };
+    try {
+      lock?.release();
+    } finally {
+      existing?.close();
+      closePinned(pinned);
+    }
+  }
+  let state: PinnedDir;
+  let workspace: PinnedDir | undefined;
+  try {
+    const external = onboardingWorkspace(stateDir, workspaceDir) === "external";
+    if (legacyOfficeKeys && external && !lstatIfPresent(stateDir)) workspace = newWorkspace();
+    const createdState = createExclusiveDir(stateDir);
+    if (!createdState && workspace)
+      throw Error(
+        `Another installation created ${stateDir}; check both directories before retrying`,
+      );
+    if (!createdState && legacyOfficeKeys)
+      existing = assertStateMigrated(stateDir, workspaceDir, legacyOfficeKeys);
+    state = pin(stateDir);
+    assertUnchanged();
+    lock = lockOnboarding(state);
+    writeFileSync(lock.fd, `${process.pid}\n`);
+    if (createdState && !workspace) workspace = newWorkspace();
+    assertUnchanged();
+  } catch (error) {
+    release();
+    throw error;
+  }
   return Object.freeze({
+    assertUnchanged,
     recordFreshBaseline() {
-      if (!open) throw new Error("Onboarding was already released");
+      assertUnchanged();
       if (!workspace) return;
       const installation = randomUUID();
       const appliedAt = new Date().toISOString();

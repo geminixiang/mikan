@@ -52,12 +52,10 @@ import { Aside, Card, CardGrid, Steps } from "@astrojs/starlight/components";
 ecosystem file は supervision 専用です：process 名、restart policy、graceful-shutdown timeout、
 `mikan.env` の loader、そして `args` の sandbox mode（flag の一覧は `mikan --help` を実行して
 ください）。挙動（model、sandbox limits、reply modes）は `~/.mikan/settings.json` に残ります。
-working-directory 引数は任意です。指定しない場合、mikan は `~/.mikan/workspace` を使用し、
-初回起動時に作成します。
 
-相対 workspace paths は PM2 の current working directory から解決されます。絶対 paths を使うと、service の移行や reboot 後に別の workspace を暗黙に開くことを防げます。
+新規インストールでは `mikan onboard` がワークスペース（既定は `~/.mikan/workspace`）を作成します。別のパスを指定した場合は、表示される起動コマンドと新しく生成される PM2 設定の両方に絶対パスが入ります。既存の PM2 設定を使う場合は `args` を確認してください。1.8.x からの移行では、移行済みのワークスペースを引き続き使います。
 
-新規の 2.0 インストールでは `mikan onboard` が作成した `~/.mikan/workspace` を使ってください。1.8.x から移行するときは、マイグレーション済みの workspace を引き続き使います。
+相対パスは PM2 の現在の作業ディレクトリを基準に解決されます。移行や再起動の後も同じワークスペースを開けるよう、絶対パスを使ってください。
 
 ## アップグレード
 

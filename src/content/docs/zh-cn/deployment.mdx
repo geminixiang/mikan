@@ -49,12 +49,11 @@ import { Aside, Card, CardGrid, Steps } from "@astrojs/starlight/components";
 
 ecosystem 文件仅用于进程监管：进程名称、重启策略、优雅关闭超时、`mikan.env` 加载器，以及
 `args` 中的沙箱模式（运行 `mikan --help` 查看参数参考）。行为（模型、沙箱限制、回复模式）仍保留在
-`~/.mikan/settings.json` 中。工作目录参数是可选的；不提供时 mikan 会使用 `~/.mikan/workspace`
-并在首次启动时创建它。
+`~/.mikan/settings.json` 中。
+
+全新安装时，`mikan onboard` 会创建工作区（默认为 `~/.mikan/workspace`）。如果指定其他路径，向导显示的启动命令和新生成的 PM2 配置都会包含该绝对路径。若沿用已有的 PM2 配置，请自行检查 `args`。从 1.8.x 升级时，继续使用已迁移的工作区。
 
 相对工作区路径从 PM2 的当前工作目录解析。绝对路径可避免服务迁移或重启后无意中打开其他工作区。
-
-全新安装 2.0 时，使用 `mikan onboard` 创建的 `~/.mikan/workspace`。从 1.8.x 升级时，继续使用已迁移的工作区。
 
 ## 升级
 

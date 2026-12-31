@@ -126,12 +126,12 @@ export function readOfficeSchedules(
     throw error;
   }
 }
-export function scheduleDirectory(eventsDir: string, rootIdentity: string) {
-  return recordsIn(pinEventDirectory(eventsDir, rootIdentity));
+export function scheduleDirectory(eventsDir: string, rootIdentity: string, maxBytes?: number) {
+  return recordsIn(pinEventDirectory(eventsDir, rootIdentity), maxBytes);
 }
-function recordsIn(enter: ReturnType<typeof pinEventDirectory>) {
+function recordsIn(enter: ReturnType<typeof pinEventDirectory>, maxBytes?: number) {
   function read(name: string) {
-    return bindFile(enter, name);
+    return bindFile(enter, name, maxBytes);
   }
   return {
     read,
@@ -257,7 +257,11 @@ export function bindSchedulePublication(
     };
 }
 
-function bindFile(under: ReturnType<typeof pinEventDirectory>, filename: string) {
+function bindFile(
+  under: ReturnType<typeof pinEventDirectory>,
+  filename: string,
+  maxBytes?: number,
+) {
   if (basename(filename) !== filename || !filename.endsWith(".json"))
     throw new Error("Invalid event filename");
   const enter = <T>(consume: (file: string) => T) => under((dir) => consume(join(dir, filename)));
@@ -268,6 +272,7 @@ function bindFile(under: ReturnType<typeof pinEventDirectory>, filename: string)
         throw new UnsafeScheduleRecord(
           `mode ${(before.mode & 0o7777n).toString(8)}, uid ${before.uid}, links ${before.nlink}`,
         );
+      if (maxBytes !== undefined && before.size > maxBytes) throw Error("Oversized input");
       const content = readFileSync(fd, "utf8");
       const identity = disk.fileVersion(before);
       const matches = (path: string) =>
@@ -305,6 +310,11 @@ function enterOfficeState(stateDir: string, identity: string, key: OfficeKey) {
   return enterRegisteredDirectory(
     (consume) => underDirectory(stateDir, identity, consume),
     officeStateSubRoot(key).split("/"),
+  );
+}
+export function copyRunJournal(stateDir: string, identity: string, target: string) {
+  return underDirectory(stateDir, identity, (root) =>
+    copyStableSqlite(join(root, "run-journal.sqlite"), target),
   );
 }
 export function copyRegisteredSessions(

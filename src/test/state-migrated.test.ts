@@ -12,10 +12,22 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { assertStateMigrated, beginOnboarding } from "../env-manifest.js";
 import { listRegisteredOffices, officeKey } from "../office/index.js";
 import { createWorkspace } from "./workspace-fixture.js";
+
+const beforeMkdir = vi.hoisted(() => vi.fn<(path: unknown) => void>());
+vi.mock("node:fs", async (original) => {
+  const fs = await original<typeof import("node:fs")>();
+  return {
+    ...fs,
+    mkdirSync(...args: Parameters<typeof fs.mkdirSync>) {
+      beforeMkdir(args[0]);
+      return fs.mkdirSync(...args);
+    },
+  };
+});
 
 const RELEASED = [
   "0001-office-layout",
@@ -35,6 +47,7 @@ const UPGRADE = "upgrade to 1.8.x, run `mikan migrate`, then follow UPGRADE-2.0.
 const roots: string[] = [];
 
 afterEach(() => {
+  beforeMkdir.mockReset();
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
@@ -305,6 +318,83 @@ describe("only a state directory this onboarding created gets the baseline", () 
 
     expect(existsSync(join(install.stateDir, "migrations.json"))).toBe(false);
     expect(() => admit(install)).toThrow(UPGRADE);
+  });
+
+  test("onboarding can still configure a migrated pair without rewriting its record", () => {
+    const { stateDir, workspace } = legacyInstall();
+    const record = join(stateDir, "migrations.json");
+    const before = readFileSync(record);
+    const setup = beginOnboarding(stateDir, workspace, () => []);
+    setup.recordFreshBaseline();
+    setup.release();
+    expect(readFileSync(record)).toEqual(before);
+    expect(readdirSync(workspace)).toEqual([]);
+  });
+
+  test("a concurrent first run cannot acquire the lock after mkdir and before initialization", () => {
+    const { stateDir, workspace } = paths();
+    mkdirSync(stateDir, { mode: 0o700 });
+    expect(() => beginOnboarding(stateDir, workspace, () => [])).toThrow(UPGRADE);
+    expect(readdirSync(stateDir)).toEqual([]);
+  });
+
+  test("onboarding rejects an unmarked pair with no matching registered conversations", () => {
+    const { stateDir } = legacyInstallWithConversation("C123");
+    const { workspace } = legacyInstallWithConversation("C456");
+    expect(() =>
+      beginOnboarding(stateDir, workspace, () => listRegisteredOffices(stateDir).map(officeKey)),
+    ).toThrow(/does not belong/);
+    expect(existsSync(join(stateDir, ".onboarding.lock"))).toBe(false);
+  });
+
+  test.each(["EACCES", "competing directory"])(
+    "a custom workspace failure leaves state available for retry: %s",
+    async (cause) => {
+      const install = paths();
+      const work = join(tempRoot(), "work");
+      const fs = await vi.importActual<typeof import("node:fs")>("node:fs");
+      beforeMkdir.mockImplementation((path) => {
+        if (path !== work) return;
+        if (cause === "EACCES") throw Object.assign(Error("EACCES"), { code: "EACCES" });
+        fs.mkdirSync(work, { mode: 0o700 });
+        writeFileSync(join(work, "keep"), "existing");
+      });
+      expect(() => beginOnboarding(install.stateDir, work, () => [])).toThrow(
+        /EACCES|already exists/,
+      );
+      if (cause !== "EACCES") expect(readdirSync(work)).toEqual(["keep"]);
+      expect(existsSync(install.stateDir)).toBe(false);
+      const retry = beginOnboarding(install.stateDir, install.workspace, () => []);
+      retry.recordFreshBaseline();
+      retry.release();
+      admit(install).close();
+    },
+  );
+
+  test("concurrent wizards with different workspaces leave the losing directory untouched", () => {
+    const winner = paths();
+    const other = join(tempRoot(), "custom");
+    beforeMkdir.mockImplementation((path) => {
+      if (path !== winner.stateDir) return;
+      beforeMkdir.mockReset();
+      freshInstallAt(winner);
+    });
+    expect(() => beginOnboarding(winner.stateDir, other, () => [])).toThrow(/Another installation/);
+    expect(readdirSync(other)).toEqual([]);
+    admit(winner).close();
+    expect(() => admit({ stateDir: winner.stateDir, workspace: other })).toThrow(/does not belong/);
+  });
+
+  test("a replaced state cannot acquire the validated installation's lock", () => {
+    const { stateDir, workspace } = legacyInstall();
+    expect(() =>
+      beginOnboarding(stateDir, workspace, () => {
+        renameSync(stateDir, stateDir + "-old");
+        mkdirSync(stateDir, { mode: 0o700 });
+        return [];
+      }),
+    ).toThrow(/replaced|removed/);
+    expect(readdirSync(stateDir)).toEqual([]);
   });
 
   test("a second onboarding of the same directory is refused while the first runs", () => {

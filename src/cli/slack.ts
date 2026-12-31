@@ -1,3 +1,4 @@
+import { accessSync, constants, statSync } from "node:fs";
 import * as prompts from "@clack/prompts";
 import {
   readSlackAppCustomization,
@@ -42,7 +43,21 @@ async function readSecretLine(message: string): Promise<string> {
   );
 }
 
+function canSaveSlackSettings(stateDir: string): boolean {
+  try {
+    if (statSync(stateDir).isDirectory()) {
+      accessSync(stateDir, constants.W_OK | constants.X_OK);
+      return true;
+    }
+  } catch {}
+  console.error(
+    `Cannot write Slack settings in ${stateDir}. For a new installation, run mikan onboard first. Otherwise check the daemon user and directory permissions.`,
+  );
+  return false;
+}
+
 async function storeToken(deps: SlackCommandDeps): Promise<number> {
+  if (!canSaveSlackSettings(deps.stateDir)) return 1;
   const refreshToken = (await deps.readSecret(REFRESH_TOKEN_PROMPT)).trim();
   if (!refreshToken) {
     console.error("No refresh token given; nothing was stored.");
@@ -61,6 +76,7 @@ async function storeToken(deps: SlackCommandDeps): Promise<number> {
 }
 
 function setDisplay(stateDir: string, options: SetOptions): number {
+  if (!canSaveSlackSettings(stateDir)) return 1;
   const current = readSlackAppCustomization(stateDir);
   const next: SlackAppCustomization = {
     ...current,

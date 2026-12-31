@@ -49,12 +49,11 @@ import { Aside, Card, CardGrid, Steps } from "@astrojs/starlight/components";
 
 這個 ecosystem file 只負責 supervision：process 名稱、restart policy、graceful-shutdown timeout、
 `mikan.env` loader，以及 `args` 裡的 sandbox 模式（執行 `mikan --help` 查看旗標參考）。行為
-（model、sandbox 限制、reply mode）仍留在 `~/.mikan/settings.json`。working-directory 引數是選用的；
-若省略，mikan 會使用 `~/.mikan/workspace`，並在首次啟動時建立它。
+（model、sandbox 限制、reply mode）仍留在 `~/.mikan/settings.json`。
+
+全新安裝時，`mikan onboard` 會建立工作區（預設為 `~/.mikan/workspace`）。如果指定其他路徑，精靈顯示的啟動指令和新產生的 PM2 設定都會包含該絕對路徑。若沿用既有的 PM2 設定，請自行檢查 `args`。從 1.8.x 升級時，繼續使用已遷移的工作區。
 
 相對 workspace 路徑會從 PM2 的 current working directory 解析。使用絕對路徑可避免服務移轉或重開機後，無聲地開啟另一個 workspace。
-
-全新安裝 2.0 時，使用 `mikan onboard` 建立的 `~/.mikan/workspace`。從 1.8.x 升級時，繼續使用已遷移的 workspace。
 
 ## 升級
 

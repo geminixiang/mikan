@@ -50,7 +50,9 @@ The published `mikan-sandbox` image is a tool runtime, not a standalone mikan se
 
 The ecosystem file is supervision-only: process name, restart policy, graceful-shutdown timeout,
 the `mikan.env` loader, and the sandbox mode in `args` (run `mikan --help` for the flag
-reference). Behavior (model, sandbox limits, reply modes) stays in `~/.mikan/settings.json`. Use the workspace created by `mikan onboard` (`~/.mikan/workspace`) on new 2.0 installs. For an upgraded 1.8.x install, preserve the workspace that was migrated.
+reference). Behavior (model, sandbox limits, reply modes) stays in `~/.mikan/settings.json`.
+
+On a fresh install, `mikan onboard` creates the workspace (default `~/.mikan/workspace`). If you specify another path, the printed start command and newly generated PM2 file include its absolute path. Check `args` yourself if you keep an existing PM2 file. For a 1.8.x upgrade, preserve the migrated workspace.
 
 Relative workspace paths are resolved from PM2's current working directory. Absolute paths avoid silently opening a different workspace after service migration or reboot.
 

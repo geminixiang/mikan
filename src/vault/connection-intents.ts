@@ -32,8 +32,12 @@ const intentSchema = Type.Object(
   { additionalProperties: false },
 );
 export function readIntent(body: string) {
-  const intent: unknown = JSON.parse(body);
-  return Value.Check(intentSchema, intent) ? intent : undefined;
+  try {
+    const intent: unknown = JSON.parse(body);
+    return Value.Check(intentSchema, intent) ? intent : undefined;
+  } catch {
+    return undefined;
+  }
 }
 interface Options extends ConnectorEndpoint, SignedStore {
   clock(): number;

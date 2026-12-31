@@ -8,6 +8,7 @@ import {
   pinOperatorInstallation,
   readEnv,
 } from "../env-manifest.js";
+import { listRegisteredOffices, officeKey } from "../office/index.js";
 import { operatorInstallation } from "../office/operator-view.js";
 import { ensureSecureStateDir } from "./state-files.js";
 import { errorMessage } from "../unknown-values.js";
@@ -18,7 +19,7 @@ import {
   pinGlobalSettings,
 } from "../settings/index.js";
 import type { OnboardLlmChoice, SettingsStore } from "../settings/types.js";
-import { atomicWritePrivateFile } from "../file-guards.js";
+import { assertStateDirOutsideWorkspace, atomicWritePrivateFile } from "../file-guards.js";
 import {
   MINIMAL_SANDBOX_IMAGE,
   PM2_ECOSYSTEM_FILENAME,
@@ -262,7 +263,7 @@ export async function runOnboardWizard(
   settings: SettingsStore,
   inspect: InspectOperatorSettings,
   io: OnboardIo,
-  paths?: { envFilePath?: string },
+  paths?: { envFilePath?: string; workspace?: string },
   deps: { slackApps?: SlackAppApi } = {},
 ): Promise<number> {
   const existingSettings = inspect();
@@ -289,7 +290,7 @@ export async function runOnboardWizard(
     const envFilePath = paths?.envFilePath ?? join(stateDir, "mikan.env");
     if (modelsJson && existsSync(modelsPath)) {
       io.print(
-        `models.json already exists at ${modelsPath}. Add the provider manually before retrying; nothing was written.`,
+        `models.json already exists at ${modelsPath}. Add the provider manually before retrying; no settings or credentials were saved.`,
       );
       return 1;
     }
@@ -297,7 +298,7 @@ export async function runOnboardWizard(
       `Review settings\nProvider: ${llm.provider}\nModel: ${llm.model}\nSandbox: ${sandboxSpec}\nSettings: ${settingsPath}\nCredentials: ${envFilePath}${modelsJson ? `\nModels: ${modelsPath}` : ""}\nSecrets are hidden.`,
     );
     if (!(await io.confirm("Save these settings?"))) {
-      io.print("Onboarding cancelled; nothing was written.");
+      io.print("Onboarding cancelled; no settings or credentials were saved.");
       return 1;
     }
 
@@ -328,11 +329,12 @@ export async function runOnboardWizard(
     if (existsSync(ecosystemPath)) {
       io.print(`Kept existing ${ecosystemPath}`);
     } else {
-      atomicWritePrivateFile(ecosystemPath, renderPm2Ecosystem(sandboxSpec));
+      atomicWritePrivateFile(ecosystemPath, renderPm2Ecosystem(sandboxSpec, paths?.workspace));
       io.print(`Wrote ${ecosystemPath}`);
     }
     io.print("Start mikan now or after a restart:");
-    io.print(`  mikan --env-file ~/.mikan/mikan.env --sandbox=${sandboxSpec}`);
+    const workspaceArg = paths?.workspace ? ` '${paths.workspace.replaceAll("'", "'\\''")}'` : "";
+    io.print(`  mikan --env-file ~/.mikan/mikan.env --sandbox=${sandboxSpec}${workspaceArg}`);
     io.print("Wait for the workspace check and bot startup, then send the bot a DM.");
     saved = true;
     return 0;
@@ -361,6 +363,7 @@ async function discardSlackApp(
 export async function runOnboardCommand(
   settings: SettingsStore,
   inspect: InspectOperatorSettings,
+  workspace?: string,
 ): Promise<number> {
   const { stateDir } = settings;
   inspect();
@@ -368,14 +371,14 @@ export async function runOnboardCommand(
     const settingsPath = createGlobalSettingsFile(settings);
     console.log(`Created global settings at ${settingsPath}`);
     console.log(
-      `Review the file, then start mikan (workspace defaults to ${join(stateDir, "workspace")}).`,
+      `Review the file, then start mikan with workspace ${workspace ?? join(stateDir, "workspace")}.`,
     );
     return 0;
   }
   prompts.intro("Mikan setup · arrows to choose · Esc / Ctrl+C to cancel");
   const io = terminalIo();
   try {
-    const code = await runOnboardWizard(settings, inspect, io);
+    const code = await runOnboardWizard(settings, inspect, io, { workspace });
     prompts.outro(code === 0 ? "Setup complete" : "Setup not saved");
     return code;
   } catch (err) {
@@ -391,20 +394,29 @@ export async function runOnboardCommand(
 
 export async function onboardInstallation(stateDir: string, workingDir: string): Promise<number> {
   try {
-    const onboarding = beginOnboarding(stateDir, workingDir);
+    assertStateDirOutsideWorkspace(stateDir, workingDir);
+    const onboarding = beginOnboarding(stateDir, workingDir, () =>
+      listRegisteredOffices(stateDir).map(officeKey),
+    );
     try {
+      onboarding.recordFreshBaseline();
       ensureSecureStateDir(stateDir);
       const root = operatorInstallation(stateDir, pinOperatorInstallation);
       const settings = pinGlobalSettings(stateDir);
-      let code: number;
       try {
-        code = await runOnboardCommand(settings, root.inspectSettings);
+        const workspace = workingDir === join(stateDir, "workspace") ? undefined : workingDir;
+        return await runOnboardCommand(
+          settings,
+          () => {
+            onboarding.assertUnchanged();
+            return root.inspectSettings();
+          },
+          workspace,
+        );
       } finally {
         settings.close();
         root.close();
       }
-      if (code === 0) onboarding.recordFreshBaseline();
-      return code;
     } finally {
       onboarding.release();
     }

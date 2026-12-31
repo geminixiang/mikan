@@ -12,7 +12,7 @@ Reserve exact OC service ID `google_cloud` for dedicated scoped access ([approve
 
 ## Compatibility
 
-Other service IDs, OAuth clients, localhost services, and settings are unchanged. A pending login or outstanding account confirmation still pauses owner MCP, including for Cloud. An expired, previously confirmed Cloud account does not block Sentry.
+Other service IDs, OAuth clients, localhost services, and settings are unchanged. An active login or outstanding account confirmation still pauses owner MCP, including for Cloud. [Ended login attempts](0057-owner-mcp-account-binding.md) do not activate Cloud or indefinitely block other services. An expired, previously confirmed Cloud account does not block Sentry.
 
 ## Migration
 

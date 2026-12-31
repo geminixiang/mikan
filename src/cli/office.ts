@@ -57,7 +57,7 @@ export async function runOfficeCommand(
   const { subcommand, run } = cliProgram("mikan office", "Inspect conversation offices");
   subcommand(
     "preflight <workspace>",
-    "Check an offline 1.8 workspace for guest path and chat cutover risks without running Git",
+    "Check offline workspace paths, chat cutover and schedule restore risks without running Git",
     (workspace: string) => reportPreflight(view, workspace),
   );
   subcommand("list", "List each registered office key with its platform and conversation id", () =>
@@ -127,8 +127,16 @@ async function reportPreflight(view: ReturnType<typeof operatorOffices>, workspa
   const issues = await view.preflight(workspace);
   for (const issue of issues) console.log(JSON.stringify(issue));
   console.log(
-    `${issues.length} findings. Limited scan: office logs, memory, top-level skills and scratch checkouts. Review other scripts and scheduled paths separately.`,
+    `${issues.length} ${issues.length === 1 ? "finding" : "findings"}. Limited scan: office logs, memory, top-level skills, scratch checkouts and schedule restore risks. Review other scripts and scheduled paths separately.`,
   );
+  if (issues.some(({ reason }) => reason === "personal-schedule-unmatched"))
+    console.log(
+      "Personal timers no longer match their files and will not fire as registered. Check for replacements and reconcile with their owners before recreating any.",
+    );
+  if (issues.some(({ reason }) => reason === "schedule-replay-risk"))
+    console.log(
+      "Pending office reminders may run twice. Reconcile their delivery and external effects before restarting.",
+    );
   return issues.length ? 1 : 0;
 }
 async function reportSchedules(view: ReturnType<typeof operatorOffices>, key?: string) {

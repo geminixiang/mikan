@@ -1468,6 +1468,7 @@ test.each(["unlinked", "linked", "recovery", "job"])(
             ),
           personalContext: (run, tools) =>
             cloudContext(run, journal, tools, {
+              cloudDownloads: true,
               cloudAccount,
               loginState: (_, service) =>
                 service === "github" && done.mock.calls.length ? "linked" : "not linked",
@@ -1544,6 +1545,7 @@ test.each(["unlinked", "linked", "recovery", "job"])(
       const tools = getCurrentTools(child.messages);
       const prompt = getCurrentSystemPrompt(child.messages);
       expect(input).toContain(job ? "inventory" : request);
+      if (job) expect(input).toContain("[JOB]");
       if (!job) expect(githubCurrent).toHaveBeenCalledWith("fixture", "U1", "D1", "confirmed");
       const names = tools.map((t) => t.name);
       expect(names).not.toContain("request_github_login");
@@ -1662,6 +1664,7 @@ test("Pi shows current Cloud capabilities before acting and limits lookup to the
   workspace.office(createOfficeAddress("slack", "D1")).ensure();
   workspace.office(createOfficeAddress("slack", "D2")).ensure();
   let cloudReads = false;
+  let cloudDownloads = true;
   const slack = await personalSlack();
   const journal = startTurnJournal(
     join(stateDir, "lookup.sqlite"),
@@ -1701,6 +1704,7 @@ test("Pi shows current Cloud capabilities before acting and limits lookup to the
       runnerFactory: localRunnerFactory(workspace, models),
       personalContext: (run, tools) =>
         cloudContext(run, journal, tools, {
+          cloudDownloads,
           cloudAccount,
           loginState: () => (linked && run.conversationId === "D1" ? "linked" : "not linked"),
         }),
@@ -1782,6 +1786,18 @@ test("Pi shows current Cloud capabilities before acting and limits lookup to the
     expect(second.currentStatus).toContain("gcloud");
     expect(second.currentStatus).toContain("list_connections");
     expect(second).not.toHaveProperty(tool);
+    expect(second.request_login).not.toContain("google_cloud for gcloud");
+    expect(second.currentStatus).toContain("Artifact Registry only");
+    expect(second.currentStatus).toContain("uv and npm");
+    expect(second.currentStatus).toContain("Cloud Logging");
+    expect(second.currentStatus).toContain("Cloud Run");
+    expect(second.currentStatus).toContain("search_actions");
+    expect(second.currentStatus).not.toContain("describe_gar_repository");
+    cloudDownloads = false;
+    const restricted = await beforeAction("100.25");
+    expect(restricted.currentStatus).toContain("package relay unavailable");
+    expect(restricted.currentStatus).not.toContain("call request_login with service=google_cloud");
+    cloudDownloads = true;
     const sibling = await beforeAction("100.3", "D2");
     expect(sibling.currentStatus).toContain("GitHub: not linked");
     expect(sibling.currentStatus).toContain("no confirmed link");
@@ -1795,6 +1811,7 @@ test("Pi shows current Cloud capabilities before acting and limits lookup to the
     expect(readOnly).not.toHaveProperty("request_login");
     expect(readOnly.currentStatus).toContain("Google Cloud: linked");
     expect(readOnly).not.toHaveProperty("propose_install");
+    expect(readOnly.currentStatus).toContain("describe_gar_repository");
     expect(readOnly[tool]).toContain("does not grant package access");
     expect(readOnly[tool]).toContain("not required for installation");
     faux.setResponses([ask, answer]);

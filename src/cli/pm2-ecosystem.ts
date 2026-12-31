@@ -2,7 +2,8 @@ export const MINIMAL_SANDBOX_IMAGE = "debian:trixie-slim";
 
 export const PM2_ECOSYSTEM_FILENAME = "ecosystem.config.cjs";
 
-export function renderPm2Ecosystem(sandboxSpec: string): string {
+export function renderPm2Ecosystem(sandboxSpec: string, workspace?: string): string {
+  const sandbox = `--sandbox=${sandboxSpec}`;
   return `const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -39,7 +40,7 @@ module.exports = {
       name: "mikan",
       script: "mikan",
 
-      args: ${JSON.stringify(`--sandbox=${sandboxSpec}`)},
+      args: ${JSON.stringify(workspace ? [sandbox, workspace] : sandbox)},
 
       env: loadEnvFile(path.join(os.homedir(), ".mikan", "mikan.env")),
 

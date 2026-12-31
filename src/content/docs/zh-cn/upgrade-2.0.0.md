@@ -13,6 +13,8 @@ description: 选择旧版迁移、主机历史切换与回滚流程。
 - **1.8.x**：使用原来的 1.8.x 程序完成[状态迁移](/upgrade-2.0.0/#0-finish-state-migrations-on-18x)。2.0 没有 `mikan migrate`。
 - **2.0 beta.5**：不要执行 1.8.x 迁移。先对配套副本执行 [Office 预检](/upgrade-2.0.0/#read-only-path-preflight)。预检不移动文件。
 
+启动还原副本前，在已停止的原环境及副本上分别运行 `mikan office preflight`。`personal-schedule-unmatched` 表示复制后文件与登记不符，个人任务不会按原登记触发；`schedule-replay-risk` 表示待处理通知和复制的文件可能导致重复执行。请与原用户核对目标、投递及外部操作结果，切换时只由本人在私信重新建立缺失的未来任务。不要重试结果未知的操作。已删除的文件和已接受的通知需另行核对。
+
 如果 1.8.x 迁移中断，请单独保留迁移失败的副本，恢复迁移前的配套备份，并在重试前核对和处理已发生的外部影响。已发布的 `0015-host-owned-office-state` 步骤中，如果 `auto-reply.jev` 和 `auto-reply` 同时存在，删除 `auto-reply.jev` 后中断，重试可能在没有提示的情况下将 Slack 自动回复模式从 `jev` 改为 `on`。
 
 如果主工作树和链接工作树都已移动，请只在采用新布局的隔离容器内用副本测试，并显式传入两个已核实的路径：`git -C /workspace/scratch/main worktree repair /workspace/scratch/task`。如果链接工作树缺少 `.git` 指针，先与配套备份核对，不要凭预检结果猜测并重建指针。

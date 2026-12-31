@@ -129,6 +129,7 @@ function noticeTransports(journal: NoticeJournal) {
 interface NoticeExecution {
   actual: RegisteredDestination;
   facts: NoticeRegistration;
+  route: NoticeRoute;
   execute: ExecuteNotice;
   scheduledTools?: ScheduledTools;
 }
@@ -145,13 +146,14 @@ async function recordScheduledAnswer(
   );
 }
 async function executeAdmitted(
-  { actual, facts, execute, scheduledTools }: NoticeExecution,
+  { actual, facts, route, execute, scheduledTools }: NoticeExecution,
   enter: EnterOffice,
   target: NoticeTarget,
   requestId: string,
   text: string,
 ) {
-  const { address, kind, occurrence, sessionKey, thread } = facts;
+  const { address, sessionKey, thread } = route;
+  const { kind, occurrence } = facts;
   const request = { address, sessionKey, requestId, text };
   let live = true;
   try {
@@ -182,12 +184,11 @@ async function executeAdmitted(
     live = false;
   }
 }
-function noticeRoute({ address, kind, sessionKey, thread }: NoticeRegistration): NoticeRoute {
+function noticeRoute({ address, sessionKey, thread }: NoticeRegistration): NoticeRoute {
   assertSessionKeyBelongsToConversation(sessionKey, address.conversationId);
-  const parentMessageId =
-    kind === "scheduled" && address.platform === "discord" && !thread
-      ? platformThreadOf(sessionKey)
-      : undefined;
+  const suffix = platformThreadOf(sessionKey);
+  const parentMessageId = address.platform === "discord" && !thread ? suffix : undefined;
+  if (address.platform === "telegram" && suffix?.startsWith("topic-")) thread = suffix;
   return Object.freeze({ address, sessionKey, thread, parentMessageId });
 }
 
@@ -205,14 +206,14 @@ export function noticeTransportRegistry(
       return (actual: RegisteredDestination): Deliver => {
         const facts = lookup(actual);
         if (!facts) return async () => "closed";
-        return bindRegisteredNotice({ actual, facts, execute, scheduledTools });
+        const route = noticeRoute(facts);
+        return bindRegisteredNotice({ actual, facts, route, execute, scheduledTools });
       };
     },
   };
   function bindRegisteredNotice(options: NoticeExecution): Deliver {
-    const { actual, facts } = options;
+    const { actual, facts, route } = options;
     const { address, kind, sessionKey } = facts;
-    const route = noticeRoute(facts);
     const target = bindTarget(actual, route);
     const requestId = noticeId(facts);
     function fail(message: string, error: unknown): never {

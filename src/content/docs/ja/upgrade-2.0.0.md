@@ -13,6 +13,8 @@ Workspace または Sentry を使う場合は、[OpenConnector の全ワーカ�
 - **1.8.x** では元の 1.8.x バイナリで[状態の移行](/upgrade-2.0.0/#0-finish-state-migrations-on-18x)を完了します。2.0 に `mikan migrate` はありません。
 - **2.0 beta.5** には 1.8.x の移行を適用しません。一組のバックアップのコピーに対して [Office の事前確認](/upgrade-2.0.0/#read-only-path-preflight)を実行します。ファイルは移動しません。
 
+復元先の起動前に、停止した元の環境と復元先の両方で `mikan office preflight` を実行してください。`personal-schedule-unmatched` はコピーしたファイルと登録の不一致で個人用の予約が発火しない状態、`schedule-replay-risk` は保留中の通知とコピーが重複実行される危険を示します。所有者と送信先、配信結果、外部での処理を照合し、見つからない将来の予定だけを本人の DM で再登録してください。結果不明の操作は繰り返さないでください。削除済みファイルや受付済み通知は別途確認してください。
+
 1.8.x の移行が途中で止まった場合は、失敗したデータを別に保存して移行前の一組のバックアップを復元し、外部に生じた影響を確認・調整してから再試行します。公開済みの手順 `0015-host-owned-office-state` で `auto-reply.jev` と `auto-reply` が両方あるとき、`auto-reply.jev` の削除後に中断すると、再試行で Slack の自動応答設定が通知なく `jev` から `on` に変わることがあります。
 
 メインとリンク先の作業ツリーが両方とも移動した場合は、隔離した新レイアウトのゲスト内でコピーを使い、確認済みの両方のパスを `git -C /workspace/scratch/main worktree repair /workspace/scratch/task` のように明示します。リンク先の `.git` が欠けている場合は、推測で作り直さず、修復する前に対応するバックアップと照合してください。

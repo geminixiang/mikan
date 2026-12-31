@@ -13,6 +13,33 @@ const storedNotice = Type.Object({
   thread: Type.Union([Type.String(), Type.Null()]),
   occurrence: Type.String(),
 });
+const confirmationSchema = Type.Object({
+  destination: Type.Object({
+    platform: Type.String(),
+    installation: Type.String(),
+    office: Type.String(),
+    peer: Type.String(),
+    thread: Type.Union([Type.String(), Type.Null()]),
+    occurrence: Type.String(),
+    githubWork: Type.Optional(Type.String()),
+    proactive: Type.Optional(Type.Boolean()),
+  }),
+  binding: Type.Tuple([Type.String(), Type.String(), Type.String(), Type.String()]),
+  until: Type.Number(),
+  identity: Type.Optional(Type.String()),
+  garComputer: Type.Optional(Type.String()),
+  message: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+});
+
+export function readConfirmation(body: string) {
+  try {
+    const data: unknown = JSON.parse(body);
+    return Value.Check(confirmationSchema, data) ? data : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 interface Options {
   db: DatabaseSync;
   current(): boolean;
@@ -23,17 +50,23 @@ interface Options {
   ): { scope: string; family: string; body: string } | undefined;
   marker: GrantMarker;
 }
+export function confirmationLabel(
+  service: string,
+  identity: string | undefined,
+  principal: unknown,
+) {
+  if (service === "sentry" && typeof principal === "string" && /^[0-9]{1,32}$/.test(principal))
+    return `Sentry user ID ${principal}`;
+  return identity;
+}
+
 function loginApprovals({ db, current, clock, generation, marker }: Options) {
   function confirmation(version: string) {
     if (!current()) return;
     const prior = generation(version, "confirmation");
     if (!prior) return;
-    const data: {
-      destination: NoticeDestination;
-      identity?: string;
-      message?: string | null;
-      until: number;
-    } = JSON.parse(prior.body);
+    const data = readConfirmation(prior.body);
+    if (!data) return;
     const { destination } = data;
     if (
       destination.platform !== "slack" ||
@@ -67,7 +100,7 @@ function loginApprovals({ db, current, clock, generation, marker }: Options) {
       return result.changes === 1;
     }
     return {
-      account: data.identity,
+      account: confirmationLabel(service, data.identity, data.binding[3]),
       version,
       service,
       claim: () => data.message === undefined && record(null),

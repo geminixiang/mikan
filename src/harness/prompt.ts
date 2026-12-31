@@ -11,6 +11,7 @@ import type { BuildSystemPromptOptions, ScratchListing } from "./types.js";
 
 import { pinDirectoryNoFollow, readTextFileNoFollowIfExists } from "../file-guards.js";
 import * as log from "../log.js";
+import { isJobRunId } from "../events/jobs.js";
 import { eventRunName, isEventRunId } from "../events/index.js";
 
 const SCRATCH_LISTING_LIMIT = 30;
@@ -56,7 +57,11 @@ export async function buildPromptPayload(message: ConversationMessage): Promise<
 }> {
   let userMessage = formatHistoryLine({
     date: new Date(),
-    userName: isEventRunId(message.id) ? "EVENT" : message.userName,
+    userName: isEventRunId(message.id)
+      ? "EVENT"
+      : isJobRunId(message.id)
+        ? "JOB"
+        : message.userName,
     threadTs: message.threadTs,
     text: message.text,
   });
@@ -305,7 +310,7 @@ function buildAccessPrompt({
       );
     if (generic)
       lines.push(
-        "For other sign-ins, call `request_login` first, only for services listed by the tool.",
+        "For other requested sign-ins, call `request_login` first, only for service IDs allowed by its schema. The IDs in its description are examples, not an exhaustive list.",
       );
     lines.push(
       "Only say a button was sent if the tool confirms delivery. If sign-in is pending, stop and wait for confirmation. If already connected, continue.",
