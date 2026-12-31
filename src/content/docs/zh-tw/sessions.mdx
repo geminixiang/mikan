@@ -25,8 +25,10 @@ Session key 要嘛是單獨的 `conversationId`，要嘛是代表 scoped session
 | -------- | ------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
 | Slack    | top-level 與 DM：`channelId`；thread（包含 DM 中的 thread）：`channelId:threadTs`                                   | 私訊中的討論串也有自己的工作階段。                                          |
 | Discord  | DM 與 shared top-level：`channelId`；thread：`parentChannelId:threadChannelId`；reply：`channelId:repliedMessageId` | guild thread 以其 parent channel 加上該 thread 自己的 id 定址               |
-| Telegram | 私訊或群組頂層: `chatId`; 群組回覆: `chatId:repliedMessageId`; 論壇主題: `chatId:message_thread_id`                 | 群組回覆和論壇主題是同一個聊天室中的分支。                                  |
+| Telegram | 私訊或群組頂層: `chatId`; 群組回覆: `chatId:repliedMessageId`; 論壇主題: `chatId:topic-<message_thread_id>`         | 群組回覆和論壇主題是同一個聊天室中的分支。                                  |
 | GitHub   | `GH_<owner>_<repo>_<number>`                                                                                        | 一個 issue 或 pull request 就是一個扁平 session，包含 inline review threads |
+
+[Office 事件](/zh-tw/events/)沿用建立時所在工作階段的識別碼。以 `event-run-` 開頭的後綴代表過去的執行紀錄，不是平台討論串。
 
 ## Session key 與 office
 

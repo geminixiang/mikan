@@ -43,7 +43,7 @@ For session IDs, creation times and verified fork relationships run `mikan offic
 - **Web session viewer** — inspect the bound session and, where enabled, send a message without inheriting the link issuer’s personal accounts
 - **Persistent memory** — workspace-level and per-office `MEMORY.md`
 - **Skills** — add `SKILL.md` instructions and optional scripts under `skills/`
-- **Events** — the agent schedules one-shot or recurring runs with its `event` tool
+- **Events** — ask for an immediate follow-up, one-time reminder or recurring report in the [same conversation or thread](src/content/docs/events.md)
 - **Multi-provider** — any provider/model supported by `pi-ai`
 
 ## Quick Start

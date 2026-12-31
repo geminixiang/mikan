@@ -140,12 +140,68 @@ describe("OfficeEventStore", () => {
       writeFileSync(join(eventsDir, name), JSON.stringify(payload));
     expect((await store.read("edit.json")).payload.text).toBe("legacy");
     await expect(store.create("edit.json", payload)).rejects.toThrow(/already exists/);
-    await store.update("edit.json", { ...payload, text: "registered" });
+    await store.update("edit.json", { ...payload, thread: "1000.1", text: "registered" });
+    expect((await store.read("edit.json")).payload.thread).toBeUndefined();
     expect(existsSync(join(eventsDir, "edit.json"))).toBe(true);
     expect((await store.list()).map((r) => r.payload?.text)).toEqual(["registered", "legacy"]);
     await store.delete("keep.json");
     expect(existsSync(join(eventsDir, "keep.json"))).toBe(false);
     expect((await store.read("edit.json")).payload.text).toBe("registered");
+  });
+
+  test("a Discord reply stays a reply on disk and in live scheduling even when edited from a thread", async () => {
+    const scheduleRecord = vi.fn();
+    const store = new OfficeEventStore(office("discord", "123").eventFiles(), {
+      scheduleRecord,
+      cancelRecord() {},
+    });
+    const payload = {
+      type: "one-shot" as const,
+      at: future(),
+      platform: "discord",
+      conversationId: "123",
+      text: "first",
+    };
+    await store.create("reply.json", { ...payload, parentMessageId: "456" });
+    await store.update("reply.json", { ...payload, thread: "456", text: "second" });
+    const expected = { ...payload, parentMessageId: "456", text: "second" };
+    expect((await store.read("reply.json")).payload).toEqual(expected);
+    expect(scheduleRecord.mock.lastCall?.[0].payload).toEqual(expected);
+  });
+
+  test("unsafe destinations neither publish nor get overwritten as top-level events", async () => {
+    const own = office("slack", "C1");
+    const files = own.eventFiles();
+    const store = new OfficeEventStore(files);
+    const payload = { ...periodic("C1"), thread: "event-run-123-old" };
+    await expect(store.create("bad.json", payload)).rejects.toThrow();
+    const content = JSON.stringify(payload);
+    files.publish("bad.json", content);
+    await expect(store.update("bad.json", periodic("C1"))).rejects.toThrow();
+    expect(files.read("bad.json").content).toBe(content);
+  });
+
+  test.each([{ platform: "discord" }, { conversationId: "C2" }])(
+    "an update cannot adopt a thread from a misplaced record: %j",
+    async (foreign) => {
+      const files = office("slack", "C1").eventFiles();
+      const store = new OfficeEventStore(files);
+      const content = JSON.stringify({ ...periodic("C1"), thread: "1000.1", ...foreign });
+      files.publish("foreign.json", content);
+      await expect(store.update("foreign.json", periodic("C1"))).rejects.toThrow(/current office/);
+      expect(files.read("foreign.json").content).toBe(content);
+    },
+  );
+
+  test("a legacy record without a platform keeps the office's main session on update", async () => {
+    const files = office("slack", "C1").eventFiles();
+    const store = new OfficeEventStore(files);
+    files.publish(
+      "legacy.json",
+      JSON.stringify({ type: "immediate", conversationId: "C1", text: "old" }),
+    );
+    await store.update("legacy.json", { ...periodic("C1"), thread: "1000.1" });
+    expect((await store.read("legacy.json")).payload).toEqual(periodic("C1"));
   });
 
   test("the event tool cannot replace a Run schedule record", async () => {

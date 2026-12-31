@@ -14,7 +14,7 @@ description: 了解 mikan 的平台接入、conversation office、工作階段�
 
 ## 什麼會保留？
 
-每個 Office 有一個主要[工作階段](/zh-tw/sessions/)與一台持續使用的電腦。討論串共用檔案，不自動同步所有對話。只有經驗證的私訊討論串可以從已確認的回覆分支。非個人週期[通知](/zh-tw/events/)每次使用新的工作階段。`start_job` 在拋棄式容器中執行命令。GitHub 程式碼審查討論串沿用該 PR 的工作階段。
+每個 Office 有一個主要[工作階段](/zh-tw/sessions/)與一台持續使用的電腦。討論串共用檔案，不自動同步所有對話。只有經驗證的私訊討論串可以從已確認的回覆分支。[Office 事件](/zh-tw/events/)沿用建立時所在工作階段的歷史與佇列，不會繼承上一位發言者的權限。`start_job` 在拋棄式容器中執行命令。GitHub 程式碼審查討論串沿用該 PR 的工作階段。
 
 在已驗證身分的 Slack 私訊中，`uv` 和 `npm` 直接在存放專案的那台電腦上執行。連結 Google Cloud 以存取 [Artifact Registry](/zh-tw/sandbox/vault/#artifact-registry) 後，只要連結仍有效，這台電腦上的所有程序（包括建置掛鉤和背景程序）都能從管理員允許的套件庫讀取套件。Google OAuth 權杖不會傳給這台電腦。
 

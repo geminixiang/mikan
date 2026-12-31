@@ -37,7 +37,7 @@ import type { OfficeAddress, SavedAttachments } from "../office/types.js";
 import { officeInstallations } from "../office/installations.js";
 import { installSessionStorage } from "../sessions/session-store.js";
 import { createOfficeAddress, officeKey } from "../office/index.js";
-import { createRegistrationSource } from "../runtime/registered-notice.js";
+import { bindDestination, createRegistrationSource } from "../runtime/registered-notice.js";
 import type { BindNoticeTarget } from "../runtime/types.js";
 import { createConversationEvent } from "../runtime/conversation-input.js";
 import type { Workspace } from "../office/types.js";
@@ -316,6 +316,53 @@ test.each(["confirmed", "blank tail", "wrong chat", "lost reply"] as const)(
         expect(id).toBe(-123);
         expect(body.markdown).toBe(expected[index]);
       }
+    } finally {
+      await bot.stop();
+    }
+  },
+);
+
+test.each(["topic-42", "42", "wrong topic", "invalid"])(
+  "registered Telegram notices respect the session destination: %s",
+  async (mode) => {
+    const thread = mode === "wrong topic" ? "topic-42" : mode;
+    const sendRichMessage = vi.fn().mockImplementation(async () =>
+      makeMessage({
+        message_id: 99,
+        chat: groupChat(-123),
+        message_thread_id: mode === "wrong topic" ? 100 : 42,
+      }),
+    );
+    let bind!: BindNoticeTarget;
+    const bot = new TelegramMessagingBot(makeHandler(), {
+      token: "fixture",
+      client: new FakeTelegramClient({ sendRichMessage }),
+      installNoticeTarget: (target) => {
+        bind = target;
+      },
+    });
+    await bot.start();
+    try {
+      const route = {
+        address: createOfficeAddress("telegram", "-123"),
+        sessionKey: `-123:${thread}`,
+        thread,
+      };
+      const target = bindDestination(bind)(route)!;
+      const delivery = target.reply("report");
+      if (mode === "invalid" || mode === "wrong topic") {
+        await expect(delivery).rejects.toThrow();
+        expect(sendRichMessage).toHaveBeenCalledTimes(mode === "invalid" ? 0 : 1);
+        return;
+      }
+      expect(await delivery).toBe("99");
+      expect(sendRichMessage.mock.calls).toEqual([
+        [
+          -123,
+          { markdown: "report" },
+          mode === "42" ? { reply_parameters: { message_id: 42 } } : { message_thread_id: 42 },
+        ],
+      ]);
     } finally {
       await bot.stop();
     }
@@ -1361,6 +1408,37 @@ describe("TelegramMessagingBot stop handling", () => {
 
   afterEach(() => {
     if (existsSync(workingDir)) rmSync(workingDir, { recursive: true, force: true });
+  });
+
+  test("stop in a topic targets and acknowledges that session even while the group is running", async () => {
+    const handler = makeHandlerWithRunningKeys(["-123", "-123:topic-7"]);
+    const sendMessage = vi
+      .fn()
+      .mockResolvedValue(makeMessage({ chat: forum, message_id: 82, message_thread_id: 7 }));
+    const { bot, client } = await startBot(handler, workspace, { sendMessage });
+    vi.mocked(handler.handleStop).mockImplementation(async (_address, _key, _bot, reply) => {
+      if (typeof reply === "function") await reply("Stopping");
+    });
+    await client.deliverMessage(
+      makeMessage({
+        chat: forum,
+        is_topic_message: true,
+        message_thread_id: 7,
+        message_id: 81,
+        text: "stop",
+      }),
+    );
+    await bot.stop();
+    expect(handler.handleStop).toHaveBeenCalledWith(
+      officeOf("-123"),
+      "-123:topic-7",
+      bot,
+      expect.any(Function),
+    );
+    expect(sendMessage).toHaveBeenCalledWith("-123", "Stopping", {
+      message_thread_id: 7,
+      reply_parameters: { message_id: 81 },
+    });
   });
 
   test("bare stop in a group can stop the agent without an @mention", async () => {

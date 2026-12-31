@@ -35,6 +35,8 @@ export interface EventScheduleSink {
 interface EventPayloadBase {
   platform?: string;
   conversationId: string;
+  thread?: string;
+  parentMessageId?: string;
   conversationKind?: ConversationKind;
   userId?: string;
   text: string;
@@ -60,6 +62,8 @@ export type MikanEvent = EventPayload &
 export interface PeriodicEventInfo {
   platform: string;
   conversationId: string;
+  thread?: string;
+  parentMessageId?: string;
   text: string;
   schedule: string;
   nextRun: string | null;

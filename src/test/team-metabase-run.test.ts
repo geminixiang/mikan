@@ -256,6 +256,21 @@ test("an approved periodic schedule reads Metabase and receives no other team ca
   expect(call).toHaveBeenCalledOnce();
 });
 
+test("only an approval for this thread gives the loop Metabase", async () => {
+  const file = "weekly-revenue.json";
+  const thread = "1234.000005";
+  const { events, tick, call, setApproval, loadSchedules } = scheduledRuns(
+    installation([{ file, sha256: approved }]),
+  );
+  await events.create(file, { ...periodic(), thread });
+  expect(await tick([])).not.toContain("ROWS-FROM-METABASE");
+  expect(call).not.toHaveBeenCalled();
+  setApproval([{ file, sha256: scheduleDefinitionHash({ ...weekly, channel: "C123", thread }) }]);
+  loadSchedules();
+  expect(await tick([])).toContain("ROWS-FROM-METABASE");
+  expect(call).toHaveBeenCalledOnce();
+});
+
 test("a schedule the agent edits with the event tool loses Metabase at once", async () => {
   const { events, tick, call } = scheduledRuns(
     installation([{ file: "weekly-revenue.json", sha256: approved }]),
@@ -272,8 +287,22 @@ test("a schedule the agent edits with the event tool loses Metabase at once", as
 });
 
 test.each([
+  [
+    "an isolated-session approval",
+    [
+      {
+        file: "weekly-revenue.json",
+        sha256: "c5fbd75bcf416262e8491100fc35f2ea3128d556fa3678286204c85db1c58e3d",
+      },
+    ],
+    "weekly-revenue.json",
+  ],
   ["a schedule the operator did not list", [], "weekly-revenue.json"],
-  ["a listed name with another hash", [{ file: "weekly-revenue.json", sha256: "0".repeat(64) }]],
+  [
+    "a listed name with another hash",
+    [{ file: "weekly-revenue.json", sha256: "0".repeat(64) }],
+    "weekly-revenue.json",
+  ],
   ["another file with the approved text", [{ file: "weekly-revenue.json", sha256: approved }]],
 ] as const)("%s has no Metabase tool", async (_label, schedules, listed?: string) => {
   const file = listed ?? "copy.json";

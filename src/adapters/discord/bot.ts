@@ -118,7 +118,16 @@ export class DiscordMessagingBot implements MessagingBot {
 
   constructor(handler: MessagingEventHandler, options: DiscordMessagingBotOptions) {
     const installed = () => this.botUserId;
-    this.#chat = createChatIntake({ platform: "discord", bot: this, handler, installed }, options);
+    this.#chat = createChatIntake(
+      {
+        platform: "discord",
+        bot: this,
+        handler,
+        installed,
+        postReply: (channel, parent, text) => this.postReply(channel, parent, text),
+      },
+      options,
+    );
     this.handler = handler;
     this.#connect = options.connectLive;
     this.#claimInteraction = options.claimInteraction;

@@ -13,7 +13,7 @@ import {
   periodicDefinition,
   scheduleDefinitionHash,
 } from "./index.js";
-import { makeScheduledRunSessionKey, scheduledRunEventOf } from "../sessions/session-key.js";
+import { makeThreadSessionKey } from "../sessions/session-key.js";
 import type {
   EventPayload,
   EventScan,
@@ -120,6 +120,8 @@ export class EventScheduler implements EventScheduleSink {
       results.push({
         platform: entry.event.platform,
         conversationId: entry.event.conversationId,
+        thread: entry.event.thread,
+        parentMessageId: entry.event.parentMessageId,
         text: entry.event.text,
         schedule: entry.event.schedule,
         nextRun: entry.cron.nextRun()?.toISOString() ?? null,
@@ -228,20 +230,15 @@ export class EventScheduler implements EventScheduleSink {
     const occurrence = eventRunId(filename);
     const deliver = this.#register({
       address,
-      sessionKey: tick
-        ? makeScheduledRunSessionKey(
-            address.conversationId,
-            eventRunName(occurrence) ?? filename,
-            tick,
-          )
-        : address.conversationId,
-      thread: undefined,
+      sessionKey: eventSessionKey(event),
+      thread: event.thread,
       kind: "scheduled",
       occurrence,
       scheduleDefinitionHash:
         event.type === "periodic" && address.platform === "slack"
           ? scheduleDefinitionHash({
               channel: address.conversationId,
+              thread: event.thread,
               text: event.text,
               cron: event.schedule,
               timezone: event.timezone,
@@ -293,25 +290,25 @@ export class EventScheduler implements EventScheduleSink {
   }
 }
 
+function eventSessionKey({ conversationId, thread, parentMessageId }: MikanEvent) {
+  const suffix = thread ?? parentMessageId;
+  return suffix === undefined ? conversationId : makeThreadSessionKey(conversationId, suffix);
+}
+
 export function periodicRunDefinition(
   files: Parameters<typeof periodicDefinition>[0],
   address: OfficeAddress,
   occurrence: string,
   sessionKey: string,
 ) {
-  const name = scheduledRunEventOf(sessionKey);
-  if (name === undefined || eventRunName(occurrence) !== name) return undefined;
+  const name = eventRunName(occurrence);
+  if (name === undefined) return undefined;
   const file = `${name}.json`;
   const definition = eventRunId(file) === occurrence ? periodicDefinition(files, file) : undefined;
   if (!definition) return undefined;
   const event = resolveOwnedEvent(definition.payload, address);
-  return (
-    event && {
-      file,
-      sha256: definition.summary.sha256,
-      prompt: buildEventPrompt(event),
-    }
-  );
+  if (!event || eventSessionKey(event) !== sessionKey) return undefined;
+  return { file, sha256: definition.summary.sha256, prompt: buildEventPrompt(event) };
 }
 
 function resolveOwnedEvent(payload: EventPayload, address: OfficeAddress): MikanEvent | undefined {

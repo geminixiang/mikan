@@ -73,13 +73,15 @@ function fakeStore(overrides: Partial<EventStore>): EventStore {
 }
 
 describe("createEventTool", () => {
-  test("describes office-scoped events without promising branch history", () => {
+  test("describes office scope and the fixed session destination", () => {
     const { tool } = createEventTool(fakeStore({}));
     const task = tool.parameters.properties.text;
     expect(tool.description).toMatch(/other offices' events cannot be listed/i);
-    expect(tool.description).toContain(
-      "current DM, channel, or group without selecting the original thread or topic",
-    );
+    expect(tool.description).toContain("current session");
+    expect(tool.description).toContain("thread or topic");
+    expect(tool.description).toContain("original session");
+    for (const key of ["thread", "threadTs", "parentMessageId", "sessionKey"])
+      expect(tool.parameters.properties).not.toHaveProperty(key);
     expect(task).toHaveProperty("description", expect.stringMatching(/self-contained/i));
     expect(JSON.stringify([tool.description, task])).not.toMatch(
       /do not inherit normal conversation history/i,
@@ -112,6 +114,80 @@ describe("createEventTool", () => {
     });
     expect(existsSync(join(dir, "workspace", "events"))).toBe(false);
     expect(firstText(result)).toContain("Queued immediate event deploy-prod-1700000000000.json");
+  });
+
+  test("ignores model-supplied destinations and never moves an event to the editor's session", async () => {
+    const { tool, setEventContext } = officeTool();
+    const event = callableTool(tool);
+    setEventContext({ ...context, thread: "1000.1" });
+    const result = await event.execute("create", {
+      type: "immediate",
+      text: "Check",
+      thread: "2000.2",
+      parentMessageId: "123",
+      sessionKey: "C999:2000.2",
+    });
+    expect(firstText(result)).toContain("1000.1");
+    const [record] = JSON.parse(firstText(await event.execute("list", { action: "list" }))).events;
+    expect(record.payload).toEqual({
+      ...context,
+      thread: "1000.1",
+      type: "immediate",
+      text: "Check",
+    });
+
+    setEventContext({ ...context, thread: "3000.3" });
+    const { filename } = record;
+    const update = await event.execute("update", {
+      action: "update",
+      filename,
+      type: "periodic",
+      schedule: "0 9 * * *",
+      timezone: "UTC",
+      text: "Check again",
+    });
+    expect(firstText(update)).not.toContain("3000.3");
+    const read = await event.execute("read", { action: "read", filename });
+    expect(JSON.parse(firstText(read)).payload).toMatchObject({
+      type: "periodic",
+      thread: "1000.1",
+      text: "Check again",
+    });
+  });
+
+  test.each([
+    [{ parentMessageId: "123" }, { thread: "456" }],
+    [{ thread: "456" }, { parentMessageId: "123" }],
+  ] as const)("Discord edits preserve the original route %j from %j", async (original, editor) => {
+    const { tool, setEventContext, own } = officeTool(office("discord"));
+    const event = callableTool(tool);
+    const base = { ...context, platform: "discord" };
+    setEventContext({ ...base, ...original });
+    await event.execute("create", { type: "immediate", text: "Check" });
+    const [filename] = readdirSync(join(own.stateDir, "events"));
+    setEventContext({ ...base, ...editor });
+    const updated = await event.execute("edit", {
+      action: "update",
+      filename,
+      type: "immediate",
+      text: "New",
+    });
+    expect(firstText(updated)).toContain("original session");
+    const result = await event.execute("read", { action: "read", filename });
+    expect(JSON.parse(firstText(result)).payload).toEqual({
+      ...base,
+      ...original,
+      type: "immediate",
+      text: "New",
+    });
+  });
+
+  test("refuses a conflicting Discord thread and reply in host context", async () => {
+    const { tool, setEventContext } = officeTool(office("discord", "C123"));
+    setEventContext({ ...context, platform: "discord", thread: "456", parentMessageId: "456" });
+    await expect(
+      callableTool(tool).execute("create", { type: "immediate", text: "Check" }),
+    ).rejects.toThrow(/destination/);
   });
 
   test("creates through the injected store", async () => {
@@ -304,7 +380,7 @@ describe("createEventTool", () => {
     ).rejects.toThrow("Event context not configured");
   });
 
-  test("one-shot event carries no thread state", async () => {
+  test("top-level one-shot event carries no thread state", async () => {
     vi.spyOn(Date, "now").mockReturnValue(1700000000200);
     const { tool, own } = officeTool();
     await callableTool(tool).execute("call-1", {

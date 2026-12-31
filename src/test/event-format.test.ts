@@ -33,6 +33,49 @@ describe("event-format round-trip", () => {
     }
   });
 
+  test.each([
+    { platform: "slack", thread: "1000.5" },
+    { platform: "telegram", thread: "topic-42" },
+    { platform: "telegram", thread: "17" },
+    { platform: "discord", thread: "456" },
+    { platform: "discord", parentMessageId: "456" },
+  ])("preserves a platform session destination %j", (target) => {
+    const payload = buildEventPayload({
+      ...target,
+      type: "immediate",
+      conversationId: "123",
+      text: "check",
+    });
+    expect(payload).toMatchObject(target);
+    expect(parseEventPayload(JSON.stringify(payload), "record.json")).toEqual(payload);
+  });
+
+  test.each([
+    { thread: null },
+    { thread: 123 },
+    { thread: "" },
+    { thread: " " },
+    { thread: "../other" },
+    { thread: "bad\u0000id" },
+    { thread: "event-run-1798344000000-nightly" },
+    { parentMessageId: "123" },
+    { platform: "discord", parentMessageId: ".." },
+    { platform: "discord", parentMessageId: null },
+    { platform: "discord", parentMessageId: "123", thread: "456" },
+  ])(
+    "rejects malformed stored destinations rather than falling back to the main session: %j",
+    (target) => {
+      const record = {
+        type: "immediate",
+        conversationId: "123",
+        platform: "slack",
+        text: "check",
+        ...target,
+      };
+      expect(() => parseEventPayload(JSON.stringify(record), "bad.json")).toThrow();
+    },
+  );
+
   test("parse enforces per-type required fields", () => {
     expect(() =>
       parseEventPayload(

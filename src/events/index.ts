@@ -12,6 +12,7 @@ import type {
   EventPayloadInput,
 } from "./types.js";
 
+import { makeThreadSessionKey, platformThreadOf } from "../sessions/session-key.js";
 import { Cron } from "croner";
 import { errorMessage } from "../unknown-values.js";
 import { Type } from "typebox";
@@ -29,6 +30,8 @@ const EventFileSchema = optionalFields({
   type: EventTypeSchema,
   platform: Type.String(),
   conversationId: Type.String(),
+  thread: Type.String(),
+  parentMessageId: Type.String(),
   conversationKind: Type.Union([Type.Literal("direct"), Type.Literal("shared")]),
   userId: Type.String(),
   text: Type.String(),
@@ -85,18 +88,14 @@ export function parseStoredEvent(content: string, filename: string) {
       ? `Expected top-level JSON object in ${filename}`
       : `Malformed event file ${filename}: ${detail}`,
   );
-  const { type, conversationId, text, platform, conversationKind, userId, at, schedule, timezone } =
-    data;
+  const { type, conversationId, text } = data;
   if (!type || !conversationId || !text) {
     throw new Error(`Missing required fields (type, conversationId, text) in ${filename}`);
   }
   return {
     personalSchedule: data.personalSchedule === true,
     registrationId: data.registrationId,
-    payload: eventPayload(
-      { type, conversationId, text, platform, conversationKind, userId, at, schedule, timezone },
-      filename,
-    ),
+    payload: eventPayload({ ...data, type, conversationId, text }, filename),
   };
 }
 
@@ -104,9 +103,37 @@ export function buildEventPayload(input: EventPayloadInput): EventPayload {
   return eventPayload(input);
 }
 
+function validateEventDestination({
+  platform,
+  conversationId,
+  thread,
+  parentMessageId,
+}: EventPayloadInput) {
+  if (parentMessageId !== undefined && (platform !== "discord" || thread !== undefined))
+    throw new Error("A parent message is only a destination for a Discord reply outside a thread");
+  const suffix = thread === undefined ? parentMessageId : thread;
+  if (suffix === undefined) return;
+  if (
+    typeof suffix !== "string" ||
+    suffix.trim() !== suffix ||
+    platformThreadOf(makeThreadSessionKey(conversationId, suffix)) !== suffix
+  )
+    throw new Error("Invalid event destination");
+}
+
 function eventPayload(input: EventPayloadInput, filename?: string): EventPayload {
-  const { platform, conversationId, conversationKind, userId, text } = input;
-  const base = { platform, conversationId, conversationKind, userId, text };
+  validateEventDestination(input);
+  const { platform, conversationId, conversationKind, thread, parentMessageId, userId, text } =
+    input;
+  const base = {
+    platform,
+    conversationId,
+    conversationKind,
+    thread,
+    parentMessageId,
+    userId,
+    text,
+  };
   const type = input.type;
   const missing = (field: string) =>
     new Error(
@@ -137,15 +164,23 @@ function eventPayload(input: EventPayloadInput, filename?: string): EventPayload
 }
 
 interface ScheduleDefinition {
+  thread?: string;
   channel: string;
   text: string;
   cron: string;
   timezone: string;
 }
-export function scheduleDefinitionHash({ channel, text, cron, timezone }: ScheduleDefinition) {
+export function scheduleDefinitionHash({
+  channel,
+  thread,
+  text,
+  cron,
+  timezone,
+}: ScheduleDefinition) {
   const canonical = JSON.stringify([
-    "mikan-schedule-v1",
+    "mikan-schedule-v2",
     channel,
+    thread ?? null,
     cron.split(" ").filter(Boolean).join(" "),
     timezone.trim(),
     text.normalize("NFC").replaceAll("\r\n", "\n").trim(),
@@ -160,9 +195,9 @@ export function periodicDefinition(files: EventFileReader, file: string) {
     const stored = parseStoredEvent(files.read(validateEventFilename(file)).content, file);
     const { payload } = stored;
     if (stored.personalSchedule || payload.type !== "periodic") return undefined;
-    const { conversationId: channel, text, schedule: cron, timezone } = payload;
-    const sha256 = scheduleDefinitionHash({ channel, text, cron, timezone });
-    return { payload, summary: { file, channel, sha256, cron, timezone, text } };
+    const { conversationId: channel, thread, text, schedule: cron, timezone } = payload;
+    const sha256 = scheduleDefinitionHash({ channel, thread, text, cron, timezone });
+    return { payload, summary: { file, channel, thread, sha256, cron, timezone, text } };
   } catch {
     return undefined;
   }
@@ -346,6 +381,8 @@ export class OfficeEventStore implements EventStore {
         type: payload?.type ?? null,
         platform: payload?.platform ?? null,
         conversationId: payload?.conversationId ?? null,
+        thread: payload?.thread,
+        parentMessageId: payload?.parentMessageId,
         text: payload?.text ?? null,
         at: payload?.type === "one-shot" ? payload.at : null,
         schedule: payload?.type === "periodic" ? payload.schedule : null,
@@ -377,7 +414,13 @@ export class OfficeEventStore implements EventStore {
     const name = validateEventFilename(filename);
     this.assertOwnPayload(payload);
     const previous = this.readRecord(name);
-    return this.writeRecord(name, payload, previous);
+    const original = parseEventPayload(previous.content, name);
+    this.assertOwnPayload({
+      ...original,
+      platform: original.platform?.toLowerCase() ?? this.address.platform,
+    });
+    const { thread, parentMessageId } = original;
+    return this.writeRecord(name, { ...payload, thread, parentMessageId }, previous);
   }
   async delete(filename: string) {
     const name = validateEventFilename(filename),
@@ -400,6 +443,7 @@ export class OfficeEventStore implements EventStore {
     previous?: RegisteredEventFile,
   ): Promise<{ size: number }> {
     const stored = Object.freeze({ ...payload });
+    validateEventDestination(stored);
     const registrationId = randomUUID();
     const encoded = JSON.stringify({ ...stored, registrationId }) + "\n";
     const file = this.records.publish(safeFilename, encoded, previous?.identity);

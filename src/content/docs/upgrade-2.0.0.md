@@ -10,6 +10,12 @@ Using Workspace or Sentry? [Upgrade all OpenConnector workers first](/sandbox/va
 
 Schedule downtime. This is a manual cutover, not a rolling upgrade. Do not install or start 2.0 until the steps below say to do so.
 
+## Review office events
+
+[Office events](/events/) now share the originating session’s history. Files without `thread` still target the top level. For Slack Metabase reports, run `mikan office schedules` with the new binary and [review each destination and definition](https://github.com/geminixiang/mikan/blob/main/docs/testing/team-metabase.md#allow-a-recurring-schedule) before approving its v2 hash. Even top-level schedules with old hashes run without Metabase access.
+
+Before downgrading, disable thread and topic timers and drain pending work. Older builds ignore `thread` and can send the result to the entire channel. Restore the matching backup and check for old schedules and approvals before restarting.
+
 ## If you used the unreleased computer-linking preview
 
 Only preview deployments with active links need to unlink. Back up the state and workspace together, drain outstanding work, then use `!computer unlink` in the initiating DM **on the previous preview build**. Verify both endpoints are unlinked and preserve any files you need from the shared environment before upgrading. Remove the retired `personalComputers` setting. A journal with active links refuses startup. Unlinked preview data is not deleted or automatically merged into conversation offices. Old linked work is not replayed there. `/login` for external services is unaffected.

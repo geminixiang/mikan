@@ -21,12 +21,14 @@ import { Card, CardGrid, FileTree } from "@astrojs/starlight/components";
 
 会话密钥要么是单独的 `conversationId`，要么是限定范围会话的 `conversationId:suffix`。后缀就是平台用来标识话题或回复目标的那个值。
 
-| 平台     | `sessionKey` 规则                                                                                       | 说明                                                          |
-| -------- | ------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
-| Slack    | 顶层和 DM：`channelId`；话题（包括 DM 中的）：`channelId:threadTs`                                      | 私信中的话题也有自己的会话。                                  |
-| Discord  | DM 和共享顶层：`channelId`；话题：`parentChannelId:threadChannelId`；回复：`channelId:repliedMessageId` | guild 话题以其父频道加上话题自身的 id 来寻址                  |
-| Telegram | 私聊或群组顶层: `chatId`; 群组回复: `chatId:repliedMessageId`; 论坛话题: `chatId:message_thread_id`     | 群组回复和论坛话题是同一聊天中的分支。                        |
-| GitHub   | `GH_<owner>_<repo>_<number>`                                                                            | 一个 issue 或 pull request 是一个扁平会话，含内联 review 话题 |
+| 平台     | `sessionKey` 规则                                                                                           | 说明                                                          |
+| -------- | ----------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| Slack    | 顶层和 DM：`channelId`；话题（包括 DM 中的）：`channelId:threadTs`                                          | 私信中的话题也有自己的会话。                                  |
+| Discord  | DM 和共享顶层：`channelId`；话题：`parentChannelId:threadChannelId`；回复：`channelId:repliedMessageId`     | guild 话题以其父频道加上话题自身的 id 来寻址                  |
+| Telegram | 私聊或群组顶层: `chatId`; 群组回复: `chatId:repliedMessageId`; 论坛话题: `chatId:topic-<message_thread_id>` | 群组回复和论坛话题是同一聊天中的分支。                        |
+| GitHub   | `GH_<owner>_<repo>_<number>`                                                                                | 一个 issue 或 pull request 是一个扁平会话，含内联 review 话题 |
+
+[Office 事件](/zh-cn/events/)沿用创建时所在会话的键。以 `event-run-` 开头的后缀标识过去的运行记录，不代表平台话题。
 
 ## 会话密钥与办公室
 

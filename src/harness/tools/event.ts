@@ -33,6 +33,8 @@ const eventSchema = Type.Object({
 interface EventToolContext {
   platform: string;
   conversationId: string;
+  thread?: string;
+  parentMessageId?: string;
   conversationKind: ConversationKind;
   userId: string;
 }
@@ -50,7 +52,7 @@ export function createEventTool(eventStore: EventStore) {
   const tool = defineTool({
     name: "event",
     description:
-      "CRUD tool for scheduled events owned by the current office. Other offices' events cannot be listed, read, changed, or deleted. On Slack and Telegram, events target the current DM, channel, or group without selecting the original thread or topic. Event text must be self-contained.",
+      "CRUD tool for scheduled events owned by the current office. Other offices' events cannot be listed, read, changed, or deleted. New events run in the current session, including its thread or topic. Updates keep the original session. Event text must be self-contained.",
     parameters: eventSchema,
     execute: async (params, _api, { abortSignal: signal }) => {
       signal?.throwIfAborted();
@@ -166,9 +168,12 @@ function formatEventWriteResult(
 ): string {
   const scheduledVerb = action === "update" ? "Updated" : "Scheduled";
   const immediateVerb = action === "update" ? "Updated" : "Queued";
-  const target = payload.platform
+  const office = payload.platform
     ? `${payload.platform}/${payload.conversationId}`
     : payload.conversationId;
+  const suffix = payload.thread ?? payload.parentMessageId;
+  const target =
+    action === "update" ? `${office} (original session)` : suffix ? `${office}:${suffix}` : office;
   switch (payload.type) {
     case "periodic":
       return `${scheduledVerb} periodic event ${filename} for ${target} (${payload.schedule} ${payload.timezone}). ${formatUpcomingRuns(payload.schedule, payload.timezone)}`;

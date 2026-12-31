@@ -22,12 +22,14 @@ import { Card, CardGrid, FileTree } from "@astrojs/starlight/components";
 
 session key は `conversationId` 単体か、scoped session の場合は `conversationId:suffix` です。suffix は、そのプラットフォームが thread や reply の対象を識別するために使う値です。
 
-| プラットフォーム | `sessionKey` ルール                                                                                                                               | 備考                                                                                      |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| Slack            | top-level と DM: `channelId`; thread（DM 内も含む）: `channelId:threadTs`                                                                         | DM 内のスレッドにも専用のセッションがあります。                                           |
-| Discord          | DM と shared top-level: `channelId`; thread: `parentChannelId:threadChannelId`; reply: `channelId:repliedMessageId`                               | guild thread は parent channel と thread 自身の id の組で指し示されます                   |
-| Telegram         | 個人チャットまたはグループのトップレベル: `chatId`; グループでの返信: `chatId:repliedMessageId`; フォーラムのトピック: `chatId:message_thread_id` | グループでの返信とフォーラムのトピックは同じチャット内の分岐です。                        |
-| GitHub           | `GH_<owner>_<repo>_<number>`                                                                                                                      | 1 つの issue または pull request が 1 つのフラットな session。inline review thread も含む |
+| プラットフォーム | `sessionKey` ルール                                                                                                                                       | 備考                                                                                      |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| Slack            | top-level と DM: `channelId`; thread（DM 内も含む）: `channelId:threadTs`                                                                                 | DM 内のスレッドにも専用のセッションがあります。                                           |
+| Discord          | DM と shared top-level: `channelId`; thread: `parentChannelId:threadChannelId`; reply: `channelId:repliedMessageId`                                       | guild thread は parent channel と thread 自身の id の組で指し示されます                   |
+| Telegram         | 個人チャットまたはグループのトップレベル: `chatId`; グループでの返信: `chatId:repliedMessageId`; フォーラムのトピック: `chatId:topic-<message_thread_id>` | グループでの返信とフォーラムのトピックは同じチャット内の分岐です。                        |
+| GitHub           | `GH_<owner>_<repo>_<number>`                                                                                                                              | 1 つの issue または pull request が 1 つのフラットな session。inline review thread も含む |
+
+[Office のイベント](/ja/events/)は作成元のセッションキーを使います。`event-run-` で始まる接尾辞は過去の実行を示し、プラットフォームのスレッドではありません。
 
 ## Session key と office
 

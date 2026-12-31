@@ -36,7 +36,7 @@ Numbers are stable. Gaps are intentional. When a decision changes, update the af
 - [0018 · DM forks](0018-one-durable-storage-per-office.md)
 - [0027 · Interrupted runs](0027-interrupted-runs-continue-after-restart.md)
 - [0033 · Background jobs](0033-background-jobs.md)
-- [0051 · Periodic runs](0051-scheduled-run-sessions.md)
+- [0060 · Office events in the originating session](0060-office-events-in-the-originating-session.md)
 
 ### Chat
 

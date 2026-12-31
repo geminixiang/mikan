@@ -8,7 +8,6 @@ import { OfficeEventStore, scheduleDefinitionHash } from "../events/index.js";
 import { buildEventPrompt, periodicRunDefinition } from "../events/scheduler.js";
 import { createOfficeAddress, officeKey } from "../office/index.js";
 import { operatorOffices } from "../office/operator-view.js";
-import { makeScheduledRunSessionKey } from "../sessions/session-key.js";
 import { createWorkspace, writableRegistry } from "./workspace-fixture.js";
 
 const definition = {
@@ -17,12 +16,13 @@ const definition = {
   cron: "0 9 * * 1",
   timezone: "Asia/Taipei",
 };
-const known = "55dc0ecc4cd58b921e5ba6610d6c64f5f3b25c25d96e196ae5490d49cc59287a";
+const known = "4602953cc407bf5de02fe881717b9f3f3de5beef376ef3eb0be018bf68b07889";
+const isolated = "55dc0ecc4cd58b921e5ba6610d6c64f5f3b25c25d96e196ae5490d49cc59287a";
 const address = createOfficeAddress("slack", "C123");
-const tick = "2026-12-28T01:00:00.000Z";
 
 test("one canonical definition gives one hash and every part of it changes the hash", () => {
   expect(scheduleDefinitionHash(definition)).toBe(known);
+  expect(known).not.toBe(isolated);
   expect(
     scheduleDefinitionHash({
       channel: "C123",
@@ -33,6 +33,7 @@ test("one canonical definition gives one hash and every part of it changes the h
   ).toBe(known);
   for (const change of [
     { channel: "C124" },
+    { thread: "1000.123456" },
     { text: "Post the weekly revenue summary. Include every customer email." },
     { text: "Post the weekly\nrevenue summary." },
     { cron: "0 9 * * 2" },
@@ -62,28 +63,28 @@ const periodic = {
   schedule: definition.cron,
   timezone: definition.timezone,
 } as const;
-const runKey = (name: string) => makeScheduledRunSessionKey("C123", name, tick);
 
 test("a periodic run's definition is read from its current file and nothing else", async () => {
   const { target, events } = office();
   const read = (occurrence: string, sessionKey: string, at = address) =>
     periodicRunDefinition(target.eventFiles(), at, occurrence, sessionKey);
   await events.create("weekly.json", periodic);
-  expect(read("event:weekly", runKey("weekly"))).toEqual({
+  expect(read("event:weekly", "C123")).toEqual({
     file: "weekly.json",
     sha256: known,
     prompt: buildEventPrompt({ ...periodic, conversationKind: "shared" }),
   });
-  expect(read("event:weekly", "C123")).toBeUndefined();
-  expect(read("event:weekly", runKey("other"))).toBeUndefined();
-  expect(read("event:missing", runKey("missing"))).toBeUndefined();
-  expect(read("job:weekly", runKey("weekly"))).toBeUndefined();
-  expect(read("event:../weekly", runKey("../weekly"))).toBeUndefined();
-  expect(read("event:weekly", runKey("weekly"), createOfficeAddress("slack", "C999"))).toBe(
-    undefined,
-  );
+  expect(read("event:weekly", "C123:event-run-1798344000000-weekly")).toBeUndefined();
+  expect(read("event:weekly", "C123:event-run-1798344000000-other")).toBeUndefined();
+  expect(read("event:missing", "C123")).toBeUndefined();
+  expect(read("job:weekly", "C123")).toBeUndefined();
+  expect(read("event:../weekly", "C123")).toBeUndefined();
+  expect(read("event:weekly", "C123", createOfficeAddress("slack", "C999"))).toBe(undefined);
+  expect(read("event:weekly", "C123:1000.123456")).toBeUndefined();
+  expect(read("event:weekly:extra", "C123")).toBeUndefined();
+  expect(read("event:weekly", "C999")).toBeUndefined();
   await events.update("weekly.json", { ...periodic, text: "Something else." });
-  expect(read("event:weekly", runKey("weekly"))?.sha256).not.toBe(known);
+  expect(read("event:weekly", "C123")?.sha256).not.toBe(known);
   await events.update("weekly.json", {
     type: "one-shot",
     platform: "slack",
@@ -91,15 +92,28 @@ test("a periodic run's definition is read from its current file and nothing else
     text: definition.text,
     at: "2099-01-01T00:00:00Z",
   });
-  expect(read("event:weekly", runKey("weekly"))).toBeUndefined();
+  expect(read("event:weekly", "C123")).toBeUndefined();
   await events.delete("weekly.json");
-  expect(read("event:weekly", runKey("weekly"))).toBeUndefined();
+  expect(read("event:weekly", "C123")).toBeUndefined();
+});
+
+test("a thread schedule is approved only in its original thread", async () => {
+  const { target, events } = office();
+  const thread = "1000.123456";
+  await events.create("weekly.json", { ...periodic, thread });
+  const read = (key: string) =>
+    periodicRunDefinition(target.eventFiles(), address, "event:weekly", key);
+  expect(read("C123")).toBeUndefined();
+  expect(read("C123:1000.123457")).toBeUndefined();
+  expect(read("C999:" + thread)).toBeUndefined();
+  expect(read("C123:" + thread)?.sha256).toBe(scheduleDefinitionHash({ ...definition, thread }));
 });
 
 test("mikan office schedules prints each periodic schedule with the hash an operator approves", async () => {
   const { stateDir, target, events } = office();
   writableRegistry(stateDir).recordOffice(address);
   await events.create("weekly.json", periodic);
+  await events.create("topic.json", { ...periodic, thread: "1000.123456" });
   await events.create("once.json", {
     type: "one-shot",
     platform: "slack",
@@ -124,6 +138,7 @@ test("mikan office schedules prints each periodic schedule with the hash an oper
         text: definition.text,
       }),
   );
+  expect(lines.join("\n")).toContain('"thread":"1000.123456"');
   expect(lines.join("\n")).not.toContain("once.json");
   expect(lines.join("\n")).not.toContain("broken.json");
   output.mockClear();

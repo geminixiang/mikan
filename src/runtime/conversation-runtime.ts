@@ -1201,7 +1201,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
   }
 
   private acquireState(options: StateOptions, history?: SessionHistory) {
-    return this.sessions.acquire(options.address, options.sessionKey, async (signal) => {
+    return this.sessions.acquire(options, async (signal) => {
       signal.throwIfAborted();
       const { address, sessionKey, currentMessageId } = options;
       const sessionScope = history
@@ -1215,6 +1215,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
       signal.throwIfAborted();
       const runner = await this.createCurrentRunner(options, sessionScope, signal);
       const state: ConversationState = {
+        trustModel: options.trustModel,
         address,
         sessionKey,
         running: false,

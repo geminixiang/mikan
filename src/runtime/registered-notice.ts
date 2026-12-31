@@ -2,7 +2,7 @@ import type { AdmittedTools } from "../harness/types.js";
 import { logWarning } from "../log.js";
 import {
   assertSessionKeyBelongsToConversation,
-  scheduledRunEventOf,
+  platformThreadOf,
 } from "../sessions/session-key.js";
 import type { officeInstallations } from "../office/installations.js";
 import type { connectOfficeRecords } from "../office/scope.js";
@@ -135,12 +135,10 @@ interface NoticeExecution {
 type EnterOffice = ReturnType<typeof connectOfficeRecords<RegisteredDestination>>;
 async function recordScheduledAnswer(
   actual: RegisteredDestination,
-  sessionKey: string,
   enter: EnterOffice,
   answer: string,
   posted: unknown,
 ) {
-  if (scheduledRunEventOf(sessionKey) === undefined) return;
   const entry = typeof posted === "string" ? { text: answer, ts: posted } : { text: answer };
   await enter(actual, (scope) => scope.chat.append(entry)).catch(() =>
     logWarning("Scheduled answer was not recorded in chat history"),
@@ -184,6 +182,15 @@ async function executeAdmitted(
     live = false;
   }
 }
+function noticeRoute({ address, kind, sessionKey, thread }: NoticeRegistration): NoticeRoute {
+  assertSessionKeyBelongsToConversation(sessionKey, address.conversationId);
+  const parentMessageId =
+    kind === "scheduled" && address.platform === "discord" && !thread
+      ? platformThreadOf(sessionKey)
+      : undefined;
+  return Object.freeze({ address, sessionKey, thread, parentMessageId });
+}
+
 export function noticeTransportRegistry(
   journal: NoticeJournal,
   connectOffice: Installations["officeRecords"],
@@ -204,9 +211,9 @@ export function noticeTransportRegistry(
   };
   function bindRegisteredNotice(options: NoticeExecution): Deliver {
     const { actual, facts } = options;
-    const { address, kind, sessionKey, thread } = facts;
-    assertSessionKeyBelongsToConversation(sessionKey, address.conversationId);
-    const target = bindTarget(actual, Object.freeze({ address, sessionKey, thread }));
+    const { address, kind, sessionKey } = facts;
+    const route = noticeRoute(facts);
+    const target = bindTarget(actual, route);
     const requestId = noticeId(facts);
     function fail(message: string, error: unknown): never {
       if (kind !== "scheduled") throw error;
@@ -233,8 +240,11 @@ export function noticeTransportRegistry(
         await Promise.resolve();
         if (outcome !== "accepted" || !target) return;
         let result: string | undefined;
+        const threadId = route.thread ?? route.parentMessageId;
         const enter = connectOffice<RegisteredDestination>((candidate) =>
-          candidate === actual ? { office: address, sessionKey, kind: target.kind } : undefined,
+          candidate === actual
+            ? { office: address, sessionKey, threadId, kind: target.kind }
+            : undefined,
         );
         try {
           result = await executeAdmitted(options, enter, target, requestId, text);
@@ -248,7 +258,7 @@ export function noticeTransportRegistry(
         } catch (error) {
           fail("Scheduled event reply delivery unconfirmed", error);
         }
-        await recordScheduledAnswer(actual, sessionKey, enter, result, posted);
+        if (kind === "scheduled") await recordScheduledAnswer(actual, enter, result, posted);
       }
       accepted = true;
       try {

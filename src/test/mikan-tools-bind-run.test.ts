@@ -10,6 +10,7 @@ import { createMikanTools } from "../harness/tools/index.js";
 import { createOfficeAddress, officeKey } from "../office/index.js";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import type { TurnResponder } from "../harness/types.js";
+import { conversationIdOf } from "../sessions/session-key.js";
 import { runTestTool } from "./tool-api.js";
 
 const address = createOfficeAddress("slack", "C1");
@@ -51,6 +52,46 @@ function boundAttachTool(attachBytes: TurnResponder["attachBytes"]) {
 }
 
 describe("createMikanTools bindRun", () => {
+  test.each([
+    ["slack", "direct", "D1:1000.5", undefined, { thread: "1000.5" }],
+    ["slack", "shared", "C1", "1000.5", {}],
+    ["slack", "shared", "C1:event-run-123-old", undefined, {}],
+    ["telegram", "shared", "-10:topic-42", "19", { thread: "topic-42" }],
+    ["telegram", "direct", "10:19", "19", { thread: "19" }],
+    ["discord", "shared", "123:456", "456", { thread: "456" }],
+    ["discord", "shared", "123:456", undefined, { parentMessageId: "456" }],
+    ["discord", "direct", "123:456", "456", { parentMessageId: "456" }],
+  ] as const)(
+    "binds events to the %s %s session %s (thread marker %s)",
+    async (platform, conversationKind, sessionKey, threadTs, target) => {
+      const conversationId = conversationIdOf(sessionKey);
+      const runAddress = createOfficeAddress(platform, conversationId);
+      const create = vi.fn().mockResolvedValue({ size: 1 });
+      const { tools, bindRun } = createMikanTools(
+        { env: () => undefined },
+        createEventTool({ ...eventStore(), address: runAddress, create }),
+        {},
+      );
+      bindRun({
+        message: { address: runAddress, sessionKey, threadTs, conversationKind, userId: "U1" },
+        responder: {} as TurnResponder,
+        platformName: platform,
+        runtimeWorkspaceRoot: "/workspace",
+      });
+      const event = tools.find((tool) => tool.name === "event")!;
+      await runTestTool(event, { type: "immediate", text: "Check" });
+      expect(create).toHaveBeenCalledWith(expect.any(String), {
+        platform,
+        conversationId,
+        conversationKind,
+        userId: "U1",
+        type: "immediate",
+        text: "Check",
+        ...target,
+      });
+    },
+  );
+
   test("attach uploads a staged copy of a workspace file through the run's responder", async () => {
     let uploaded: { content: string; title?: string } | undefined;
     const { attach, root: workspace } = boundAttachTool(async (bytes, _name, title) => {

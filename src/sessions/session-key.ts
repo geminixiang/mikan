@@ -65,17 +65,6 @@ export function deriveSessionKey(event: {
 
 const SCHEDULED_RUN_PREFIX = "event-run-";
 
-export function makeScheduledRunSessionKey(
-  conversationId: string,
-  eventName: string,
-  tick: string,
-): string {
-  return makeThreadSessionKey(
-    conversationId,
-    `${SCHEDULED_RUN_PREFIX}${Date.parse(tick)}-${encodeURIComponent(eventName)}`,
-  );
-}
-
 export function scheduledRunEventOf(sessionKey: string): string | undefined {
   const suffix = threadSuffixOf(sessionKey);
   if (!suffix?.startsWith(SCHEDULED_RUN_PREFIX)) return undefined;

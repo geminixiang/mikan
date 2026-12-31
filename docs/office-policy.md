@@ -14,6 +14,6 @@ These are Mikan’s defaults, not a ban on [native sign-in](adr/0054-channels-re
 
 - Only the Office’s own files are writable at `/workspace`. Shared memory and skills are read-only. [Other offices are not mounted](adr/0042-no-cross-office-files.md). Share a file by posting it. Threads share files, not automatic transcript updates.
 - A Session View link can allow input to its bound session. Neither it nor an Admin link grants the issuer’s personal identity. The operator configures host MCP and team bindings. A personal connection authorizes only the verified owner’s admitted work.
-- Jobs and schedules do not inherit the current turn’s tools. [Periodic notices](adr/0051-scheduled-run-sessions.md) have separate context. A recurring Slack Metabase report needs an approved file and definition hash. A changed definition loses access.
+- Jobs and schedules do not inherit the current turn’s tools. [Office events](adr/0060-office-events-in-the-originating-session.md) share the originating session’s context but never act as the requester. A recurring Slack Metabase report needs an approved file and v2 definition hash covering the channel and any thread. A changed definition loses access.
 
 See [state and recovery](architecture.md#state-and-recovery) for interrupted work and delivery. Never repeat a write whose outcome is unknown.

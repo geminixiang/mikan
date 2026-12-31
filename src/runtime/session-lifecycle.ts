@@ -1,7 +1,11 @@
 import type { OfficeAddress } from "../office/types.js";
 import * as log from "../log.js";
 import { officeKey } from "../office/index.js";
-import type { ConversationRuntimeState, SessionLifecycleOptions } from "./types.js";
+import type {
+  ConversationRuntimeState,
+  SessionLifecycleOptions,
+  SessionStateOptions,
+} from "./types.js";
 import { errorMessage } from "../unknown-values.js";
 
 type Materialize = (signal: AbortSignal) => Promise<ConversationRuntimeState>;
@@ -44,12 +48,17 @@ export class SessionLifecycle {
   }
 
   async acquire(
-    address: OfficeAddress,
-    sessionKey: string,
+    { address, sessionKey, trustModel }: SessionStateOptions,
     materialize: Materialize,
   ): Promise<{ state: ConversationRuntimeState; release: () => void }> {
     if (this.shuttingDown) throw new Error("Session lifecycle is shutting down");
     return this.transition(address, sessionKey, async () => {
+      const previous = this.get(address, sessionKey);
+      if (previous && previous.trustModel !== trustModel) {
+        if (this.isStateActive(previous))
+          throw new Error("Cannot switch trust during an active turn");
+        await this.discardAndWait(address, sessionKey);
+      }
       const state = await this.materializeExclusive(address, sessionKey, materialize);
       return { state, release: this.hold({ address, sessionKey }) };
     });

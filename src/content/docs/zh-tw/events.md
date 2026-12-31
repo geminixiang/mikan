@@ -13,7 +13,7 @@ description: 透過 event tool 管理的排程 agent 執行之事件格式與處
 
 ### 立即
 
-紀錄一建立就會執行，例如 agent 在回合結束時替自己排的接續工作。
+紀錄一建立就會排入佇列。例如，代理可以在當前回合結束前安排後續工作。
 
 ```json
 {
@@ -55,7 +55,8 @@ description: 透過 event tool 管理的排程 agent 執行之事件格式與處
   "conversationId": "C123",
   "conversationKind": "shared",
   "userId": "U123",
-  "text": "Check inbox and summarize",
+  "thread": "1700000000.000001",
+  "text": "Remind the team to post daily updates here.",
   "schedule": "0 9 * * 1-5",
   "timezone": "Asia/Taipei"
 }
@@ -73,22 +74,26 @@ Cron 格式：`minute hour day-of-month month day-of-week`
 
 每個事件檔案都必須有 `type`、`conversationId` 與 `text`；其餘為選填，而各類型專屬的欄位（`at`、`schedule` + `timezone`）在該類型中則是必填。schema 由 `src/events/index.ts` 擁有——每個讀取者與寫入者都會經過它的 parser 與 builder。
 
-| 欄位               | 說明                                                                                                   |
-| ------------------ | ------------------------------------------------------------------------------------------------------ |
-| `platform`         | 目標 bot 平台（例如 `slack`）。若省略，當兩個平台共用同一個 raw conversation id 時，這個檔案就會有歧義 |
-| `conversationId`   | 要發送到的原始平台頻道或 DM ID——不是 office key                                                        |
-| `conversationKind` | `"shared"`（頻道）或 `"direct"`（DM）                                                                  |
-| `userId`           | 請求者的平台使用者 ID，不是帳號授權憑證。                                                              |
+| 欄位               | 說明                                                                                                       |
+| ------------------ | ---------------------------------------------------------------------------------------------------------- |
+| `platform`         | 目標 bot 平台（例如 `slack`）。若省略，當兩個平台共用同一個 raw conversation id 時，這個檔案就會有歧義     |
+| `conversationId`   | 要發送到的原始平台頻道或 DM ID——不是 office key                                                            |
+| `conversationKind` | `"shared"`（頻道）或 `"direct"`（DM）                                                                      |
+| `thread`           | 討論串、回覆或主題的[工作階段](/zh-tw/sessions/)後綴（選填）。主機只記錄後綴，不寫入完整的工作階段識別碼。 |
+| `parentMessageId`  | 回覆 Discord 訊息時，主機會將後綴存入此欄位，而非 `thread`。                                               |
+| `userId`           | 請求者的平台使用者 ID，不是帳號授權憑證。                                                                  |
 
 ## Session 綁定
 
-事件內容應自成一體。office 排程器在主工作階段執行立即和單次事件。週期事件每次使用新的工作階段和佇列，但共用 office 的電腦和檔案。`event-run-` 開頭的後綴不是平台討論串。DM 個人排程另行處理。
+Office 的立即、單次和週期事件都會在建立時所在的私訊、頻道、討論串或主題中，與使用者的訊息一起排隊，逐一執行並在原處回覆。工作階段忙碌時，提醒可能延遲；產生長篇報告也可能讓下一則訊息多等一會兒。
 
-## Thread 目標
+事件是系統通知，不會以你的名義發言。它會讀取工作階段歷史並將結果留在其中，但不會繼承上一位發言者的個人工具。指令仍可使用整台電腦已有的權限。DM 個人排程另行處理。
 
-事件會以頂層訊息送達。不應把它們埋在歷史 thread 或回覆串中。
+## 討論串目標
 
-agent 可用的 `event` tool 會自動填入路由欄位。請使用它，不要手寫 JSON。
+想在哪裡收到提醒，就在那裡提出要求。主機會自動為 `event` 工具填入傳送目標。在別處編輯提醒不會改變傳送目標。若要移動，請先取消，再到目標工作階段重新建立。
+
+沒有 `thread` 的舊檔案仍會送到頂層。可以用 `history` 查看過去單獨執行的週期事件。
 
 ## 生命週期
 

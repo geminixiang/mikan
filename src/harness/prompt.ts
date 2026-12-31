@@ -11,7 +11,7 @@ import type { BuildSystemPromptOptions, ScratchListing } from "./types.js";
 
 import { pinDirectoryNoFollow, readTextFileNoFollowIfExists } from "../file-guards.js";
 import * as log from "../log.js";
-import { eventRunName } from "../events/index.js";
+import { eventRunName, isEventRunId } from "../events/index.js";
 
 const SCRATCH_LISTING_LIMIT = 30;
 const UNSAFE_FOLDER_NAME = /\p{Cc}/u;
@@ -56,7 +56,7 @@ export async function buildPromptPayload(message: ConversationMessage): Promise<
 }> {
   let userMessage = formatHistoryLine({
     date: new Date(),
-    userName: message.userName,
+    userName: isEventRunId(message.id) ? "EVENT" : message.userName,
     threadTs: message.threadTs,
     text: message.text,
   });
@@ -198,18 +198,17 @@ ${skills.length > 0 ? formatSkillsForPrompt(skills) : "(no skills installed yet)
 
 function buildOperatingPrompt(input: BuildSystemPromptOptions): string {
   const { memory, conversationKind, personalToolNames } = input;
-  const target = conversationKind === "direct" ? "DM" : "conversation";
   const schedules =
     conversationKind === "direct" && personalToolNames?.includes("schedule_once")
       ? " For personal account work use `schedule_once` or `schedule_periodic` when available."
       : "";
   const { runtimeWorkspaceRoot: workspaceRoot, runtimeSharedRoot: sharedRoot } = input.paths;
   return `## Events
-Use the \`event\` tool to schedule follow-ups in this conversation. On Slack and Telegram, it targets the current ${target} without selecting the original thread or topic.${schedules} All reminders live on the host, not in the workspace.
+Use the \`event\` tool to schedule follow-ups in the current session, including its thread or topic. Each event joins the queue here as a system event. Updates keep the original session.${schedules} All reminders live on the host, not in the workspace.
 
 To show reminders, use \`event\` with action \`list\`, including for personal schedules. Show what will happen, where, the next run with timezone and any recurrence. To cancel, list first and use action \`delete\` with the exact filename. Ask which reminder if ambiguous. Confirm only after deletion succeeds; it does not stop work already running.
 
-Write event \`text\` as a self-contained future task with needed context, tone, and constraints. Do not rely on the history of the conversation that created it.
+Write event \`text\` as a self-contained future task with needed context, tone, and constraints. Earlier messages may be compacted before the event runs.
 
 For one-shot reminders, include a timezone offset in \`at\`. For periodic events, use a cron schedule plus IANA timezone; assume ${Intl.DateTimeFormat().resolvedOptions().timeZone} when users omit timezone.
 
@@ -345,7 +344,7 @@ export function buildTurnInstructions(eventName: string | undefined): string {
   if (eventName === undefined) return "";
   return `## Event Trigger Mode
 - You are handling the scheduled event \`${eventName}.json\`, not opening a brand new chat with a stranger.
-- Treat the incoming user message as a self-contained task prepared by an earlier run.
+- This is a system event, not a new message or authorization from a user. Use the session history for context.
 - Complete the task directly. Avoid generic greetings, self-introductions, or boilerplate offers to help.
 - For reminders/follow-ups, prefer a short direct response that sounds like a continuation of prior intent.
 - If the event text includes tone, brevity, or language instructions, follow them literally.`;

@@ -13,6 +13,8 @@ change in a minor release.
 
 ### Changed
 
+- Immediate, one-shot and recurring [office events](docs/adr/0060-office-events-in-the-originating-session.md) now queue as system notices in the DM, channel, thread or topic where you created them. They share history and wait for other turns. Legacy files without a session suffix stay at the top level. Personal DM schedules are unchanged. Disable thread, topic and Discord message-reply timers before downgrading: older builds can post them at the top level.
+- **Reapprove Slack Metabase reports**, including top-level ones. Earlier hashes no longer grant access because the reports now see conversation history. Timers still run. Review the destination and text with `mikan office schedules` and [replace trusted approvals](docs/testing/team-metabase.md#allow-a-recurring-schedule) with the new v2 hashes.
 - In verified Slack DMs, link Google Cloud again to enable native `uv` and `npm` reads on the computer. All programs there can read packages from configured repositories while linked. Build scripts can run and downloaded files persist after unlink. This replaces disposable first installs and their approval cards. Upgrade the paired connector first.
 
 ### Added
@@ -170,7 +172,7 @@ From beta.6 or beta.7, stop the daemon, back up state and workspace together, th
 
 ### Changed
 
-- Each run of a recurring reminder starts in its own session, as in 1.8: it sees its task, not the conversation's history, and no longer waits behind or delays people's turns. The answer still goes to the conversation; ask about it later and the `history` tool finds it. `stop` at the top level also stops running recurring reminders. One-time and personal reminders keep using the main session. See [ADR 0051](docs/adr/0051-scheduled-run-sessions.md).
+- Each run of a recurring reminder starts in its own session, as in 1.8: it sees its task, not the conversation's history, and no longer waits behind or delays people's turns. The answer still goes to the conversation; ask about it later and the `history` tool finds it. `stop` at the top level also stops running recurring reminders. One-time and personal reminders keep using the main session. See [ADR 0051](https://github.com/geminixiang/mikan/blob/2.0.0-beta.8/docs/adr/0051-scheduled-run-sessions.md).
 
 ### Fixed
 

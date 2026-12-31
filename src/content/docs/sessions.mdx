@@ -21,12 +21,14 @@ import { Card, CardGrid, FileTree } from "@astrojs/starlight/components";
 
 A session key is `conversationId` on its own, or `conversationId:suffix` for a scoped session. The suffix is whatever the platform uses to identify a thread or reply target.
 
-| Platform | `sessionKey` rule                                                                                                          | Notes                                                                         |
-| -------- | -------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
-| Slack    | top-level and DM: `channelId`; thread (including in a DM): `channelId:threadTs`                                            | A DM thread has its own session.                                              |
-| Discord  | DM and shared top-level: `channelId`; thread: `parentChannelId:threadChannelId`; reply: `channelId:repliedMessageId`       | a guild thread is addressed by its parent channel plus the thread's own id    |
-| Telegram | Private chat or group top level: `chatId`; Group reply: `chatId:repliedMessageId`; Forum topic: `chatId:message_thread_id` | Group replies and forum topics are branches of the same chat.                 |
-| GitHub   | `GH_<owner>_<repo>_<number>`                                                                                               | one issue or pull request is one flat session; inline review threads included |
+| Platform | `sessionKey` rule                                                                                                                  | Notes                                                                         |
+| -------- | ---------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| Slack    | top-level and DM: `channelId`; thread (including in a DM): `channelId:threadTs`                                                    | A DM thread has its own session.                                              |
+| Discord  | DM and shared top-level: `channelId`; thread: `parentChannelId:threadChannelId`; reply: `channelId:repliedMessageId`               | a guild thread is addressed by its parent channel plus the thread's own id    |
+| Telegram | Private chat or group top level: `chatId`; Group reply: `chatId:repliedMessageId`; Forum topic: `chatId:topic-<message_thread_id>` | Group replies and forum topics are branches of the same chat.                 |
+| GitHub   | `GH_<owner>_<repo>_<number>`                                                                                                       | one issue or pull request is one flat session; inline review threads included |
+
+[Office events](/events/) reuse the key of the session where you created them. Older `event-run-` suffixes identify historical runs, not platform threads.
 
 ## Session keys and offices
 

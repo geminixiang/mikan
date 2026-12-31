@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ChannelType, Collection, Events, type Guild } from "discord.js";
 import { afterEach, beforeEach, describe, expect, onTestFinished, test, vi } from "vitest";
+import { createRegistrationSource, noticeTransportRegistry } from "../runtime/registered-notice.js";
 import type { MessagingEventHandler } from "../runtime/types.js";
 import { officeInstallations } from "../office/installations.js";
 import { installSessionStorage } from "../sessions/session-store.js";
@@ -674,6 +675,63 @@ describe("DiscordMessagingBot message routing", () => {
       }
     },
   );
+
+  test("a scheduled Discord reply distinguishes a thread from its parent message even when IDs match", async () => {
+    const journal = startTurnJournal(
+      join(workspace.stateDir, "notices.sqlite"),
+      connectOfficeRecords,
+    );
+    const ports = noticeTransportRegistry(
+      journal,
+      officeInstallations(workspace, installSessionStorage).officeRecords,
+      () => false,
+    );
+    const parent = vi.spyOn(DiscordMessagingBot.prototype, "postReply").mockResolvedValue("sent");
+    const thread = vi
+      .spyOn(DiscordMessagingBot.prototype, "postInThread")
+      .mockResolvedValue("sent");
+    const top = vi.spyOn(DiscordMessagingBot.prototype, "postMessage").mockResolvedValue("sent");
+    onTestFinished(() => {
+      parent.mockRestore();
+      thread.mockRestore();
+      top.mockRestore();
+    });
+    const bot = new DiscordMessagingBot(makeHandler(), {
+      token: "fixture",
+      client: new FakeDiscordClient(),
+      claimInteraction: () => false,
+      installOffice: officeInstallations(workspace, installSessionStorage).installDiscordOffice,
+      installNoticeTarget: (bind) => ports.install("discord", bind),
+    });
+    await bot.start();
+    try {
+      const connect: import("../runtime/types.js").ConnectNotices = (lookup) =>
+        ports.connect(lookup, async (message) => message.text);
+      await ports.ready("discord", connect);
+      const register = createRegistrationSource(connect);
+      const address = createOfficeAddress("discord", "C1");
+      for (const [label, destination] of [
+        ["thread", "123"],
+        ["reply", undefined],
+      ] as const) {
+        const deliver = register({
+          address,
+          sessionKey: "C1:123",
+          thread: destination,
+          kind: "scheduled",
+          occurrence: "event:report",
+          fireId: label,
+        });
+        expect(await deliver({ kind: "scheduled", text: label })).toBe("accepted");
+      }
+    } finally {
+      await bot.stop();
+      journal.close();
+    }
+    expect(parent.mock.calls).toEqual([["C1", "123", "reply"]]);
+    expect(thread.mock.calls).toEqual([["C1", "123", "thread"]]);
+    expect(top).not.toHaveBeenCalled();
+  });
 
   test.each(["missing", "unknown channel"] as const)(
     "a %s thread never falls back to its surviving starter for notices or ordinary replies",

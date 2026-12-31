@@ -17,4 +17,6 @@ description: 选择旧版迁移、主机历史切换与回滚流程。
 
 如果主工作树和链接工作树都已移动，请只在采用新布局的隔离容器内用副本测试，并显式传入两个已核实的路径：`git -C /workspace/scratch/main worktree repair /workspace/scratch/task`。如果链接工作树缺少 `.git` 指针，先与配套备份核对，不要凭预检结果猜测并重建指针。
 
+[Office 事件](/zh-cn/events/)现在会读取创建时所在会话的历史。Slack 的 Metabase 报告如果沿用旧哈希，仍会运行，但无法访问 Metabase，顶层报告也不例外。请使用新版程序运行 `mikan office schedules`，逐条核对目标和内容后再批准 v2 哈希。旧版会忽略 `thread`，可能把回复发到顶层。降级前请停用讨论串和话题中的定时任务，等待已排队的工作完成。
+
 停止所有写入进程，验证工作区、状态与配置能一起恢复。处理旧容器和共享账号后，再按手册[切换主机聊天记录](/upgrade-2.0.0/#host-history-cutover)。回滚时使用配套的旧数据和原程序，不要让旧版打开已升级的数据。

@@ -23,7 +23,7 @@ import { officeInstallations } from "../office/installations.js";
 import { readOfficeSchedules } from "../office/registered-file.js";
 import { storedOfficeRecords } from "../office/scope.js";
 import { createConversationRuntime } from "../runtime/conversation-runtime.js";
-import { noticeTransportRegistry } from "../runtime/registered-notice.js";
+import { createRegistrationSource, noticeTransportRegistry } from "../runtime/registered-notice.js";
 import { startTurnJournal } from "../runtime/turn-journal.js";
 import { installSlackStartup } from "../runtime/slack-startup.js";
 import type {
@@ -35,7 +35,6 @@ import type {
   RunnerFactory,
 } from "../runtime/types.js";
 import type { BoundSessionStorage, WorkspaceProjection } from "../office/types.js";
-import { makeScheduledRunSessionKey } from "../sessions/session-key.js";
 import { installSessionStorage, SessionStore } from "../sessions/session-store.js";
 
 type StartupTranscript =
@@ -104,13 +103,15 @@ function installation(scheduledRunner?: Runner) {
     officeInstallations(workspace, installSessionStorage).conflictsWithScheduledInstallation,
   );
   let connect!: ConnectNotices;
+  const runnerFactory = vi.fn<RunnerFactory>((input) =>
+    scheduledRunner && input.trustModel === "open-trigger"
+      ? Promise.resolve(scheduledRunner)
+      : localRunnerFactory(workspace, models)(input),
+  );
   const runtime = createConversationRuntime({
     ...runtimeServices(stateDir),
     models,
-    runnerFactory: (input) =>
-      scheduledRunner && input.sessionKey !== "C123"
-        ? Promise.resolve(scheduledRunner)
-        : localRunnerFactory(workspace, models)(input),
+    runnerFactory,
     notices: {
       connect: ports.connect,
       install: (fn) => {
@@ -151,7 +152,7 @@ function installation(scheduledRunner?: Runner) {
     journal.close();
     rmSync(dir, { recursive: true, force: true });
   });
-  return { office, faux, runtime, ports, connect, scheduler, posts, commits };
+  return { office, faux, runtime, ports, connect, scheduler, posts, commits, runnerFactory };
 }
 
 const bot: MessagingBot = {
@@ -218,7 +219,7 @@ async function periodic(office: ReturnType<typeof installation>["office"], text:
   });
 }
 
-test("a periodic run sees only its own task, answers in the channel, and stays out of the main session's context", async () => {
+test("a periodic task shares the main session context and records its confirmed answer once", async () => {
   const { office, faux, runtime, ports, connect, scheduler, posts } = installation();
   const seen: string[] = [];
   const answer = (text: string) => (context: unknown) => {
@@ -237,13 +238,12 @@ test("a periodic run sees only its own task, answers in the channel, and stays o
   scheduler.stop();
 
   expect(seen[1]).toContain("PERIODIC-TASK");
-  expect(seen[1]).not.toContain("MAIN-SECRET");
-  expect(seen[1]).not.toContain("MAIN-ANSWER-ONE");
+  expect(seen[1]).toContain("MAIN-SECRET");
+  expect(seen[1]).toContain("MAIN-ANSWER-ONE");
   const [post] = posts;
   expect(post?.text).toContain("PERIODIC-ANSWER");
   expect(post?.thread).toBeUndefined();
-  expect(post?.sessionKey.startsWith("C123:event-run-")).toBe(true);
-  expect(post?.sessionKey.endsWith("-hourly-report")).toBe(true);
+  expect(post?.sessionKey).toBe("C123");
 
   const recorded = readFileSync(office.logPath, "utf8")
     .split("\n")
@@ -262,8 +262,8 @@ test("a periodic run sees only its own task, answers in the channel, and stays o
   const second = personTurn(office, "1000.2", "what did I ask you to remember?");
   await runtime.handleEvent(second.event, bot, second.context);
   expect(seen[2]).toContain("MAIN-SECRET");
-  expect(seen[2]).not.toContain("PERIODIC-TASK");
-  expect(seen[2]).not.toContain("PERIODIC-ANSWER");
+  expect(seen[2]).toContain("PERIODIC-TASK");
+  expect(seen[2]).toContain("PERIODIC-ANSWER");
   const range = { offset: 0, limit: 100 };
   const synced = await historyReader(office).read({ ...range, omitSessionAnswers: true });
   expect(synced.map((line) => line.text)).toEqual(["CHANNEL-CHATTER"]);
@@ -273,20 +273,19 @@ test("a periodic run sees only its own task, answers in the channel, and stays o
   ]);
 
   const main = JSON.stringify(await (await SessionStore.inspect(office, "C123"))?.getEntries());
-  expect(main).not.toContain("PERIODIC");
+  expect(main).toContain("PERIODIC-TASK");
+  expect(main).toContain("PERIODIC-ANSWER");
   const scope = { chat: historyReader(office), office, sessionKey: "C123" };
-  expect(await runHistory(scope, { action: "sessions" })).toContain(
-    "(scheduled run hourly-report,",
-  );
+  expect(await runHistory(scope, { action: "sessions" })).not.toContain("scheduled run");
   const found = await runHistory(scope, { action: "search", query: "PERIODIC-ANSWER" });
   expect(found).toContain("1 matching entries in 1 sessions");
-  expect(found).toContain("scheduled run hourly-report");
+  expect(found).toContain("(main, current,");
   expect(await runHistory(scope, { action: "chat", query: "PERIODIC-ANSWER" })).toContain(
     "1 matching chat messages",
   );
 });
 
-test("each tick gets a fresh session and a one-shot reminder stays in the main session", async () => {
+test("successive ticks and a one-shot reminder all stay in the main session", async () => {
   const { office, faux, ports, connect, scheduler, posts } = installation();
   faux.setResponses(Array.from({ length: 4 }, (_, i) => fauxAssistantMessage(`RUN-${i}`)));
   await periodic(office, "PERIODIC-TASK");
@@ -295,7 +294,7 @@ test("each tick gets a fresh session and a one-shot reminder stays in the main s
   await vi.waitFor(() => expect(posts.length).toBeGreaterThanOrEqual(2), { timeout: 5000 });
   scheduler.stop();
   const keys = posts.map((post) => post.sessionKey);
-  expect(new Set(keys).size).toBe(keys.length);
+  expect(new Set(keys)).toEqual(new Set(["C123"]));
 
   posts.length = 0;
   const store = new OfficeEventStore(office.eventFiles());
@@ -311,6 +310,79 @@ test("each tick gets a fresh session and a one-shot reminder stays in the main s
   scheduler.start();
   await vi.waitFor(() => expect(posts).toHaveLength(1), { timeout: 5000 });
   expect(posts[0]).toMatchObject({ sessionKey: "C123", thread: undefined });
+});
+
+test("an immediate event queues between people without inheriting or replacing their MCP access", async () => {
+  const { office, faux, runtime, ports, connect, scheduler, commits, runnerFactory } =
+    installation();
+  let started = false;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  const order: string[] = [];
+  faux.setResponses([
+    async () => {
+      started = true;
+      await gate;
+      order.push("first");
+      return fauxAssistantMessage("one");
+    },
+    () => {
+      order.push("event");
+      return fauxAssistantMessage("two");
+    },
+    () => {
+      order.push("second");
+      return fauxAssistantMessage("three");
+    },
+  ]);
+  await ports.ready("slack", connect);
+  const first = personTurn(office, "1000.1", "first question");
+  const person = runtime.handleEvent(first.event, bot, first.context);
+  await vi.waitFor(() => expect(started).toBe(true), { timeout: 5000 });
+  await new OfficeEventStore(office.eventFiles(), scheduler).create("alarm.json", {
+    ...address,
+    type: "immediate",
+    text: "check",
+  });
+  await vi.waitFor(() => expect(commits).toHaveLength(1));
+  const second = personTurn(office, "1000.2", "second question");
+  const next = runtime.handleEvent(second.event, bot, second.context);
+  release();
+  await Promise.all([person, next]);
+  expect(await Promise.all(commits)).toEqual(["settled"]);
+  expect(order).toEqual(["first", "event", "second"]);
+  expect(runnerFactory.mock.calls.map(([input]) => input.trustModel)).toEqual([
+    "membership",
+    "open-trigger",
+    "membership",
+  ]);
+});
+
+test("a reminder answers only in its originating thread and records the matching chat route", async () => {
+  const { office, faux, ports, connect, posts, commits } = installation();
+  const thread = "1700000000.000100";
+  const sessionKey = `C123:${thread}`;
+  faux.setResponses([fauxAssistantMessage("THREAD-ANSWER")]);
+  const register = createRegistrationSource(connect);
+  const facts = {
+    address,
+    sessionKey,
+    thread,
+    kind: "scheduled" as const,
+    occurrence: "event:thread",
+    fireId: "once",
+  };
+  const notice = { kind: "scheduled" as const, text: "remind" };
+  const pending = register(facts)(notice);
+  await ports.ready("slack", connect);
+  expect(await pending).toBe("accepted");
+  expect(await register(facts)(notice)).toBe("accepted");
+  expect(await Promise.all(commits)).toEqual(["settled"]);
+  expect(posts).toEqual([{ thread, sessionKey, text: expect.stringContaining("THREAD-ANSWER") }]);
+  expect(await historyReader(office).read({ offset: 0, limit: 10 })).toEqual([
+    expect.objectContaining({ ts: POSTED_ID, threadTs: thread, text: posts[0]!.text }),
+  ]);
+  expect(await SessionStore.inspect(office, "C123")).toBeUndefined();
 });
 
 test("stop at the top level of the conversation ends a running periodic run with one notice", async () => {
@@ -330,7 +402,7 @@ test("stop at the top level of the conversation ends a running periodic run with
   await ports.ready("slack", connect);
   await vi.waitFor(() => expect(started).toBe(true), { timeout: 5000 });
   scheduler.stop();
-  expect(runtime.isRunning(address, "C123")).toBe(false);
+  expect(runtime.isRunning(address, "C123")).toBe(true);
   expect(runtime.getRunningSessions()).toHaveLength(1);
 
   const transport = {
@@ -402,9 +474,9 @@ test("a periodic run that fails without a stop is still reported as failed", asy
   expect(warning.mock.calls).toContainEqual(["Scheduled event work failed"]);
 });
 
-test("a top-level stop waits for every stopped run when one of them fails", async () => {
+test("a top-level stop still waits for a recovered legacy run and a person when one fails", async () => {
   const { run, runner } = failsWhenStopped();
-  const { office, faux, runtime, ports, connect, scheduler } = installation(runner);
+  const { office, faux, runtime, ports, connect } = installation(runner);
   let started = false;
   let release!: () => void;
   const gate = new Promise<void>((resolve) => (release = resolve));
@@ -418,11 +490,17 @@ test("a top-level stop waits for every stopped run when one of them fails", asyn
   const person = personTurn(office, "1000.1", "long task");
   const main = runtime.handleEvent(person.event, bot, person.context);
   await vi.waitFor(() => expect(started).toBe(true), { timeout: 5000 });
-  await periodic(office, "PERIODIC-TASK");
-  scheduler.start();
+  const pending = createRegistrationSource(connect)({
+    address,
+    sessionKey: "C123:event-run-1798344000000-report",
+    thread: undefined,
+    kind: "scheduled",
+    occurrence: "event:report",
+    fireId: "before-upgrade",
+  })({ kind: "scheduled", text: "PERIODIC-TASK" });
   await ports.ready("slack", connect);
+  expect(await pending).toBe("accepted");
   await vi.waitFor(() => expect(run).toHaveBeenCalled(), { timeout: 5000 });
-  scheduler.stop();
   const before = runtime.getRunningSessions().length;
   expect(before).toBeGreaterThanOrEqual(2);
   const transport = stopTransport();
@@ -480,11 +558,7 @@ test("stopping a periodic run in the middle of a command reports Stopped and no 
 });
 
 test.each([
-  [
-    "a periodic run",
-    makeScheduledRunSessionKey("C123", "hourly-report", "2026-12-27T04:00:00Z"),
-    undefined,
-  ],
+  ["a periodic run", "C123:event-run-1798344000000-hourly-report", undefined],
   ["a thread", "C123:1700000000.000100", "1700000000.000100"],
 ])(
   "after a restart %s continues where its answers go",

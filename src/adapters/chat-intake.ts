@@ -20,6 +20,7 @@ interface ChatTransport {
   installed(): string | null;
   post?(channel: string, text: string): Promise<unknown>;
   postInThread?(channel: string, thread: string, text: string): Promise<unknown>;
+  postReply?(channel: string, parent: string, text: string): Promise<unknown>;
 }
 
 interface DirectInput extends Pick<EdgeFacts, "user" | "occurrence"> {
@@ -51,6 +52,7 @@ export function createChatIntake(transport: ChatTransport, options: ChatBindings
       installation: installed,
       closed: () => stopped,
       kind: bot.conversationKindOf.bind(bot),
+      postReply: transport.postReply,
       post: post ?? bot.postMessage.bind(bot),
       postInThread: postInThread ?? bot.postInThread?.bind(bot),
     }),

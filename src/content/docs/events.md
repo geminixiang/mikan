@@ -13,7 +13,7 @@ Run `mikan migrate` only with the 1.8.x binary before upgrading. Version 2.0 has
 
 ### Immediate
 
-Runs as soon as the record is created — a hand-off the agent schedules for itself at the end of a turn, for example.
+Joins the queue as soon as the record is created. For example, the agent can schedule a follow-up while finishing its current turn.
 
 ```json
 {
@@ -55,7 +55,8 @@ Trigger on a cron schedule. The file stays in place until it is deleted.
   "conversationId": "C123",
   "conversationKind": "shared",
   "userId": "U123",
-  "text": "Check inbox and summarize",
+  "thread": "1700000000.000001",
+  "text": "Remind the team to post daily updates here.",
   "schedule": "0 9 * * 1-5",
   "timezone": "Asia/Taipei"
 }
@@ -78,17 +79,21 @@ Common schedules:
 | `platform`         | Target bot platform, for example `slack`. Omitting it makes the file ambiguous when two platforms share a raw conversation id |
 | `conversationId`   | Raw platform channel or DM ID to send to — not an office key                                                                  |
 | `conversationKind` | `"shared"` (channel) or `"direct"` (DM)                                                                                       |
+| `thread`           | Optional [session](/sessions/) suffix for a thread, reply or topic. The host records only the suffix, not the full key.       |
+| `parentMessageId`  | For Discord message replies, the host stores the suffix here instead of `thread`.                                             |
 | `userId`           | Requesting platform user ID. Not proof of account access.                                                                     |
 
 ## Session binding
 
-Write self-contained event text. In the office scheduler, immediate and one-shot events use the main session. Each periodic tick gets a new session with its own queue but shares the office computer and files. Its `event-run-` suffix is not a platform thread. Personal DM schedules are handled separately.
+Immediate, one-shot and periodic office events enter the same queue as human messages in the DM, channel, thread or topic where you created them. They run one turn at a time and reply there. A busy session can delay a reminder, and a long report can delay your next turn.
+
+Each event is a system notice, not a message from you. It sees the session history and adds to it without inheriting the last speaker’s personal tools. Commands still have any access granted to the whole computer. Personal DM schedules are handled separately.
 
 ## Thread target
 
-Events are delivered as top-level messages. They should not be buried inside old threads or reply chains.
+Ask for a reminder in the thread where you want the reply. The host fills in the route for the `event` tool. Editing the reminder elsewhere does not move it. To move it, cancel it first and recreate it in the destination session.
 
-The agent's `event` tool fills routing fields automatically. Use it instead of hand-writing JSON.
+Existing files without `thread` still target the top level. Earlier periodic runs remain available in `history`.
 
 ## Lifecycle
 

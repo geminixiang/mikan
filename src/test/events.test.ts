@@ -655,6 +655,37 @@ describe("EventScheduler", () => {
     scheduler.stop();
   });
 
+  test("a recovered loop keeps sending events to the creating thread", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-31T03:00:00Z"));
+    const { bot, enqueueEvent } = makeMessagingBot("slack");
+    const scheduler = new EventScheduler(
+      bindScheduleRecovery(workspace(), readOfficeSchedules),
+      observeNotices({ slack: bot }),
+    );
+    const store = new OfficeEventStore(office("slack", "C1").eventFiles());
+    await store.create("loop.json", {
+      type: "periodic",
+      platform: "slack",
+      conversationId: "C1",
+      thread: "1000.123456",
+      text: "check CI",
+      schedule: "* * * * *",
+      timezone: "UTC",
+    });
+    scheduler.start();
+    await vi.advanceTimersByTimeAsync(121_000);
+    scheduler.stop();
+    expect(enqueueEvent).toHaveBeenCalledTimes(2);
+    for (const [event] of enqueueEvent.mock.calls)
+      expect(event).toMatchObject({
+        sessionKey: "C1:1000.123456",
+        thread_ts: "1000.123456",
+        user: "EVENT",
+        ts: "event:loop",
+      });
+  });
+
   test("keeps periodic events on disk when the queue is full", async () => {
     vi.useFakeTimers();
     const { bot, enqueueEvent } = makeMessagingBot("slack");

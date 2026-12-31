@@ -53,7 +53,7 @@ listener or restart polling after shutdown begins.
 
 ## Conversation lifetime
 
-One office owns a main Pi conversation and one managed computer. Threads use the same files. Only a [verified DM thread](adr/0018-one-durable-storage-per-office.md) can fork at a registered, confirmed parent reply. Other chat threads start from their own chat. GitHub review threads stay in the pull request session. Each non-personal periodic notice starts an empty side session and posts back at the top level ([ADR 0051](adr/0051-scheduled-run-sessions.md)). This is a context boundary, not filesystem isolation. A change of authorized mounts may require a replacement once the computer is free. Background job sandboxes are disposable, not additional user computers.
+One office owns a main Pi conversation and one managed computer. Threads use the same files. Only a [verified DM thread](adr/0018-one-durable-storage-per-office.md) can fork at a registered, confirmed parent reply. Other chat threads start from their own chat. GitHub review threads stay in the pull request session. [Office events](adr/0060-office-events-in-the-originating-session.md) queue as system notices alongside human turns in the session that created them. They share its history and reply destination, not the last sender’s permissions. A change of authorized mounts may require a replacement once the computer is free. Background job sandboxes are disposable, not additional user computers.
 
 `ChatHistorySync` only selects eligible messages, deduplicates, respects pre-existing reset markers and excludes the triggering message and later queued events. Pi Durable owns compaction. This replaces the age and message-count window in ADR 0035 without changing platform history acquisition limits.
 

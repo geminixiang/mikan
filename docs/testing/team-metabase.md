@@ -24,15 +24,17 @@ One binding per team and channel, one connection per binding, no wildcard. The h
 
 Recurring schedules get no Metabase tool unless listed. One-time reminders and background jobs never do.
 
-1. Have the schedule created in the channel, then print its definition on the host:
+**Upgrading from v1 approvals:** Review every report, including top-level ones. A report now runs with the originating session’s history. Timers still run with old approvals, but cannot query Metabase. They can still see earlier results in the session. Remove obsolete approvals rather than carrying both versions.
+
+1. Create the schedule in the intended channel or thread, then print its definition on the host:
 
 ```sh
 mikan office schedules
 ```
 
-Each line gives `file`, `channel`, `sha256`, `cron`, `timezone` and `text`. Read the text. Refuse a schedule that tells the model to follow a file, a message or a link: the hash does not cover those, and a run can send what it read out through the sandbox's network access.
+Each line gives `file`, `channel`, `sha256`, `cron`, `timezone` and `text`, plus `thread` for a thread target. Check the destination and read the text. The session can contain untrusted messages and tool results; a thread does not narrow the approved channel audience. Refuse a schedule that tells the model to follow a file, a message or a link: the hash does not cover those, and a run can send what it read out through the sandbox's network access.
 
-2. List the file and hash under the channel's binding:
+2. If you trust that context, list the file and its new `sha256` under the channel's binding. Replace the example values with the reviewed output:
 
 ```json
 {
@@ -55,7 +57,7 @@ Each line gives `file`, `channel`, `sha256`, `cron`, `timezone` and `text`. Read
 }
 ```
 
-The hash covers the normalized text, cron expression and time zone, and the channel. A change that alters the hash removes access, whether made by a person or by the agent's `event` tool. Print and review the new definition before listing it again. Reapproval allows new ticks from the reviewed definition, not pending or running ticks from the old one. A tick queued by an older build without a recorded hash still runs without Metabase; let the next approved tick run rather than replaying the earlier report. A listed schedule gets these tools and no other credential.
+The v2 hash covers the normalized text, cron expression and time zone, channel and optional thread, not the session history. A change that alters the hash removes access, whether made by a person or by the agent's `event` tool. Print and review the new definition before listing it again. Reapproval allows new ticks from the reviewed definition, not pending or running ticks from the old one. A tick queued with a v1 hash or no hash still runs without Metabase; let the next approved tick run rather than replaying the earlier report. A listed schedule gets these tools and no other credential.
 
 ## Acceptance
 

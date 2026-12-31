@@ -164,13 +164,8 @@ export class TelegramMessagingBot implements MessagingBot {
         bot: this,
         handler,
         installed: () => this.botUserId,
-        post: async (channel, text) => {
-          for (const part of telegramNoticeParts(text)) {
-            await this.postMessage(channel, part);
-          }
-        },
-        postInThread: (channel, thread, text) =>
-          this.postReply(Number(channel), Number(thread), text),
+        post: (channel, text) => this.#postNotice(channel, text),
+        postInThread: (channel, thread, text) => this.#postNotice(channel, text, thread),
       },
       options,
     );
@@ -289,8 +284,10 @@ export class TelegramMessagingBot implements MessagingBot {
           };
         },
         deliverSharedFailure: async (channel, thread, occurrence, text, topic) => {
-          if (topic === "telegram-topic")
-            return this.#postTopicNotice(channel, Number(thread), Number(occurrence), text);
+          if (topic === "telegram-topic") {
+            await this.#postTopicNotice(channel, Number(thread), Number(occurrence), text);
+            return;
+          }
           const sent = await this.client.api.sendMessage(
             channel,
             text,
@@ -454,10 +451,23 @@ export class TelegramMessagingBot implements MessagingBot {
     };
   }
 
+  async #postNotice(channel: string, text: string, thread?: string) {
+    const topic = thread?.startsWith("topic-");
+    const id = thread && positiveMessageId(topic ? thread.slice(6) : thread);
+    if (thread && !id) throw new Error("Invalid Telegram notice destination");
+    const target = id ? (topic ? { topic: id } : { replyToMessageId: id }) : undefined;
+    let first: number | undefined;
+    for (const part of telegramNoticeParts(text)) {
+      const posted = await this.#sendRich(Number(channel), part, undefined, target);
+      first ??= posted;
+    }
+    return first === undefined ? undefined : String(first);
+  }
+
   async #postTopicNotice(channel: string, topic: number, occurrence: number, text: string) {
     if (!validId(topic)) throw new Error("Missing Telegram topic");
     const sent = await this.client.api.sendMessage(channel, text, replyOptions(occurrence, topic));
-    confirmedMessageId(Number(channel), sent);
+    return String(confirmedMessageId(Number(channel), sent));
   }
 
   async postMessageRaw(
@@ -482,13 +492,15 @@ export class TelegramMessagingBot implements MessagingBot {
     chatId: number,
     markdown: string,
     keyboard?: InlineKeyboardMarkup,
-    reply?: { replyToMessageId: number; topic?: number },
+    reply?: { replyToMessageId?: number; topic?: number },
   ) {
     return telegramRetry(async () => {
       const destination = reply
         ? [
             {
-              ...replyOptions(reply.replyToMessageId, reply.topic),
+              ...(reply.replyToMessageId === undefined
+                ? topicOptions(reply.topic)
+                : replyOptions(reply.replyToMessageId, reply.topic)),
               ...(keyboard ? { reply_markup: keyboard } : {}),
             },
           ]
@@ -824,10 +836,17 @@ export class TelegramMessagingBot implements MessagingBot {
         const event = telegramEvent(type, { ...fields, text });
         const topic = msg.is_topic_message ? msg.message_thread_id : undefined;
         const responder = createTelegramResponder(event, this, receipt.confirm, topic);
-        if (topic !== undefined)
-          responder.postNotice = (notice) =>
-            this.#postTopicNotice(fields.channel, topic, Number(fields.ts), notice);
+        const replyToTopic =
+          topic === undefined
+            ? undefined
+            : (notice: string) =>
+                this.#postTopicNotice(fields.channel, topic, Number(fields.ts), notice);
+        if (replyToTopic)
+          responder.postNotice = async (notice) => {
+            await replyToTopic(notice);
+          };
         await this.#chat.enqueue({
+          replyToParentMessage: replyToTopic,
           eventBase: event,
           addressed,
           commitPublic: this.#chat.publicReceipt?.({

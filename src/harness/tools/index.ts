@@ -1,4 +1,5 @@
 import { createAttachTool, normalizeAttachRuntimePath, readRuntimeFile } from "./attach.js";
+import { platformThreadOf } from "../../sessions/session-key.js";
 import { posix } from "node:path";
 import type { createEventTool } from "./event.js";
 import { createGenerateImageTool } from "./generate-image.js";
@@ -54,10 +55,15 @@ export function createMikanTools(
     ].map(withSecretRedaction),
     bindRun: ({ message, responder, platformName, platformScope, runtimeWorkspaceRoot }) => {
       const { address, userId } = message;
+      const suffix = platformThreadOf(message.sessionKey);
+      const discordReply =
+        platformName === "discord" && (message.conversationKind === "direct" || !message.threadTs);
       setEventContext({
         platform: platformName,
         conversationId: address.conversationId,
         conversationKind: message.conversationKind,
+        thread: discordReply ? undefined : suffix,
+        parentMessageId: discordReply ? suffix : undefined,
         userId,
       });
       setUploadFunction(async (filePath, title, task, context) => {

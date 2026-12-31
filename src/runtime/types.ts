@@ -265,6 +265,7 @@ interface SessionIdentity {
   sessionKey: string;
 }
 export interface ConversationRuntimeState extends RunningSession {
+  readonly trustModel: PlatformTrustModel;
   retireActiveWork?: () => void;
   turnCancellation?: AbortController;
   running: boolean;
@@ -370,6 +371,7 @@ export interface Notice {
 }
 export type Deliver = (notice: Notice) => Promise<QueueOutcome>;
 export interface NoticeRoute extends Readonly<SessionIdentity> {
+  readonly parentMessageId?: string;
   readonly thread: string | undefined;
 }
 export interface NoticeRegistration extends NoticeRoute {

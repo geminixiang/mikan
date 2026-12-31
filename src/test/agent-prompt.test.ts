@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import {
   appendTriggerAttribution,
+  buildPromptPayload,
   buildSystemPrompt,
   buildTurnInstructions,
   listScratchFolders,
@@ -166,10 +167,25 @@ describe("turn instructions", () => {
     expect(buildTurnInstructions(undefined)).toBe("");
   });
 
+  test("labels a scheduled turn as EVENT rather than a human in the session history", async () => {
+    const { userMessage } = await buildPromptPayload({
+      address: createOfficeAddress("slack", "C1"),
+      conversationKind: "shared",
+      sessionKey: "C1:1000.5",
+      threadTs: "1000.5",
+      id: "event:daily-summary",
+      userId: "EVENT",
+      text: "Check",
+    });
+    expect(userMessage).toContain("[EVENT] [in-thread:1000.5]: Check");
+  });
+
   test("names the event file in event-trigger mode", () => {
     const result = buildTurnInstructions("daily-summary");
     expect(result).toContain("## Event Trigger Mode");
     expect(result).toContain("`daily-summary.json`");
+    expect(result).toMatch(/system event/i);
+    expect(result).toContain("not a new message or authorization from a user");
     expect(result).not.toContain("Triggered by");
   });
 });
@@ -387,7 +403,9 @@ describe("sandbox environment description", () => {
     });
     const events = prompt.split("## Events\n")[1]?.split("\n## ")[0] ?? "";
     expect(events).toContain("`event` tool to schedule follow-ups");
-    expect(events).toContain("current DM without selecting the original thread or topic");
+    expect(events).toContain("current session");
+    expect(events).toContain("thread or topic");
+    expect(events).toContain("original session");
     expect(events).toMatch(/self-contained/i);
     expect(events).not.toMatch(/do not inherit normal conversation history/i);
     expect(events).toContain("`schedule_once` or `schedule_periodic` when available");

@@ -151,23 +151,27 @@ interface NoticeTransportOptions {
   kind(channel: string): "direct" | "shared";
   post(channel: string, text: string): Promise<unknown>;
   postInThread?(channel: string, thread: string, text: string): Promise<unknown>;
+  postReply?(channel: string, parent: string, text: string): Promise<unknown>;
 }
 export class MessagingQueueMap {
   noticeTarget(options: NoticeTransportOptions): BindNoticeTarget {
-    const { platform, closed, kind, post, postInThread, installation } = options;
+    const { platform, closed, kind, post, postInThread, postReply, installation } = options;
     return (inspect) => (actual) => {
       const route = inspect(actual);
       if (!route || route.address.platform !== platform || closed()) return undefined;
-      const { thread, sessionKey } = route;
-      if (thread && !postInThread) return undefined;
+      const { thread, sessionKey, parentMessageId } = route;
+      if ((thread && !postInThread) || (parentMessageId && !postReply)) return undefined;
       const channel = route.address.conversationId;
       const queue = this.get(sessionKey);
       return {
         installation: installation?.() ?? undefined,
         kind: kind(channel),
         offer: (commit) => (closed() ? "closed" : queue.offerNotice(commit)),
-        reply: (text) =>
-          thread && postInThread ? postInThread(channel, thread, text) : post(channel, text),
+        reply: (text) => {
+          if (thread && postInThread) return postInThread(channel, thread, text);
+          if (parentMessageId && postReply) return postReply(channel, parentMessageId, text);
+          return post(channel, text);
+        },
       };
     };
   }

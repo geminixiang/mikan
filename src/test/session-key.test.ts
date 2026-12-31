@@ -6,7 +6,6 @@ import {
   conversationIdOf,
   deriveSessionKey,
   isThreadSessionKey,
-  makeScheduledRunSessionKey,
   makeThreadSessionKey,
   platformThreadOf,
   scheduledRunEventOf,
@@ -140,10 +139,9 @@ describe("session-key grammar", () => {
   });
 });
 
-describe("scheduled-run session keys", () => {
+describe("legacy scheduled-run session keys", () => {
   test("a periodic run key belongs to its conversation, names its event, and is not a platform thread", () => {
-    const key = makeScheduledRunSessionKey("C123", "weekly report", "2026-12-27T04:00:00.000Z");
-    expect(key).toBe("C123:event-run-1798344000000-weekly%20report");
+    const key = "C123:event-run-1798344000000-weekly%20report";
     expect(assertSessionKeyBelongsToConversation(key, "C123")).toBe(key);
     expect(isThreadSessionKey(key)).toBe(true);
     expect(scheduledRunEventOf(key)).toBe("weekly report");
@@ -151,7 +149,7 @@ describe("scheduled-run session keys", () => {
   });
 
   test("event names with separators or control characters still make a valid key", () => {
-    const key = makeScheduledRunSessionKey("C123", "a\\b\nc-d", "2026-12-27T04:00:00.000Z");
+    const key = "C123:event-run-1798344000000-a%5Cb%0Ac-d";
     expect(assertSessionKeyBelongsToConversation(key, "C123")).toBe(key);
     expect(scheduledRunEventOf(key)).toBe("a\\b\nc-d");
   });
