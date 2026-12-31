@@ -1,3 +1,5 @@
+import type { JournalWork } from "../../runtime/types.js";
+import type { ScheduleTiming } from "../../events/types.js";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { personalScheduleFiles } from "../../events/index.js";
@@ -27,5 +29,17 @@ export function registeredScheduleFiles(
   return personalScheduleFiles({
     recover: bindScheduleRecovery(workspace, read),
     bind: snapshots.schedulePublications(scheduleDirectory),
+  });
+}
+
+export function scheduleFor(work: JournalWork, timing: ScheduleTiming) {
+  return work.writeSchedule({
+    platform: work.anchor.platform,
+    conversationId: work.anchor.privateOfficeId,
+    conversationKind: "direct",
+    text: timing.text,
+    ...("at" in timing
+      ? { type: "one-shot", at: timing.at }
+      : { type: "periodic", schedule: timing.cron, timezone: timing.timezone }),
   });
 }

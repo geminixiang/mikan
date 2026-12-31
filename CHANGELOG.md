@@ -13,7 +13,8 @@ change in a minor release.
 
 ### Changed
 
-- Immediate, one-shot and recurring [office events](docs/adr/0060-office-events-in-the-originating-session.md) now queue as system notices in the DM, channel, thread or topic where you created them. They share history and wait for other turns. Legacy files without a session suffix stay at the top level. Personal DM schedules are unchanged. Disable thread, topic and Discord message-reply timers before downgrading: older builds can post them at the top level.
+- Immediate, one-shot and recurring [office events](docs/adr/0060-office-events-in-the-originating-session.md) now queue as system notices in the DM, channel, thread or topic where you created them. They share history and wait for other turns. Legacy files without a session suffix stay at the top level. Disable thread, topic and Discord message-reply timers before downgrading: older builds can post them at the top level.
+- The agent uses [one `event` tool](docs/adr/0061-one-event-tool.md) for reminders and personal schedules. Even in DMs, reminders default to office events. For tasks that need your personal account, say so in your DM. You can change the time of an existing personal schedule without deleting it or changing its owner.
 - **Reapprove Slack Metabase reports**, including top-level ones. Earlier hashes no longer grant access because the reports now see conversation history. Timers still run. Review the destination and text with `mikan office schedules` and [replace trusted approvals](docs/testing/team-metabase.md#allow-a-recurring-schedule) with the new v2 hashes.
 - In verified Slack DMs, link Google Cloud again to enable native `uv` and `npm` reads on the computer. All programs there can read packages from configured repositories while linked. Build scripts can run and downloaded files persist after unlink. This replaces disposable first installs and their approval cards. Upgrade the paired connector first.
 

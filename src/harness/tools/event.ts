@@ -9,6 +9,7 @@ import {
 } from "../../events/index.js";
 import type { EventPayload, EventStore } from "../../events/types.js";
 import * as log from "../../log.js";
+import type { MikanToolRunContext } from "./types.js";
 import { optionalString, choiceParameter, textToolResult } from "./host-fn-tool.js";
 
 const eventSchema = Type.Object({
@@ -27,7 +28,13 @@ const eventSchema = Type.Object({
   at: optionalString("ISO 8601 timestamp with offset, required for one-shot events"),
   schedule: optionalString("Cron schedule, required for periodic events"),
   timezone: optionalString("IANA timezone, required for periodic events"),
-  filenamePrefix: optionalString("Optional filename prefix for the event file"),
+  personal: Type.Optional(
+    Type.Boolean({
+      description:
+        "Only for creating a one-shot or periodic task needing the DM owner's linked account. Omit for ordinary reminders and updates; updates keep the original access.",
+    }),
+  ),
+  filenamePrefix: optionalString("Optional filename prefix for an ordinary event file"),
 });
 
 interface EventToolContext {
@@ -37,6 +44,12 @@ interface EventToolContext {
   parentMessageId?: string;
   conversationKind: ConversationKind;
   userId: string;
+  schedule?: MikanToolRunContext["schedule"];
+}
+
+interface EventInvocation extends EventToolContext {
+  taskId: number;
+  signal?: AbortSignal;
 }
 
 type EventToolParams = Static<typeof eventSchema>;
@@ -54,7 +67,7 @@ export function createEventTool(eventStore: EventStore) {
     description:
       "CRUD tool for scheduled events owned by the current office. Other offices' events cannot be listed, read, changed, or deleted. New events run in the current session, including its thread or topic. Updates keep the original session. Event text must be self-contained.",
     parameters: eventSchema,
-    execute: async (params, _api, { abortSignal: signal }) => {
+    execute: async (params, api, { abortSignal: signal }) => {
       signal?.throwIfAborted();
       if (!eventContext) {
         throw new Error("Event context not configured");
@@ -64,7 +77,9 @@ export function createEventTool(eventStore: EventStore) {
         eventStore.address.conversationId !== eventContext.conversationId
       )
         throw new Error("Event context does not match the current office");
-      return textToolResult(await runEventAction(eventStore, params, eventContext));
+      return textToolResult(
+        await runEventAction(eventStore, params, { ...eventContext, taskId: api.taskId, signal }),
+      );
     },
   });
 
@@ -79,7 +94,7 @@ export function createEventTool(eventStore: EventStore) {
 async function runEventAction(
   eventStore: EventStore,
   params: EventToolParams,
-  context: EventToolContext,
+  context: EventInvocation,
 ): Promise<string> {
   const action = params.action ?? "create";
   if (action === "list") {
@@ -92,24 +107,38 @@ async function runEventAction(
   }
   if (action === "delete") {
     const filename = requireFilename(params);
-    await eventStore.delete(filename);
+    const writer =
+      context.conversationKind === "direct" ? context.schedule?.(context.taskId) : undefined;
+    await eventStore.delete(filename, writer);
     return `Deleted event ${filename}`;
   }
-  return writeEvent(eventStore, action, params, context);
+  const { schedule, taskId, signal, ...destination } = context;
+  const payload = buildToolEventPayload(params, destination);
+  const original = action === "update" ? await eventStore.read(requireFilename(params)) : undefined;
+  signal?.throwIfAborted();
+  const personal = original ? original.personalSchedule === true : params.personal === true;
+  if (params.personal !== undefined && params.personal !== personal)
+    throw new Error("An update cannot change personal access");
+  if (personal) {
+    if (payload.type === "immediate") throw new Error("Personal events cannot be immediate");
+    if (destination.conversationKind !== "direct" || !schedule)
+      throw new Error("Personal scheduling requires a verified DM owner for this turn");
+    const write = schedule(taskId);
+    const filename = original ? write(payload, original.filename) : write(payload);
+    return formatEventWriteResult(action, filename, payload);
+  }
+  const filename =
+    original?.filename ??
+    `${sanitizeFileSegment(params.filenamePrefix || payload.type)}-${Date.now()}.json`;
+  return writeOfficeEvent(eventStore, action, filename, payload);
 }
 
-async function writeEvent(
+async function writeOfficeEvent(
   eventStore: EventStore,
   action: "create" | "update",
-  params: EventToolParams,
-  context: EventToolContext,
+  filename: string,
+  payload: EventPayload,
 ): Promise<string> {
-  const payload = buildToolEventPayload(params, context);
-
-  const filename =
-    action === "update"
-      ? requireFilename(params)
-      : `${sanitizeFileSegment(params.filenamePrefix || payload.type || "event")}-${Date.now()}.json`;
   const verbs = WRITE_VERBS[action];
 
   log.logInfo(
@@ -139,7 +168,7 @@ function buildToolEventPayload(params: EventToolParams, context: EventToolContex
   if (!params.type) {
     throw new Error("`type` is required for create and update actions");
   }
-  if (!params.text) {
+  if (!params.text?.trim()) {
     throw new Error("`text` is required for create and update actions");
   }
 
@@ -216,5 +245,6 @@ function sanitizeFileSegment(value: string): string {
     .toLowerCase()
     .replace(/[^a-z0-9._-]+/g, "-")
     .replace(/^-+|-+$/g, "");
+  if (sanitized === "work" || sanitized.startsWith("work-")) return `event-${sanitized}`;
   return sanitized || "event";
 }

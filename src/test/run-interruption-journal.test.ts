@@ -9,7 +9,7 @@ import {
   readFileSync,
   writeFileSync,
 } from "node:fs";
-import { registeredScheduleFiles } from "./fixtures/registered-schedule-files.js";
+import { registeredScheduleFiles, scheduleFor } from "./fixtures/registered-schedule-files.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -80,9 +80,9 @@ afterEach(() => {
 test("a DM can list and cancel its pending reminders after restart, not another DM's", async () => {
   const journal = boot();
   const parent = journal.start(receipt)!;
-  parent.registerOnce({ text: "finished", at: new Date(0).toISOString() });
-  parent.registerOnce({ text: "check inventory", at: "2099-01-01T12:00:00Z" });
-  parent.registerPeriodic({ text: "daily", cron: "0 9 * * *", timezone: "Asia/Taipei" });
+  scheduleFor(parent, { text: "finished", at: new Date(0).toISOString() });
+  scheduleFor(parent, { text: "check inventory", at: "2099-01-01T12:00:00Z" });
+  scheduleFor(parent, { text: "daily", cron: "0 9 * * *", timezone: "Asia/Taipei" });
   parent.settle();
   expect(journal.acceptDueFires()[0]?.start()?.settle()).toBe(true);
   journal.close();
@@ -94,7 +94,20 @@ test("a DM can list and cancel its pending reminders after restart, not another 
     const { tool, setEventContext } = createEventTool(
       new OfficeEventStore(office.eventFiles(), undefined, restored.pendingSchedule),
     );
-    setEventContext({ platform: "slack", conversationId, conversationKind: "direct", userId });
+    const editor = restored.start({
+      ...receipt,
+      privateOfficeId: conversationId,
+      ownerUserId: userId,
+      privatePeerId: userId,
+      occurrenceId: "cancel",
+    })!;
+    setEventContext({
+      platform: "slack",
+      conversationId,
+      conversationKind: "direct",
+      userId,
+      schedule: () => (payload, filename) => editor.writeSchedule(payload, filename).filename,
+    });
     return callableTool(tool);
   }
   const own = dm("dm-a", "peer-a"),
@@ -207,7 +220,7 @@ test("a ready private tick finishes the readable DM without consuming the unread
       encodedCause: issuer.identity.persistenceFor(issuer.identity.attestDM(actual)).encodeCause(),
     })!;
     expect(
-      parent.registerOnce({ text: `check ${id}`, at: new Date(0).toISOString() }),
+      scheduleFor(parent, { text: `check ${id}`, at: new Date(0).toISOString() }),
     ).toBeDefined();
     expect(parent.settle()).toBe(true);
   }
@@ -269,7 +282,7 @@ test("replacing a registered schedule file after queue admission cannot start pe
   const journal = boot(),
     parent = journal.start(receipt)!;
   expect(
-    parent.registerOnce({ text: "private reminder", at: new Date(0).toISOString() }),
+    scheduleFor(parent, { text: "private reminder", at: new Date(0).toISOString() }),
   ).toBeDefined();
   parent.settle();
   const [fire] = journal.acceptDueFires();
@@ -382,7 +395,7 @@ test.each(["job", "schedule"] as const)(
     })!;
     const cmd = "check inventory";
     const job = kind === "job" ? parent.registerJob(cmd) : undefined;
-    if (!job) parent.registerOnce({ text: cmd, at: new Date(0).toISOString() });
+    if (!job) scheduleFor(parent, { text: cmd, at: new Date(0).toISOString() });
     parent.settle();
     job?.complete({ status: "exited", exitCode: 0 });
     initial.close();
@@ -485,7 +498,7 @@ test.each(["lookup", "ack", "file", "work"])(
       if (held !== "work") second.settle("a2");
     }
     const b = start(receipt);
-    b.registerOnce({ text: "reminder", at: new Date(0).toISOString() });
+    scheduleFor(b, { text: "reminder", at: new Date(0).toISOString() });
     if (held === "file")
       await expect(b.attachBytes(Buffer.from("fixture"), "b.txt", undefined, 1)).rejects.toThrow(
         /pending/,
@@ -639,7 +652,7 @@ test.each(["human", "schedule", "shutdown"])(
       ...receipt,
       encodedCause: issuer.identity.persistenceFor(issuer.identity.attestDM(parent)).encodeCause(),
     })!;
-    if (kind === "schedule") work.registerOnce({ text: "reminder", at: new Date(0).toISOString() });
+    if (kind === "schedule") scheduleFor(work, { text: "reminder", at: new Date(0).toISOString() });
     work.settle("old");
     first.close();
     const journal = boot(undefined, (_platform, text) => [text]);
@@ -1310,7 +1323,7 @@ test("a restarted daemon reports an unobserved job as unknown without creating p
 test("pending recovery notices never quote old commands or labels, even after secrets rotate", async () => {
   const first = boot();
   const parent = first.start(receipt)!;
-  parent.registerOnce({ text: "private label", at: new Date(0).toISOString() });
+  scheduleFor(parent, { text: "private label", at: new Date(0).toISOString() });
   parent.registerJob("private command");
   parent.settle();
   expect(first.acceptDueFires()).toHaveLength(1);
@@ -1407,7 +1420,7 @@ test("offline periodic ticks yield one original-DM notice, no catch-up work, and
     const first = boot();
     const work = first.start(receipt)!;
     expect(
-      work.registerPeriodic({ text: " check  stock ", cron: "* * * * *", timezone: "UTC" }),
+      scheduleFor(work, { text: " check  stock ", cron: "* * * * *", timezone: "UTC" }),
     ).toBeDefined();
     work.settle();
     first.close();
@@ -1456,7 +1469,7 @@ test.each(["queued", "started", "settled"] as const)(
     const due = new Date(Date.now() - 1000).toISOString();
     const first = boot();
     const work = first.start(receipt)!;
-    const registration = work.registerOnce({
+    const registration = scheduleFor(work, {
       text: "  check  \n inventory " + "x".repeat(70),
       at: due,
     });

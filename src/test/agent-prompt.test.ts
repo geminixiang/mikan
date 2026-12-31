@@ -186,6 +186,7 @@ describe("turn instructions", () => {
     expect(result).toContain("`daily-summary.json`");
     expect(result).toMatch(/system event/i);
     expect(result).toContain("not a new message or authorization from a user");
+    expect(result).toContain("Do not schedule the same task again");
     expect(result).not.toContain("Triggered by");
   });
 });
@@ -223,12 +224,7 @@ describe("attach path validation", () => {
   });
 });
 
-const personalToolNames = [
-  "request_github_login",
-  "request_login",
-  "schedule_once",
-  "schedule_periodic",
-];
+const personalToolNames = ["request_github_login", "request_login"];
 
 describe("host conversation and access", () => {
   const input = {
@@ -264,12 +260,13 @@ describe("host conversation and access", () => {
     expect(prompt).toContain("wait for confirmation");
     expect(prompt).toContain("`git` and `gh` over HTTPS");
     expect(prompt).toContain("`request_login`");
+    expect(prompt).not.toContain("personal: true");
     expect(prompt).not.toContain("/pi-login");
   });
 
   test.each([
     { turn: "viewer", names: undefined },
-    { turn: "scheduled", names: ["schedule_once", "schedule_periodic"] },
+    { turn: "scheduled", names: [] },
   ])("a $turn DM is direct but not evidence of a login", ({ names }) => {
     const prompt = buildSystemPrompt({
       ...input,
@@ -278,7 +275,7 @@ describe("host conversation and access", () => {
     });
     expect(prompt).toContain("This is already a direct message (DM).");
     expect(prompt).toContain("Do not infer personal access");
-    if (!names) expect(prompt).not.toMatch(/schedule_once|gh search prs|pi-login/);
+    if (!names) expect(prompt).not.toMatch(/personal: true|gh search prs|pi-login/);
     expect(prompt).not.toMatch(
       /propose_install|#engineering|team_github|continue_in_dm|request_github_login|request_login|use the connected account directly|already work as that person/,
     );
@@ -339,7 +336,7 @@ describe("Google Cloud guidance", () => {
       paths,
       memory: "Previously linked Google Cloud.",
       conversationKind: "direct",
-      personalToolNames: ["schedule_once"],
+      personalToolNames: [],
       platform: { ...PLATFORM, name },
       skills: [],
       projection: promptProjection({ address: { conversationId: "D123" } }),
@@ -388,13 +385,13 @@ describe("sandbox environment description", () => {
     rmSync(stateDir, { recursive: true, force: true });
   });
 
-  test("distinguishes event follow-ups from personal DM schedules", () => {
+  test("one event tool asks for missing intent and edits in place without changing access", () => {
     const workspace = createWorkspace({ root: workspaceDir, stateDir });
     const office = workspace.office(createOfficeAddress("slack", "D123"));
     const prompt = buildSystemPrompt({
       paths,
       conversationKind: "direct",
-      personalToolNames,
+      personalEvents: true,
       memory: "",
       platform: PLATFORM,
       skills: [],
@@ -408,7 +405,15 @@ describe("sandbox environment description", () => {
     expect(events).toContain("original session");
     expect(events).toMatch(/self-contained/i);
     expect(events).not.toMatch(/do not inherit normal conversation history/i);
-    expect(events).toContain("`schedule_once` or `schedule_periodic` when available");
+    expect(events).toContain("定時任務");
+    expect(events).toContain("ask what to do and when");
+    expect(events).toContain("immediately");
+    expect(events).toContain("AM or PM");
+    expect(events).toContain("action `update`");
+    expect(events).toContain("not delete and recreate");
+    expect(events).toContain("`personal: true` only");
+    expect(events).toContain("linked account");
+    expect(prompt).not.toMatch(/schedule_once|schedule_periodic/);
   });
 
   test("adds the suggested replies section only for a platform that shows them", () => {

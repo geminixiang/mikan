@@ -1,3 +1,4 @@
+import type { PersonalEventWrite } from "../events/types.js";
 import type { Message, Models, Usage } from "@earendil-works/pi-ai";
 import type {
   Conversation,
@@ -75,6 +76,7 @@ export interface SessionInspection {
 }
 
 export interface TaskFence {
+  readonly schedule?: (task: number) => PersonalEventWrite;
   otherTool?(): void;
   onRecoveryRefused?(): void;
   readonly personalContext?: string;

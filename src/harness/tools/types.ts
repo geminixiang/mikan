@@ -1,3 +1,4 @@
+import type { PersonalEventWrite } from "../../events/types.js";
 import type { BlockList } from "node:net";
 import type { ToolRegistration } from "@earendil-works/pi-durable";
 import type { TSchema } from "typebox";
@@ -26,6 +27,7 @@ export type PlatformToolPackFactory = (
 ) => PlatformToolPack;
 
 export interface MikanToolRunContext {
+  readonly schedule?: (task: number) => PersonalEventWrite;
   message: Pick<
     ConversationMessage,
     "address" | "sessionKey" | "conversationKind" | "userId" | "threadTs"

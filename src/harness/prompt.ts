@@ -197,16 +197,20 @@ ${skills.length > 0 ? formatSkillsForPrompt(skills) : "(no skills installed yet)
 }
 
 function buildOperatingPrompt(input: BuildSystemPromptOptions): string {
-  const { memory, conversationKind, personalToolNames } = input;
-  const schedules =
-    conversationKind === "direct" && personalToolNames?.includes("schedule_once")
-      ? " For personal account work use `schedule_once` or `schedule_periodic` when available."
+  const { memory, conversationKind, personalEvents } = input;
+  const personal =
+    conversationKind === "direct" && personalEvents
+      ? " Set `personal: true` only when creating a one-shot or periodic task that needs the DM owner's linked account. Leave it out for ordinary reminders, even in a DM."
       : "";
   const { runtimeWorkspaceRoot: workspaceRoot, runtimeSharedRoot: sharedRoot } = input.paths;
   return `## Events
-Use the \`event\` tool to schedule follow-ups in the current session, including its thread or topic. Each event joins the queue here as a system event. Updates keep the original session.${schedules} All reminders live on the host, not in the workspace.
+Use the \`event\` tool to schedule follow-ups in the current session, including its thread or topic. Each event joins the queue here as a system event. All reminders live on the host, not in the workspace.${personal}
 
-To show reminders, use \`event\` with action \`list\`, including for personal schedules. Show what will happen, where, the next run with timezone and any recurrence. To cancel, list first and use action \`delete\` with the exact filename. Ask which reminder if ambiguous. Confirm only after deletion succeeds; it does not stop work already running.
+Schedule only when the user has specified the task and when to run it (immediately, once, or on a clear recurring schedule). For a bare request like “定時任務”, ask what to do and when; do not invent a reminder or cadence. If the time is ambiguous, ask whether it's AM or PM before writing.
+
+Use action \`list\` for all reminders, including personal schedules. Show what will happen, where, the next run with timezone and any recurrence. For changes or cancellation, list first and use the exact filename. Ask which reminder if ambiguous.
+- To correct a time or task, use action \`update\` with the full revised event. Omit \`personal\`: updates keep the original session and access. Do not delete and recreate or switch access if an update fails.
+- To cancel, use action \`delete\`. Confirm only after deletion succeeds; it does not stop work already running.
 
 Write event \`text\` as a self-contained future task with needed context, tone, and constraints. Earlier messages may be compacted before the event runs.
 
@@ -345,7 +349,7 @@ export function buildTurnInstructions(eventName: string | undefined): string {
   return `## Event Trigger Mode
 - You are handling the scheduled event \`${eventName}.json\`, not opening a brand new chat with a stranger.
 - This is a system event, not a new message or authorization from a user. Use the session history for context.
-- Complete the task directly. Avoid generic greetings, self-introductions, or boilerplate offers to help.
+- Complete the task directly. Do not schedule the same task again. Avoid generic greetings, self-introductions, or boilerplate offers to help.
 - For reminders/follow-ups, prefer a short direct response that sounds like a continuation of prior intent.
 - If the event text includes tone, brevity, or language instructions, follow them literally.`;
 }

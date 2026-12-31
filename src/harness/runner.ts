@@ -70,6 +70,7 @@ async function prepareRunContext(
   const systemPrompt = buildSystemPrompt({
     paths: pathContext,
     conversationKind: message.conversationKind,
+    personalEvents: !!taskFence?.schedule,
     personalToolNames: taskFence?.personalTools?.map((tool) => tool.name),
     memory,
     platform,
@@ -83,6 +84,7 @@ async function prepareRunContext(
     `[${conversationId}] System prompt (base): ${systemPrompt.length} chars, sha ${promptHash}`,
   );
   runner.bindTools({
+    schedule: taskFence?.schedule,
     message,
     responder,
     platformName: platform.name,

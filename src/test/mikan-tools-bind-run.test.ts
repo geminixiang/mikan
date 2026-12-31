@@ -92,6 +92,52 @@ describe("createMikanTools bindRun", () => {
     },
   );
 
+  test("only explicit linked-account events use the current DM turn and task's writer", async () => {
+    const store = eventStore();
+    const runAddress = createOfficeAddress("slack", "D1");
+    const create = vi.fn().mockResolvedValue({ size: 1 });
+    const { tools, bindRun } = createMikanTools(
+      { env: () => undefined },
+      createEventTool({ ...store, address: runAddress, create }),
+      {},
+    );
+    const run = {
+      message: {
+        address: runAddress,
+        sessionKey: "D1:1000.5",
+        conversationKind: "direct" as const,
+        userId: "U1",
+      },
+      responder: {} as TurnResponder,
+      platformName: "slack",
+      runtimeWorkspaceRoot: "/workspace",
+    };
+    const write = vi.fn(() => "work-actual.json");
+    const schedule = vi.fn(() => write);
+    bindRun({ ...run, schedule });
+    const event = tools.find((tool) => tool.name === "event")!;
+    const once = { type: "one-shot", at: "2099-01-01T09:00:00Z", text: "Check" };
+    await runTestTool(event, { ...once, personalSchedule: true });
+    expect(schedule).not.toHaveBeenCalled();
+    const personal = { ...once, personal: true, filename: "ignored.json", userId: "U2" };
+    const result = await runTestTool(event, personal, { taskId: 42 });
+    expect(schedule).toHaveBeenCalledWith(42);
+    expect(write).toHaveBeenCalledWith({
+      ...once,
+      platform: "slack",
+      conversationId: "D1",
+      conversationKind: "direct",
+      thread: "1000.5",
+      userId: "U1",
+    });
+    expect(result.content[0]).toMatchObject({ text: expect.stringContaining("work-actual.json") });
+
+    bindRun(run);
+    await expect(runTestTool(event, personal)).rejects.toThrow(/personal/i);
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(create).toHaveBeenCalledTimes(1);
+  });
+
   test("attach uploads a staged copy of a workspace file through the run's responder", async () => {
     let uploaded: { content: string; title?: string } | undefined;
     const { attach, root: workspace } = boundAttachTool(async (bytes, _name, title) => {

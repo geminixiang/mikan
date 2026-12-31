@@ -37,6 +37,7 @@ Numbers are stable. Gaps are intentional. When a decision changes, update the af
 - [0027 · Interrupted runs](0027-interrupted-runs-continue-after-restart.md)
 - [0033 · Background jobs](0033-background-jobs.md)
 - [0060 · Office events in the originating session](0060-office-events-in-the-originating-session.md)
+- [0061 · One event tool, explicit personal access](0061-one-event-tool.md)
 
 ### Chat
 

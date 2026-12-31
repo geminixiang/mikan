@@ -207,10 +207,10 @@ function scheduleRecordWriter(office: Office, name: string) {
   return (mode: "create" | "writeAtomic", content: string) =>
     officeFiles(office).state[mode](ref, Buffer.from(content));
 }
-export function bindSchedulePublication<F>(
+export function bindSchedulePublication(
   workspace: Workspace,
   registered: (office: OfficeAddress, installation: string) => boolean,
-  open: (dir: string, identity: string) => { publish(name: string, write: () => void): F },
+  open: typeof scheduleDirectory,
 ) {
   const identity = disk.inodeId(lstatSync(workspace.stateDir, { bigint: true }));
   return (
@@ -230,19 +230,26 @@ export function bindSchedulePublication<F>(
       const office = workspace.office(facts.office);
       office.ensure();
       const files = open(join(office.stateDir, "events"), identity);
+      const verify = () => {
+        const live = lookup(record);
+        if (
+          !live ||
+          live.installation !== facts.installation ||
+          !registered(office.address, live.installation) ||
+          live.owner !== facts.owner ||
+          live.peer !== facts.peer ||
+          !sameOffice(live.office, office.address)
+        )
+          throw new Error("Schedule registration expired");
+      };
       return Object.freeze({
         address: office.address,
+        read(name: string) {
+          verify();
+          return files.read(name);
+        },
         publish(name: string, content: string) {
-          const live = lookup(record);
-          if (
-            !live ||
-            live.installation !== facts.installation ||
-            !registered(office.address, live.installation) ||
-            live.owner !== facts.owner ||
-            live.peer !== facts.peer ||
-            !sameOffice(live.office, office.address)
-          )
-            throw new Error("Schedule registration expired");
+          verify();
           const write = scheduleRecordWriter(office, name);
           return files.publish(name, () => write("create", content));
         },

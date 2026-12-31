@@ -88,6 +88,25 @@ describe("createEventTool", () => {
     );
   });
 
+  test.each(["work", " Work Report "])(
+    "keeps ordinary %s prefixes editable",
+    async (filenamePrefix) => {
+      const { tool } = officeTool();
+      const event = callableTool(tool);
+      await event.execute("create", { type: "immediate", text: "Check", filenamePrefix });
+      const [{ filename }] = JSON.parse(
+        firstText(await event.execute("list", { action: "list" })),
+      ).events;
+      expect(filename).not.toMatch(/^work-/);
+      await event.execute("edit", {
+        action: "update",
+        filename,
+        type: "immediate",
+        text: "Review",
+      });
+    },
+  );
+
   test("writes a top-level Slack event into the office's host-only events dir", async () => {
     vi.spyOn(Date, "now").mockReturnValue(1700000000000);
     const { tool, own } = officeTool();
@@ -222,6 +241,81 @@ describe("createEventTool", () => {
         },
       },
     ]);
+  });
+
+  test("uses the stored personal marker to correct a time without replacing the reminder via office tools", async () => {
+    const filename = "work-legacy.json";
+    const dm = { ...context, conversationKind: "direct" as const };
+    const payload = {
+      ...dm,
+      type: "periodic" as const,
+      text: "Review",
+      schedule: "38 5 * * *",
+      timezone: "Asia/Taipei",
+    };
+    const read = vi
+      .fn()
+      .mockResolvedValue({ filename, payload, personalSchedule: true, size: 1, mtimeMs: 1 });
+    const store = fakeStore({ read, update: vi.fn(), create: vi.fn(), delete: vi.fn() });
+    const { tool, setEventContext } = createEventTool(store);
+    const event = callableTool(tool);
+    const write = vi.fn(() => "work-updated.json");
+    const schedule = vi.fn(() => write);
+    setEventContext({ ...dm, schedule });
+    const change = {
+      action: "update",
+      filename,
+      type: "periodic",
+      text: "Review",
+      schedule: "38 17 * * *",
+      timezone: payload.timezone,
+    };
+    const result = firstText(await event.execute("correct", change));
+    expect(schedule).toHaveBeenCalledWith(1);
+    expect(write).toHaveBeenCalledWith({ ...payload, schedule: change.schedule }, filename);
+    expect(result).toContain("Updated periodic event work-updated.json");
+    expect(result).toContain("17:38");
+
+    const cancellation = new AbortController();
+    const pending = event.execute("cancelled", change, cancellation.signal);
+    cancellation.abort(Error("cancelled"));
+    await expect(pending).rejects.toThrow("cancelled");
+    write.mockImplementationOnce(() => {
+      throw Error("owner mismatch");
+    });
+    await expect(event.execute("wrong-owner", change)).rejects.toThrow("owner mismatch");
+    await expect(event.execute("downgrade", { ...change, personal: false })).rejects.toThrow(
+      /personal/i,
+    );
+    setEventContext(dm);
+    await expect(event.execute("unverified", change)).rejects.toThrow(/personal/i);
+    expect(write).toHaveBeenCalledTimes(2);
+    for (const action of [store.create, store.update, store.delete])
+      expect(action).not.toHaveBeenCalled();
+  });
+
+  test("cannot add personal access to an ordinary event, an immediate event or a shared turn", async () => {
+    const { tool, setEventContext, own } = officeTool();
+    const event = callableTool(tool);
+    const schedule = vi.fn();
+    const dm = { ...context, conversationKind: "direct" as const, schedule };
+    setEventContext(dm);
+    const once = { type: "one-shot", at: "2099-01-01T09:00:00Z", text: "Check" };
+    await expect(event.execute("blank", { ...once, text: "  ", personal: true })).rejects.toThrow(
+      /text/,
+    );
+    await event.execute("ordinary", once);
+    const [filename] = readdirSync(join(own.stateDir, "events"));
+    await expect(
+      event.execute("upgrade", { ...once, action: "update", filename, personal: true }),
+    ).rejects.toThrow(/personal/i);
+    await expect(
+      event.execute("immediate", { type: "immediate", text: "Check", personal: true }),
+    ).rejects.toThrow(/immediate/i);
+    setEventContext({ ...context, schedule });
+    await expect(event.execute("shared", { ...once, personal: true })).rejects.toThrow(/personal/i);
+    expect(schedule).not.toHaveBeenCalled();
+    expect(readdirSync(join(own.stateDir, "events"))).toEqual([filename]);
   });
 
   test("surfaces store write failures", async () => {

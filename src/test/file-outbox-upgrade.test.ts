@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 import { openReplyOutbox } from "../runtime/reply-outbox.js";
 import { startTurnJournal } from "../runtime/turn-journal.js";
 import { connectOfficeRecords } from "../office/scope.js";
-import { registeredScheduleFiles } from "./fixtures/registered-schedule-files.js";
+import { registeredScheduleFiles, scheduleFor } from "./fixtures/registered-schedule-files.js";
 import { mountLiveReceipts } from "../runtime/live-receipts.js";
 import { createIdentity } from "../identity/index.js";
 import { piFileCalls } from "./fixtures/pi-file-calls.js";
@@ -336,8 +336,8 @@ test.each(["one-shot", "periodic"])(
     const text = "send the report";
     expect(
       kind === "periodic"
-        ? parent.registerPeriodic({ text, cron: "* * * * *", timezone: "UTC" })
-        : parent.registerOnce({ text, at: "2030-01-01T00:01:00Z" }),
+        ? scheduleFor(parent, { text, cron: "* * * * *", timezone: "UTC" })
+        : scheduleFor(parent, { text, at: "2030-01-01T00:01:00Z" }),
     ).toBeDefined();
     parent.settle();
     journal.close();

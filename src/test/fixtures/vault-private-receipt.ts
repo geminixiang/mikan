@@ -15,6 +15,7 @@ import type { ReceiptRun } from "../../runtime/types.js";
 import { runTestTool } from "../tool-api.js";
 import {
   admittedWorkTools,
+  admittedEventSchedule,
   mountLiveReceipts,
   InterruptedReceiptExecution,
 } from "../../runtime/live-receipts.js";
@@ -266,16 +267,25 @@ export async function privateReceiptFixture(
         },
       },
     }));
-    const registrations = {
-      job: ["start_job", { command: "inventory" }],
-      schedule: ["schedule_once", { text: "inventory", at: new Date(0).toISOString() }],
-      periodic: ["schedule_periodic", { text: "inventory", cron: "* * * * * *", timezone: "UTC" }],
-    } as const;
-    const [name, args] = registrations[kind];
-    await runTestTool(
-      workTools(first).find((t) => t.name === name)!,
-      args,
-    );
+    if (kind === "job") {
+      await runTestTool(
+        workTools(first).find((t) => t.name === "start_job")!,
+        { command: "inventory" },
+      );
+    } else {
+      const schedule = admittedEventSchedule(first);
+      if (!schedule) throw Error("No personal event writer");
+      schedule(1)({
+        platform: first.platform,
+        conversationId: first.conversationId,
+        conversationKind: "direct",
+        userId: first.userId,
+        text: "inventory",
+        ...(kind === "schedule"
+          ? { type: "one-shot", at: new Date(0).toISOString() }
+          : { type: "periodic", schedule: "* * * * * *", timezone: "UTC" }),
+      });
+    }
     await close("registered");
     journal.close();
     const restored = startTurnJournal(

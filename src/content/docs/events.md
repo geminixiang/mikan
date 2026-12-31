@@ -3,6 +3,8 @@ title: Events
 description: Event formats and processing flow for scheduled agent runs managed through the event tool.
 ---
 
+Tell Mikan what to do, when, in which time zone and whether to repeat it. For example: “Every weekday at 17:38 Taipei time, remind me here to send the report.” To correct a time, ask to change the existing reminder. If you’re unsure whether it was saved, ask Mikan to list your events before scheduling another one.
+
 ## Where events live
 
 Event records live host-side under `~/.mikan/conversations/<office-key>/events/`, never inside the workspace or any sandbox mount. Agents manage them only through the `event` tool, and the tool only reaches the current office's records: another office's filename reads as "not found", `list` returns only this office's events, and `create` never overwrites an existing file. Deleting a record cancels its timer or cron immediately.
@@ -10,6 +12,8 @@ Event records live host-side under `~/.mikan/conversations/<office-key>/events/`
 Run `mikan migrate` only with the 1.8.x binary before upgrading. Version 2.0 has no migration command. [1.8.x → 2.0](/upgrade-2.0.0/#0-finish-state-migrations-on-18x)
 
 ## Event types
+
+The examples below show ordinary office event files, not tool arguments. The host supplies the destination.
 
 ### Immediate
 
@@ -87,7 +91,11 @@ Common schedules:
 
 Immediate, one-shot and periodic office events enter the same queue as human messages in the DM, channel, thread or topic where you created them. They run one turn at a time and reply there. A busy session can delay a reminder, and a long report can delay your next turn.
 
-Each event is a system notice, not a message from you. It sees the session history and adds to it without inheriting the last speaker’s personal tools. Commands still have any access granted to the whole computer. Personal DM schedules are handled separately.
+Each event is a system notice, not a message from you. It sees the session history and adds to it without inheriting the last speaker’s personal tools. Commands still have any access granted to the whole computer.
+
+The same `event` tool manages personal schedules. Office events are the default even in DMs. If the task needs your personal account, say so in your verified DM. Mikan uses `personal: true` when creating that one-shot or recurring task. The host checks the owner and delivers it through the private turn journal. Use `update` to edit an existing personal schedule, including one created by an older version. It keeps its owner and destination. Editing an office event cannot make it personal.
+
+Edit or cancel a personal schedule as its owner in the original DM or thread. If you need to edit it again, list the schedules first to get its current filename.
 
 ## Thread target
 
@@ -96,6 +104,8 @@ Ask for a reminder in the thread where you want the reply. The host fills in the
 Existing files without `thread` still target the top level. Earlier periodic runs remain available in `history`.
 
 ## Lifecycle
+
+These rules apply to office events. For personal recurring tasks, Mikan reports missed runs after downtime instead of replaying them.
 
 - Immediate and one-shot records retire when the queue accepts the event, not when a reply arrives. If admission fails or is unconfirmed, inspect the logs and check the outcome before rescheduling.
 - A one-shot event whose time passed while mikan was stopped fires as soon as mikan starts, late rather than never.

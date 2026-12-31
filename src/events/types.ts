@@ -11,7 +11,14 @@ export type EventScan = ScheduleScan<{
   record: { filename: string; file: RegisteredEventFile };
 }>;
 
+export type ScheduleTiming =
+  | { text: string; at: string }
+  | { text: string; cron: string; timezone: string };
+
+export type PersonalEventWrite = (payload: EventPayload | "delete", filename?: string) => string;
+
 export interface EventRecord {
+  personalSchedule?: true;
   filename: string;
   payload: EventPayload;
   size: number;
@@ -24,7 +31,7 @@ export interface EventStore {
   list(): Promise<Array<Omit<EventRecord, "payload"> & { payload: EventPayload | null }>>;
   read(filename: string): Promise<EventRecord>;
   update(filename: string, payload: EventPayload): Promise<{ size: number }>;
-  delete(filename: string): Promise<void>;
+  delete(filename: string, personal?: PersonalEventWrite): Promise<void>;
 }
 
 export interface EventScheduleSink {

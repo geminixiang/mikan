@@ -31,6 +31,7 @@ export function localRunnerFactory(
   workspace: Workspace,
   models: CreateRunnerOptions["models"],
   platformToolPackFactories?: CreateRunnerOptions["platformToolPackFactories"],
+  pendingSchedule?: ConstructorParameters<typeof OfficeEventStore>[2],
 ): RunnerFactory {
   return ({ address, ...input }) =>
     createRunner({
@@ -38,7 +39,9 @@ export function localRunnerFactory(
       office: workspace.office(address),
       models,
       platformToolPackFactories,
-      eventTool: createEventTool(new OfficeEventStore(workspace.office(address).eventFiles())),
+      eventTool: createEventTool(
+        new OfficeEventStore(workspace.office(address).eventFiles(), undefined, pendingSchedule),
+      ),
       execution: localExecution(workspace.office(address)),
     });
 }

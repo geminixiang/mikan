@@ -82,7 +82,11 @@ import {
   type MountPublicRun,
 } from "./public-occurrence.js";
 import { installSlackStartup } from "./slack-startup.js";
-import { InterruptedReceiptExecution, mountLiveReceipts } from "./live-receipts.js";
+import {
+  admittedEventSchedule,
+  InterruptedReceiptExecution,
+  mountLiveReceipts,
+} from "./live-receipts.js";
 import { SessionStore } from "../sessions/session-store.js";
 
 const settingsForms = [...slashForms("model"), ...slashForms("autoreply")];
@@ -407,7 +411,8 @@ class ConversationRuntimeImpl implements ConversationRuntime {
   }
 
   private liveCommandReply(text: string, actual: ReceiptRun) {
-    if (actual.fileInputOnly || actual.recovered || !actual.current()) return undefined;
+    if (actual.eventName || actual.fileInputOnly || actual.recovered || !actual.current())
+      return undefined;
     if (!matchCommand(text, slashForms("admin"), { stripMention: true })) return undefined;
     if (!this.options.portalBaseUrl) return "Admin portal is not configured.";
     return new AdminCommandReply(actual, this.options.portalBaseUrl, this.options.adminTokenStore);
@@ -436,6 +441,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
             ? undefined
             : () => this.options.openOwnerMcp!(actual),
         personalTools,
+        schedule: personalTools && admittedEventSchedule(actual),
         personalContext: personalTools && this.options.personalContext?.(actual, personalTools),
         conversation: engine.conversation,
         current: actual.current,
@@ -493,7 +499,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
         const message: ConversationMessage = {
           chat: { read: actual.chat.read },
           projection,
-          id: actual.occurrence,
+          id: actual.eventName ? `event:${actual.eventName}:${workId}` : actual.occurrence,
           turnEntry:
             messageId && !actual.recovered
               ? { type: RUN_CAUSE_CUSTOM_TYPE, data: { messageId, userId } }

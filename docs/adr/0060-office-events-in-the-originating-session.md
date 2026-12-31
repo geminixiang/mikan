@@ -18,7 +18,7 @@ ADR 0051 isolated each tick to limit prompt cost and queue delays. Its synthetic
 
 ## Compatibility
 
-Files without either destination suffix still target the top level. Never infer an old target from the requester or recent messages. Existing `event-run-` sessions remain separate and readable through `history`; preserve their recorded recovery routes and never interpret the reserved suffix as a platform thread. Do not change notice IDs or admit a tick again on restart. Job notices and personal DM schedules in the [turn journal](../../src/runtime/turn-journal.ts) keep their own paths.
+Files without either destination suffix still target the top level. Never infer an old target from the requester or recent messages. Existing `event-run-` sessions remain separate and readable through `history`; preserve their recorded recovery routes and never interpret the reserved suffix as a platform thread. Do not change notice IDs or admit a tick again on restart. Job notices and personal DM schedules in the [turn journal](../../src/runtime/turn-journal.ts) keep their own delivery paths. [ADR 0061](0061-one-event-tool.md) uses the same `event` tool for office events and personal schedules.
 
 ## Migration
 

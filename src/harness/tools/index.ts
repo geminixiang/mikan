@@ -53,7 +53,14 @@ export function createMikanTools(
       createSubagentTool(toolContext),
       ...platform.packs.flatMap((pack) => pack.tools),
     ].map(withSecretRedaction),
-    bindRun: ({ message, responder, platformName, platformScope, runtimeWorkspaceRoot }) => {
+    bindRun: ({
+      message,
+      responder,
+      platformName,
+      platformScope,
+      runtimeWorkspaceRoot,
+      schedule,
+    }) => {
       const { address, userId } = message;
       const suffix = platformThreadOf(message.sessionKey);
       const discordReply =
@@ -65,6 +72,7 @@ export function createMikanTools(
         thread: discordReply ? undefined : suffix,
         parentMessageId: discordReply ? suffix : undefined,
         userId,
+        schedule,
       });
       setUploadFunction(async (filePath, title, task, context) => {
         const { abortSignal } = context;

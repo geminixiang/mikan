@@ -1,3 +1,4 @@
+import type { EventPayload, ScheduleTiming } from "../events/types.js";
 import { makeThreadSessionKey } from "../sessions/session-key.js";
 import { AdminCommandReply } from "./admin-command-reply.js";
 import type { GitHubContinuation, PrivateReply, DeliveryAuthority } from "./types.js";
@@ -29,7 +30,6 @@ import {
   firstDue,
   scheduleLabel,
   advancePeriodic,
-  type ScheduleTiming,
   type ScheduleFiles,
 } from "./periodic-schedules.js";
 import { DatabaseSync, type SQLTagStore } from "node:sqlite";
@@ -510,7 +510,7 @@ function bindTurn(context: JournalContext, enter: EnterOffice, readAnswer?: Read
       ...stagedBatch(state),
       attachBytes: receiptFileSender(state),
       hasEngine,
-      registeredInput: () => (current() ? registeredInput(sql, anchor) : undefined),
+      registeredInput: () => (current() ? registeredInput(turn, anchor) : undefined),
       current,
       attachEngine(instance: string, conversation: number) {
         if (!instance || !Number.isSafeInteger(conversation) || conversation < 0 || !current())
@@ -558,21 +558,89 @@ interface BoundWorkState extends TurnContext {
   current(): boolean;
   commit<T>(refused: T, write: () => T): T;
 }
+function pendingBinding(sql: SQLTagStore, id: string) {
+  const row = sql.get`SELECT s.due,r.original,r.work,r.instance FROM schedule_bindings s JOIN receipts r ON r.work=s.work
+    JOIN sessions i ON i.route=r.route AND i.instance=r.instance
+    WHERE s.id=${id} AND s.due!='never' AND NOT EXISTS(
+      SELECT 1 FROM schedule_fires f WHERE f.schedule=s.id AND f.due=s.due AND f.phase!='queued'
+    )`;
+  if (!row || typeof row.due !== "string") return undefined;
+  const anchor = parseAnchor(row.original);
+  if (!anchor || anchor.workId !== row.work || anchor.sessionInstanceId !== row.instance)
+    return undefined;
+  return { anchor, due: row.due };
+}
+function originalScheduleOwner(sql: SQLTagStore, id: string, editor: Anchor) {
+  const owner = pendingBinding(sql, id)?.anchor;
+  if (
+    !owner ||
+    owner.platform !== editor.platform ||
+    owner.installation !== editor.installation ||
+    owner.privateOfficeId !== editor.privateOfficeId ||
+    owner.ownerUserId !== editor.ownerUserId ||
+    owner.privatePeerId !== editor.privatePeerId ||
+    owner.replyThreadId !== editor.replyThreadId ||
+    owner.sessionInstanceId !== editor.sessionInstanceId
+  )
+    throw new Error(
+      "Only the original owner in the same session can edit a pending personal schedule",
+    );
+  return owner;
+}
+function schedulePlan(payload: EventPayload | "delete", anchor: Anchor) {
+  if (payload === "delete") return undefined;
+  if (
+    payload.platform !== anchor.platform ||
+    payload.conversationId !== anchor.privateOfficeId ||
+    payload.conversationKind !== "direct" ||
+    payload.type === "immediate"
+  )
+    throw new Error("A personal schedule must target this DM and have a due time");
+  const timing: ScheduleTiming =
+    payload.type === "one-shot"
+      ? { text: payload.text, at: payload.at }
+      : { text: payload.text, cron: payload.schedule, timezone: payload.timezone };
+  const label = scheduleLabel(payload.text),
+    due = firstDue(timing);
+  if (!label || !due) throw new Error("Invalid personal schedule");
+  return { timing, label, due };
+}
+
 function registrations(
-  { sql, work, current, isClosed, schedules: files }: BoundWorkState,
+  { sql, work, anchor, current, commit, isClosed, schedules: files }: BoundWorkState,
   record: BoundHostRecord,
 ) {
-  function register(timing: ScheduleTiming) {
-    if (!files || !current()) return undefined;
-    const label = scheduleLabel(timing.text),
-      due = firstDue(timing);
-    if (!label || !due) return undefined;
-    const id = files.register(record, timing);
-    if (!current()) return undefined;
-    void sql.run`INSERT INTO schedule_bindings VALUES(${id},${work},${due})`;
-    return Object.freeze({ label });
+  function writeSchedule(payload: EventPayload | "delete", filename?: string) {
+    if (!files || !current() || (payload === "delete" && !filename))
+      throw new Error("Personal schedule change refused");
+    const plan = schedulePlan(payload, anchor);
+    const saved = commit(undefined, () => {
+      const previous = filename === undefined ? undefined : files.resolve(record, filename);
+      const owner = previous ? originalScheduleOwner(sql, previous.id, anchor) : anchor;
+      const next = plan && files.register(record, plan.timing, owner.replyThreadId);
+      try {
+        if (!current() || (next && !next.current()) || (previous && !previous.current()))
+          throw new Error("Schedule registration changed");
+        if (previous) {
+          void sql.run`UPDATE schedule_bindings SET due='never' WHERE id=${previous.id}`;
+          void sql.run`UPDATE schedule_fires SET phase='cancelled' WHERE schedule=${previous.id} AND phase='queued'`;
+        }
+        if (next && plan)
+          void sql.run`INSERT INTO schedule_bindings VALUES(${next.id},${owner.workId},${plan.due})`;
+      } catch (error) {
+        next?.retire();
+        throw error;
+      }
+      return { previous, filename: next?.filename ?? filename! };
+    });
+    if (!saved) throw new Error("Personal schedule change refused");
+    try {
+      saved.previous?.retire();
+    } catch {}
+    return { label: plan?.label, filename: saved.filename };
   }
   return {
+    writeSchedule,
     rememberButton(message: string, action: string, value: string) {
       if (!current() || !message || !action || !value) return false;
       void sql.run`INSERT INTO owner_buttons
@@ -598,12 +666,6 @@ function registrations(
           );
         },
       });
-    },
-    registerPeriodic(input: { text: string; cron: string; timezone: string }) {
-      return register(input);
-    },
-    registerOnce(input: { text: string; at: string }) {
-      return register(input);
     },
   };
 }
@@ -686,13 +748,16 @@ function recoverRecords({ sql, epoch, transactIfOpen }: JournalContext, bind: Bi
 function buttonDigest(value: string) {
   return createHash("sha256").update(value).digest("hex");
 }
-function registeredInput(sql: SQLTagStore, anchor: Anchor) {
+function registeredInput({ sql, schedules }: TurnContext, anchor: Anchor) {
   const occurrence = originOccurrence(sql, anchor.workId);
   if (!occurrence) return undefined;
-  const text =
-    sql.get`SELECT json_extract(content,'$.text') AS text FROM inputs WHERE ref=${anchor.inputRef}
-      AND work=${anchor.workId}`?.text;
-  return typeof text === "string" ? { occurrence, text } : undefined;
+  const row = sql.get`SELECT json_extract(i.content,'$.text') AS text, f.schedule
+    FROM inputs i LEFT JOIN schedule_fires f ON f.child=i.work
+    WHERE i.ref=${anchor.inputRef} AND i.work=${anchor.workId}`;
+  if (typeof row?.text !== "string") return undefined;
+  const eventName =
+    typeof row.schedule === "string" ? schedules?.eventName(row.schedule) : undefined;
+  return { occurrence, text: row.text, eventName };
 }
 function originOccurrence(sql: SQLTagStore, work: string) {
   const row = sql.get`SELECT json_extract(r.original,'$.occurrenceId') AS occurrence
@@ -900,12 +965,8 @@ function dueFires(context: FireContext) {
   const { sql, transactIfOpen, schedules } = context;
   return {
     pendingSchedule(id: string) {
-      const due = sql.get`SELECT s.due FROM schedule_bindings s JOIN receipts r ON r.work=s.work
-         JOIN sessions i ON i.route=r.route AND i.instance=r.instance
-         WHERE s.id=${id} AND s.due!='never' AND NOT EXISTS(
-           SELECT 1 FROM schedule_fires f WHERE f.schedule=s.id AND f.due=s.due AND f.phase!='queued'
-         )`?.due;
-      return typeof due === "string" ? due : undefined;
+      const pending = pendingBinding(sql, id);
+      return pending && { due: pending.due, replyThreadId: pending.anchor.replyThreadId };
     },
     acceptDueFires(source?: Installation) {
       return transactIfOpen([], () => {

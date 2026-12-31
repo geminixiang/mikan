@@ -7,7 +7,8 @@ import { logWarning } from "../log.js";
 import { UnavailableJobHandle } from "../sandbox/job-lease.js";
 import type { WorkSignal, PrivateReply } from "./types.js";
 import type { ToolRegistration } from "@earendil-works/pi-durable";
-import { randomBytes } from "node:crypto";
+import type { PersonalEventWrite } from "../events/types.js";
+import { createHash, randomBytes } from "node:crypto";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 import type { PersonalInvocation, LiveReceiptOptions, ReceiptRun, ReceiptInput } from "./types.js";
@@ -211,18 +212,7 @@ function registeredWorkTools(
   }
   const tool = registeredTool(run, engine, currentWork, cloudOnly);
   const jobKey = (ref: string) => `${work.anchor.sessionInstanceId}:${ref}`;
-  const tools = [
-    tool("schedule_periodic", ["text", "cron", "timezone"], async ({ text, cron, timezone }) => {
-      if (!work.registerPeriodic({ text: text!, cron: cron!, timezone: timezone! }))
-        throw new Error("Periodic registration refused");
-      return "Scheduled";
-    }),
-    tool("schedule_once", ["text", "at"], async ({ text, at }) => {
-      if (!work.registerOnce({ text: text!, at: at! }))
-        throw new Error("Schedule registration refused");
-      return "Scheduled";
-    }),
-  ];
+  const tools: ToolRegistration[] = [];
   if (requestLogin) {
     tools.push(tool("request_login", ["service"], ({ service }) => requestLogin(run, service!)));
     if (!cloudOnly) tools.push(tool("request_github_login", [], () => requestLogin(run, "github")));
@@ -426,6 +416,31 @@ export function cloudContext(
     .join(" ");
 }
 
+export function admittedEventSchedule(run: ReceiptRun) {
+  const receipt = issued.get(run);
+  if (!receipt || !receipt.current()) return undefined;
+  return (task: number): PersonalEventWrite =>
+    (payload, filename) => {
+      if (issued.get(run) !== receipt || !receipt.current())
+        throw Error("Schedule request retired");
+      const definition =
+        payload === "delete"
+          ? ["delete"]
+          : payload.type === "periodic"
+            ? [payload.type, payload.schedule, payload.timezone, payload.text]
+            : [payload.type, payload.type === "one-shot" ? payload.at : null, payload.text];
+      const digest = createHash("sha256")
+        .update(JSON.stringify(["event", filename ?? null, ...definition]))
+        .digest("hex");
+      if (run.claim(task, digest) !== "claimed")
+        throw Error("Prior schedule registration not repeated");
+      const saved = receipt.work.writeSchedule(payload, filename);
+      if (!run.acknowledge(task, digest))
+        throw Error("Schedule outcome unknown. List events before making changes.");
+      return saved.filename;
+    };
+}
+
 export function admittedWorkTools(
   journal: Journal,
   engine: PersonalInvocation,
@@ -470,6 +485,7 @@ interface AdmittedReceipt extends ReceiptContext {
   unconfirmed?: string;
   failureFallback?: string;
   githubOrigin?: string;
+  eventName?: string;
   directMessage?: boolean;
   authorized?: () => boolean;
   offerLogin?: LiveDelivery["offerLogin"];
@@ -762,6 +778,7 @@ async function consumeReceipt(receipt: AdmittedReceipt) {
       userId: work.anchor.ownerUserId,
       thread: work.anchor.replyThreadId,
       occurrence: work.anchor.occurrenceId,
+      eventName: receipt.eventName,
       workId: work.anchor.workId,
       sessionInstanceId: work.anchor.sessionInstanceId,
       sessionKey: work.sessionKey,
@@ -1131,6 +1148,7 @@ async function dispatchRegistered(dispatch: RegisteredDispatch) {
     authorized: () => authorized() === true,
     githubOrigin: github ? registered?.occurrence : undefined,
     offerLogin,
+    eventName: registered?.eventName,
     input: { text: recovered ? "" : registered!.text, attachments: [] },
     unconfirmed,
     failureFallback: recovered

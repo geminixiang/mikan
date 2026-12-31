@@ -750,107 +750,161 @@ test.each(["slack", "telegram"] as const)(
   },
 );
 
-test("a personal reminder whose text is /new is sent to the model, not reset", async () => {
-  const { models, faux } = createFauxModels();
-  const stateDir = join(workingDir, "state");
-  const workspace = createWorkspace({ root: workingDir, stateDir });
-  const address = createOfficeAddress("slack", "D1");
-  workspace.office(address).ensure();
-  const journal = startTurnJournal(
-    join(stateDir, "reminders.sqlite"),
-    storedOfficeRecords(stateDir, installSessionStorage, workspace),
-    undefined,
-    undefined,
-    { connectSchedules: registeredScheduleFiles(stateDir, "fixture", ["D1"]) },
-  );
-  const commits: (() => Promise<void>)[] = [];
-  let connect!: ConnectNativeSource;
-  let tick!: () => void;
-  const runtime = createConversationRuntime<VerifiedInteraction, Cause>(
-    {
-      ...runtimeServices(stateDir),
-      models,
-      personalTools: admittedWorkTools(journal, personalToolInvocations()),
-      runnerFactory: localRunnerFactory(workspace, models),
-    },
-    (install) => {
-      connect = (source) =>
-        install({
-          source,
-          journal,
-          ...createIdentity({
-            evidence: source.evidence,
-            hostRecords: journal.facts,
-            clock: Date.now,
+test.each(["/new", "/admin"])(
+  "a personal reminder %s reaches the model as an event, not a command",
+  async (command) => {
+    const { models, faux } = createFauxModels();
+    const stateDir = join(workingDir, "state");
+    const workspace = createWorkspace({ root: workingDir, stateDir });
+    const address = createOfficeAddress("slack", "D1");
+    workspace.office(address).ensure();
+    const journal = startTurnJournal(
+      join(stateDir, "reminders.sqlite"),
+      storedOfficeRecords(stateDir, installSessionStorage, workspace),
+      undefined,
+      undefined,
+      { connectSchedules: registeredScheduleFiles(stateDir, "fixture", ["D1"]) },
+    );
+    const commits: (() => Promise<void>)[] = [];
+    let connect!: ConnectNativeSource;
+    let tick!: () => void;
+    const runtime = createConversationRuntime<VerifiedInteraction, Cause>(
+      {
+        ...runtimeServices(stateDir),
+        models,
+        personalTools: admittedWorkTools(journal, personalToolInvocations()),
+        runnerFactory: localRunnerFactory(workspace, models, undefined, journal.pendingSchedule),
+      },
+      (install) => {
+        connect = (source) =>
+          install({
+            source,
+            journal,
+            ...createIdentity({
+              evidence: source.evidence,
+              hostRecords: journal.facts,
+              clock: Date.now,
+            }),
+            queue: (commit) => commits.push(commit),
+            installRegisteredTick: (registeredTick) => {
+              tick = registeredTick;
+            },
+          });
+      },
+    );
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const delivered: string[] = [];
+      const submit = await connectNativeReceipts(connect, {
+        platform: "slack",
+        installation: "fixture",
+        locate: async (office, thread) => {
+          expect([office, thread]).toEqual(["D1", null]);
+          return {
+            peer: "U1",
+            async reply(answer, confirm) {
+              delivered.push(answer);
+              confirm?.({ channel: "D1", message: "1000.2" });
+            },
+          };
+        },
+      });
+      const due = Date.now() + 60_000;
+      const corrected = due + 60_000;
+      faux.setResponses([
+        fauxAssistantMessage(
+          fauxToolCall("event", {
+            type: "one-shot",
+            personal: true,
+            text: command,
+            at: new Date(due).toISOString(),
           }),
-          queue: (commit) => commits.push(commit),
-          installRegisteredTick: (registeredTick) => {
-            tick = registeredTick;
-          },
-        });
-    },
-  );
-  vi.useFakeTimers({ toFake: ["Date"] });
-  try {
-    const delivered: string[] = [];
-    const submit = await connectNativeReceipts(connect, {
-      platform: "slack",
-      installation: "fixture",
-      locate: async (office, thread) => {
-        expect([office, thread]).toEqual(["D1", null]);
-        return {
-          peer: "U1",
-          async reply(answer, confirm) {
-            delivered.push(answer);
-            confirm?.({ channel: "D1", message: "1000.2" });
-          },
-        };
-      },
-    });
-    const due = Date.now() + 60_000;
-    faux.setResponses([
-      fauxAssistantMessage(
-        fauxToolCall("schedule_once", { text: "/new", at: new Date(due).toISOString() }),
-        { stopReason: "toolUse" },
-      ),
-      ({ messages }) => {
-        const result = messages.findLast((message) => message.role === "toolResult");
-        expect(result?.role === "toolResult" && !result.isError).toBe(true);
-        expect(result?.role === "toolResult" && contentText(result.content, "\n")).toContain(
-          "Scheduled",
-        );
-        return fauxAssistantMessage("Reminder saved.");
-      },
-    ]);
-    const nativeReplies = await sendNativeDm(submit, commits, {
-      office: address,
-      user: "U1",
-      occurrence: "1000.1",
-      text: "Set my reminder",
-    });
-    expect(nativeReplies).toEqual([expect.stringContaining("Reminder saved.")]);
-    tick();
-    expect(commits).toHaveLength(0);
+          { stopReason: "toolUse" },
+        ),
+        ({ messages }) => {
+          const result = messages.findLast((message) => message.role === "toolResult");
+          expect(result?.role === "toolResult" && !result.isError).toBe(true);
+          expect(result?.role === "toolResult" && contentText(result.content, "\n")).toContain(
+            "Scheduled",
+          );
+          return fauxAssistantMessage("Reminder saved.");
+        },
+      ]);
+      const nativeReplies = await sendNativeDm(submit, commits, {
+        office: address,
+        user: "U1",
+        occurrence: "1000.1",
+        text: "Set my reminder",
+      });
+      expect(nativeReplies).toEqual([expect.stringContaining("Reminder saved.")]);
+      tick();
+      expect(commits).toHaveLength(0);
 
-    faux.setResponses([
-      (context) => {
-        expect(userTextsOf(context).at(-1)).toMatch(/: \/new$/);
-        return fauxAssistantMessage("Time for your reminder.");
-      },
-    ]);
-    vi.setSystemTime(due + 1);
-    tick();
-    expect(commits).toHaveLength(1);
-    await commits.shift()!();
-    expect(delivered).toEqual([expect.stringContaining("Time for your reminder.")]);
-    tick();
-    expect(commits).toHaveLength(0);
-  } finally {
-    vi.useRealTimers();
-    await runtime.shutdown();
-    journal.close();
-  }
-});
+      faux.setResponses([
+        fauxAssistantMessage(fauxToolCall("event", { action: "list" }), { stopReason: "toolUse" }),
+        ({ messages }) => {
+          const result = messages.findLast((message) => message.role === "toolResult");
+          if (!result || result.isError) throw Error("Could not list events");
+          const { events } = JSON.parse(contentText(result.content, "\n"));
+          expect(events).toHaveLength(1);
+          expect(events[0].personalSchedule).toBe(true);
+          return fauxAssistantMessage(
+            fauxToolCall("event", {
+              action: "update",
+              filename: events[0].filename,
+              type: "one-shot",
+              at: new Date(corrected).toISOString(),
+              text: command,
+            }),
+            { stopReason: "toolUse" },
+          );
+        },
+        ({ messages }) => {
+          const result = messages.findLast((message) => message.role === "toolResult");
+          if (!result || result.isError) throw Error("Could not edit event");
+          expect(contentText(result.content, "\n")).toContain("Updated");
+          return fauxAssistantMessage("Reminder edited.");
+        },
+      ]);
+      expect(
+        await sendNativeDm(submit, commits, {
+          office: address,
+          user: "U1",
+          occurrence: "1000.3",
+          text: "A minute later, please",
+        }),
+      ).toEqual([expect.stringContaining("Reminder edited.")]);
+      vi.setSystemTime(due + 1);
+      tick();
+      expect(commits).toHaveLength(0);
+
+      faux.setResponses([
+        (context) => {
+          const text = userTextsOf(context).at(-1);
+          expect(text).toContain("Event Trigger Mode");
+          expect(text).toContain("[EVENT]: " + command);
+          expect(text).not.toContain("[unknown]");
+          const names = getCurrentTools(context.messages).map((t) => t.name);
+          expect(names.filter((name) => name === "event")).toHaveLength(1);
+          expect(names).not.toContain("schedule_once");
+          expect(names).not.toContain("schedule_periodic");
+          return fauxAssistantMessage("Time for your reminder.");
+        },
+      ]);
+      vi.setSystemTime(corrected + 1);
+      tick();
+      expect(commits).toHaveLength(1);
+      await commits.shift()!();
+      expect(delivered).toEqual([expect.stringContaining("Time for your reminder.")]);
+      tick();
+      expect(commits).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+      await runtime.shutdown();
+      journal.close();
+    }
+  },
+);
 
 for (const platform of ["slack", "telegram"] as const) {
   test.each([false, true])(

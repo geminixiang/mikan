@@ -1,10 +1,19 @@
 import { Cron } from "croner";
 import type { DatabaseSync } from "node:sqlite";
-export type ScheduleTiming =
-  | { text: string; at: string }
-  | { text: string; cron: string; timezone: string };
+import type { ScheduleTiming } from "../events/types.js";
+interface ScheduleRegistration {
+  id: string;
+  current(): boolean;
+  retire(): void;
+}
 export interface ScheduleFiles {
-  register(record: object, timing: ScheduleTiming): string;
+  register(
+    record: object,
+    timing: ScheduleTiming,
+    replyThreadId: string | null,
+  ): ScheduleRegistration & { filename: string };
+  resolve(record: object, filename: string): ScheduleRegistration;
+  eventName(id: string): string;
   recover(phase?: "tick"): Map<string, ScheduleTiming & { current(): boolean }>;
 }
 export function scheduleLabel(text: string) {

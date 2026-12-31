@@ -10,6 +10,8 @@ import type {
   EventScan,
   RegisteredEventFile,
   EventPayloadInput,
+  PersonalEventWrite,
+  ScheduleTiming,
 } from "./types.js";
 
 import { makeThreadSessionKey, platformThreadOf } from "../sessions/session-key.js";
@@ -108,7 +110,7 @@ function validateEventDestination({
   conversationId,
   thread,
   parentMessageId,
-}: EventPayloadInput) {
+}: Pick<EventPayloadInput, "platform" | "conversationId" | "thread" | "parentMessageId">) {
   if (parentMessageId !== undefined && (platform !== "discord" || thread !== undefined))
     throw new Error("A parent message is only a destination for a Discord reply outside a thread");
   const suffix = thread === undefined ? parentMessageId : thread;
@@ -220,12 +222,8 @@ export function upcomingRuns(schedule: string, timezone: string, count: number):
   }
 }
 
-type PrivateTiming =
-  | { text: string; at: string }
-  | { text: string; cron: string; timezone: string };
-type PublishedSchedule = Pick<RegisteredEventFile, "current" | "content" | "identity">;
 interface PrivateScheduleFilesOptions {
-  bind: ReturnType<typeof bindSchedulePublication<PublishedSchedule>>;
+  bind: ReturnType<typeof bindSchedulePublication>;
   recover: {
     (): EventScan;
     forRegisteredTick(): EventScan;
@@ -234,26 +232,71 @@ interface PrivateScheduleFilesOptions {
 function scheduleKey(address: OfficeAddress, id: string, identity: string) {
   return JSON.stringify([address.platform, address.conversationId, id, identity]);
 }
-function personalScheduleFilename(registrationId: string): string {
-  return `work-${registrationId}.json`;
+function personalScheduleName(registrationId: string): string {
+  return `work-${registrationId}`;
+}
+function personalDestination(platform: string, replyThreadId: string | null) {
+  return platform === "discord"
+    ? { parentMessageId: replyThreadId ?? undefined }
+    : { thread: replyThreadId ?? undefined };
+}
+function personalScheduleKey(
+  address: OfficeAddress,
+  filename: string,
+  file: RegisteredEventFile,
+  stored: ReturnType<typeof parseStoredEvent>,
+) {
+  const { payload, personalSchedule, registrationId } = stored;
+  if (
+    !personalSchedule ||
+    !registrationId ||
+    filename !== `${personalScheduleName(registrationId)}.json` ||
+    payload.platform !== address.platform ||
+    payload.conversationId !== address.conversationId ||
+    payload.conversationKind !== "direct" ||
+    payload.type === "immediate"
+  )
+    return undefined;
+  return scheduleKey(address, registrationId, file.identity);
 }
 
 export function personalScheduleFiles({ bind, recover }: PrivateScheduleFilesOptions) {
   return (lookup: Parameters<typeof bind>[0]) => {
     const forWork = bind(lookup);
     return {
-      register(record: object, timing: PrivateTiming) {
+      eventName(id: string) {
+        const key: unknown = JSON.parse(id);
+        if (!Array.isArray(key) || typeof key[2] !== "string")
+          throw new Error("Invalid schedule key");
+        return personalScheduleName(key[2]);
+      },
+      resolve(record: object, filename: string) {
+        const binding = forWork(record);
+        const file = binding.read(validateEventFilename(filename));
+        const id = personalScheduleKey(
+          binding.address,
+          filename,
+          file,
+          parseStoredEvent(file.content, filename),
+        );
+        if (!id || !file.current()) throw new Error("Not a current personal schedule");
+        return { id, current: file.current, retire: file.retire };
+      },
+      register(record: object, timing: ScheduleTiming, replyThreadId: string | null = null) {
         const binding = forWork(record);
         const { address } = binding;
         const registrationId = randomUUID();
-        const name = personalScheduleFilename(registrationId);
+        const name = `${personalScheduleName(registrationId)}.json`;
         const payload =
           "at" in timing
             ? { type: "one-shot", at: timing.at }
             : { type: "periodic", schedule: timing.cron, timezone: timing.timezone };
+        const destination = personalDestination(address.platform, replyThreadId);
+        validateEventDestination({ ...address, ...destination });
         const content =
           JSON.stringify({
             ...payload,
+            ...destination,
             platform: address.platform,
             conversationId: address.conversationId,
             conversationKind: "direct",
@@ -264,10 +307,15 @@ export function personalScheduleFiles({ bind, recover }: PrivateScheduleFilesOpt
         const file = binding.publish(name, content);
         if (!file.current() || file.content !== content)
           throw new Error("Schedule registration changed");
-        return scheduleKey(address, registrationId, file.identity);
+        return {
+          id: scheduleKey(address, registrationId, file.identity),
+          filename: name,
+          current: file.current,
+          retire: file.retire,
+        };
       },
       recover(phase?: "tick") {
-        const definitions = new Map<string, PrivateTiming & { current(): boolean }>();
+        const definitions = new Map<string, ScheduleTiming & { current(): boolean }>();
         for (const {
           address,
           record: { filename, file },
@@ -278,23 +326,14 @@ export function personalScheduleFiles({ bind, recover }: PrivateScheduleFilesOpt
           } catch {
             continue;
           }
-          const { payload, personalSchedule, registrationId } = record;
-          if (
-            !personalSchedule ||
-            !registrationId ||
-            filename !== personalScheduleFilename(registrationId) ||
-            payload.platform !== address.platform ||
-            payload.conversationId !== address.conversationId ||
-            payload.conversationKind !== "direct" ||
-            payload.type === "immediate" ||
-            !file.current()
-          )
-            continue;
+          const { payload } = record;
+          const key = personalScheduleKey(address, filename, file, record);
+          if (!key || payload.type === "immediate" || !file.current()) continue;
           const timing =
             payload.type === "one-shot"
               ? { at: payload.at }
               : { cron: payload.schedule, timezone: payload.timezone };
-          definitions.set(scheduleKey(address, registrationId, file.identity), {
+          definitions.set(key, {
             ...timing,
             text: payload.text,
             current: file.current,
@@ -320,7 +359,9 @@ export class OfficeEventStore implements EventStore {
   constructor(
     private readonly records: BoundEventFiles,
     private readonly scheduler?: EventScheduleSink,
-    private readonly pendingSchedule?: (id: string) => string | undefined,
+    private readonly pendingSchedule?: (
+      id: string,
+    ) => { due: string; replyThreadId: string | null } | undefined,
   ) {
     this.address = records.address;
   }
@@ -353,19 +394,20 @@ export class OfficeEventStore implements EventStore {
         } catch {
           record = undefined;
         }
-        const payload = record?.payload ?? null;
         if (record?.personalSchedule) {
-          if (
-            !record.registrationId ||
-            filename !== personalScheduleFilename(record.registrationId)
-          )
-            return [];
-          nextRun = this.pendingSchedule?.(
-            scheduleKey(this.address, record.registrationId, file.identity),
-          );
+          nextRun = this.applyPersonalRoute(filename, file, record);
           if (!nextRun) return [];
         }
-        return [{ filename, payload, nextRun, size: file.size, mtimeMs: file.mtimeMs }];
+        return [
+          {
+            filename,
+            payload: record?.payload ?? null,
+            nextRun,
+            size: file.size,
+            mtimeMs: file.mtimeMs,
+            ...(record?.personalSchedule ? { personalSchedule: true as const } : {}),
+          },
+        ];
       });
   }
   async listSummaries() {
@@ -391,6 +433,21 @@ export class OfficeEventStore implements EventStore {
     });
   }
 
+  private applyPersonalRoute(
+    filename: string,
+    file: RegisteredEventFile,
+    record: ReturnType<typeof parseStoredEvent>,
+  ) {
+    const key = personalScheduleKey(this.address, filename, file, record);
+    const pending = key && this.pendingSchedule?.(key);
+    if (!pending) return undefined;
+    Object.assign(
+      record.payload,
+      personalDestination(this.address.platform, pending.replyThreadId),
+    );
+    return pending.due;
+  }
+
   private readRecord(name: string) {
     try {
       return this.records.read(name);
@@ -403,9 +460,12 @@ export class OfficeEventStore implements EventStore {
   async read(filename: string) {
     const name = validateEventFilename(filename),
       file = this.readRecord(name);
+    const record = parseStoredEvent(file.content, name);
+    if (record.personalSchedule) this.applyPersonalRoute(name, file, record);
     return {
       filename: name,
-      payload: parseEventPayload(file.content, name),
+      ...(record.personalSchedule ? { personalSchedule: true as const } : {}),
+      payload: record.payload,
       size: file.size,
       mtimeMs: file.mtimeMs,
     };
@@ -414,7 +474,8 @@ export class OfficeEventStore implements EventStore {
     const name = validateEventFilename(filename);
     this.assertOwnPayload(payload);
     const previous = this.readRecord(name);
-    const original = parseEventPayload(previous.content, name);
+    const { payload: original, personalSchedule } = parseStoredEvent(previous.content, name);
+    if (personalSchedule) throw new Error("Personal schedules require a verified owner");
     this.assertOwnPayload({
       ...original,
       platform: original.platform?.toLowerCase() ?? this.address.platform,
@@ -422,9 +483,18 @@ export class OfficeEventStore implements EventStore {
     const { thread, parentMessageId } = original;
     return this.writeRecord(name, { ...payload, thread, parentMessageId }, previous);
   }
-  async delete(filename: string) {
+  async delete(filename: string, personal?: PersonalEventWrite) {
     const name = validateEventFilename(filename),
       file = this.readRecord(name);
+    let record;
+    try {
+      record = parseStoredEvent(file.content, name);
+    } catch {}
+    if (record?.personalSchedule) {
+      if (!personal) throw new Error("Personal schedules require a verified owner");
+      personal("delete", name);
+      return;
+    }
     this.scheduler?.cancelRecord(this.address, name);
     file.retire();
   }

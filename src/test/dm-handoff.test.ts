@@ -10,7 +10,11 @@ import {
 import { afterEach, expect, onTestFinished, test, vi } from "vitest";
 import { MikanModels } from "../harness/models.js";
 import type { ReceiptRun } from "../runtime/types.js";
-import { admittedOwnerWork, admittedWorkTools } from "../runtime/live-receipts.js";
+import {
+  admittedEventSchedule,
+  admittedOwnerWork,
+  admittedWorkTools,
+} from "../runtime/live-receipts.js";
 import { personalToolInvocations } from "../sessions/session-store.js";
 import { admittedConversationRuntime } from "./fixtures/admitted-conversation.js";
 import { privateReceiptFixture } from "./fixtures/vault-private-receipt.js";
@@ -1163,7 +1167,9 @@ test.each(["schedule", "job"] as const)(
       undefined,
       resolve,
     )(child.actual);
-    expect(tools.map((tool) => tool.name)).toContain("schedule_once");
+    expect(admittedEventSchedule(child.actual)).toBeDefined();
+    expect(tools.map((tool) => tool.name)).not.toContain("schedule_once");
+    expect(tools.map((tool) => tool.name)).not.toContain("report_to_channel");
     expect(resolve).not.toHaveBeenCalled();
   },
 );

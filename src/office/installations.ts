@@ -11,7 +11,7 @@ import {
 } from "./index.js";
 import type { Workspace, OfficeAddress, BindInstallation, ConversationKind } from "./types.js";
 import { storedOfficeRecords } from "./scope.js";
-import { bindSchedulePublication } from "./registered-file.js";
+import { bindSchedulePublication, type scheduleDirectory } from "./registered-file.js";
 import { nativeIntake } from "./native-intake.js";
 import { nativeReceiptOffice } from "./native-receipt-office.js";
 import { githubIntake } from "./github-intake.js";
@@ -217,9 +217,7 @@ export function officeInstallations(
       const saved = readBinding(registry, officeKey(office));
       return saved !== undefined && saved.installation !== installation;
     },
-    schedulePublications<F>(
-      open: (dir: string, identity: string) => { publish(name: string, write: () => void): F },
-    ) {
+    schedulePublications(open: typeof scheduleDirectory) {
       return bindSchedulePublication(
         workspace,
         (office, installation) => {

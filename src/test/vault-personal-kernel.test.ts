@@ -1926,7 +1926,7 @@ test("forget of an issuer-managed service does not claim it was absent or delete
   expect(f.retirements).toEqual([]);
   expect(f.accounts.get(other.id)).toEqual(other);
 });
-test("a DM owner cannot link a Metabase API key, but one an operator placed in their scope reaches owner MCP unrestricted, also from schedule_periodic", async () => {
+test("a DM owner cannot link a Metabase API key, but one an operator placed in their scope reaches owner MCP unrestricted, also from personal periodic events", async () => {
   const f = await fixture(undefined, undefined, undefined, "metabase");
   f.setReceipt({ office: "DM-one" });
   expect(await f.enroll()).toContain("API-key enrollment is disabled in this DM");

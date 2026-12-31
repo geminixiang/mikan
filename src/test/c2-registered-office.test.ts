@@ -1,5 +1,5 @@
 import { mkdtempSync, rmSync } from "node:fs";
-import { registeredScheduleFiles } from "./fixtures/registered-schedule-files.js";
+import { registeredScheduleFiles, scheduleFor } from "./fixtures/registered-schedule-files.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, expect } from "vitest";
@@ -56,7 +56,7 @@ test.each(["job", "schedule"])(
           parent.settle();
           expect(completion.complete({ status: "exited", exitCode: 0 })).toBe(true);
         } else {
-          parent.registerOnce({
+          scheduleFor(parent, {
             text: "/new",
             at: new Date(Date.now() - 1000).toISOString(),
           });
