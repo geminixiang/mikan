@@ -18,6 +18,8 @@ Office ごとにメインの[セッション](/ja/sessions/)と永続的なコ�
 
 本人確認済みの Slack DM では、`uv` と `npm` はプロジェクトを置いているコンピューターで動きます。[Artifact Registry](/ja/sandbox/vault/#artifact-registry) 用に Google Cloud を連携している間は、ビルドフックやバックグラウンドプロセスを含む、そのコンピューター上の全プロセスが管理者の許可したリポジトリからパッケージを読み取れます。Google の OAuth トークンはこのコンピューターには渡されません。
 
+[Google Cloud MCP](/ja/oauth/google-cloud-sdk/#google-cloud-mcp) に別途同意すると、Slack DM で本人から届いたメッセージへの応答時に、エージェントが管理者の許可したツールを使えます。IAM が許す書き込みも可能です。コンピューター上のプログラムにはログインしません。
+
 `/workspace` は読み書き可能です。他の Office はマウントしません。`/shared` の共有メモリとスキルは読み取り専用です。設定、セッション記録、管理対象の認証情報はホストに置きます。`mikan office list` で Office を確認し、作業ファイルとホストの状態を一緒にバックアップしてください。
 
 [セッション](/ja/sessions/) · [スキル](/ja/skills/) · [設定](/ja/configuration/) · [インターフェース](/ja/core-interfaces/)

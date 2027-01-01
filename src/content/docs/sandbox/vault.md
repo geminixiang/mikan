@@ -85,6 +85,10 @@ Check that `/openapi.json` lists `expectedAccounts` on both `RuntimeTokenCreateR
 
 If Mikan cannot verify both schemas at startup (including when OpenAPI is unavailable), it skips the personal execution grant. Restart Mikan after restoring access. If verification fails before minting, or a refused grant is safely retired, ordinary chat continues without personal MCP for that turn. Mikan logs a warning and does not retry without the account check. An uncertain revocation still stops the turn. Before rollback, drain work, reconcile and revoke the affected tokens, then restore matched versions and backups. Keep these accounts disconnected on any version that cannot enforce the check.
 
+## Google Cloud MCP
+
+For agent access to Google Cloud tools, see [Google Cloud MCP](/oauth/google-cloud-sdk/#google-cloud-mcp). This is a separate, potentially write-capable login for live Slack DMs only. It uses the account checks above, not the package permissions below.
+
 ## Artifact Registry in Slack DMs
 
 Use `uv` or `npm` directly in a project already configured for Google Artifact Registry. You don't need a GitHub connection.

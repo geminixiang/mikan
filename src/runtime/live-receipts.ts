@@ -1,3 +1,4 @@
+import { cloudMcpService } from "../cloud-mcp-consent.js";
 import { validConnectorId } from "../vault/connector-binding/transport.js";
 import { isGarRepositoryName } from "../gar-repository.js";
 import { isRetiredNewCommand } from "../adapters/commands/manifest.js";
@@ -110,7 +111,7 @@ async function verifyWorkInvocation(engine: PersonalInvocation, caller: object) 
 }
 const privateToolDescriptions: Partial<Record<string, string>> = {
   request_login:
-    "Check a personal OAuth connection or send its private sign-in button in this Slack DM. Set service to the OpenConnector service ID, e.g. google_cloud for Artifact Registry only (not gcloud, Cloud Logging, Cloud Run or IAM), github, gmail, googledrive, googledocs, googlesheets, googlecalendar, googlechat, googleforms, googlemeet, googleslides, googletasks or sentry. Do not pass credentials or URLs. Wait for the owner to confirm.",
+    "Check a personal OAuth connection or send its private sign-in button in this Slack DM. Set service to the OpenConnector service ID, e.g. google_cloud for Artifact Registry packages only, github, gmail, googledrive, googledocs, googlesheets, googlecalendar, googlechat, googleforms, googlemeet, googleslides, googletasks or sentry. Do not pass credentials or URLs. Wait for the owner to confirm.",
   request_github_login:
     "When a request needs personal GitHub access and it is not connected, ask the owner to connect with a private button. Never ask for credentials. Wait for account confirmation before doing the work.",
   start_job: [
@@ -264,6 +265,7 @@ export function admittedOwnerWork(journal: Journal, candidate: object) {
   if (!receipt || receipt.journal !== journal || !receipt.current()) return;
   const { anchor } = receipt.work;
   return {
+    cloudMcpOffice: receipt.cloudMcpOffice,
     liveOffice: receipt.liveOffice,
     reconnect: receipt.reconnect && { office: anchor.privateOfficeId, send: receipt.reconnect },
     loginPrompt: receipt.offerLogin
@@ -375,12 +377,13 @@ export function cloudReadTools(
   ];
 }
 
-export function cloudContext(
+export async function cloudContext(
   run: ReceiptRun,
   journal: Journal,
   tools: readonly ToolRegistration[],
   vault?: Pick<RepositoryReader, "cloudAccount"> & {
     cloudDownloads: boolean;
+    cloudMcpConfigured(): Promise<boolean>;
     loginState(work: object, service: string): string;
   },
 ) {
@@ -394,6 +397,10 @@ export function cloudContext(
     !receipt.current()
   )
     return;
+  const checkMcp = receipt.cloudMcpOffice ? vault : undefined;
+  const configured = checkMcp && (await checkMcp.cloudMcpConfigured());
+  if (!receipt.current()) return;
+  const mcp = checkMcp && (configured ? checkMcp.loginState(run, cloudMcpService) : "unavailable");
   const account = vault?.cloudAccount(run.owner, receipt.liveOffice);
   const linked = account?.computerReads;
   const login = tools.some((t) => t.name === "request_login");
@@ -414,10 +421,19 @@ export function cloudContext(
   const lookup = tools.some((t) => t.name === "describe_gar_repository")
     ? "describe_gar_repository can check the name and format of an approved repository separately."
     : "No repository description tool this turn.";
-  return [
+  const googleCloudMcp = !!mcp && mcp !== "unavailable";
+  const personalContext = [
     `Current private Slack DM. GitHub: ${vault?.loginState(run, "github") ?? "unavailable"} (host binding, not repository permissions). Google Cloud: ${status}. Artifact Registry only: ${packages}. ${lookup}`,
-    "When asked what Google Cloud can do, describe those capabilities and limits. This link does not sign in the gcloud CLI or provide ADC, Cloud Logging, Cloud Run, IAM or general Cloud APIs. For unsupported Cloud requests, answer directly. Do not initiate login, search MCP or probe gcloud on the assumption this link provides CLI credentials. A separate user-managed login is independent. Google Cloud is deliberately absent from MCP search_actions and list_connections; empty results and 401s do not establish IAM denial or a missing host login.",
-  ].join(" ");
+    "The google_cloud package link does not sign in gcloud, provide ADC, or authorize Cloud Logging, Cloud Run or IAM. It is absent from MCP search_actions and list_connections. Empty results and 401s do not prove IAM denial. A separate native login is independent.",
+    googleCloudMcp
+      ? `Google Cloud MCP: ${mcp} (host binding only, not proof of server enablement or IAM). For capability questions explain the difference without initiating login. Never use the package login for Cloud management.`
+      : mcp
+        ? "Google Cloud MCP: unavailable."
+        : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+  return { personalContext, googleCloudMcp };
 }
 
 export function admittedEventSchedule(run: ReceiptRun) {
@@ -730,6 +746,10 @@ function activeReceipt(
     retired,
     reportOrigin: receipt.directMessage ? work.anchor.occurrenceId : receipt.githubOrigin,
     cloudOnly: !!receipt.githubOrigin,
+    cloudMcpOffice:
+      receipt.directMessage && !receipt.recovered && computer
+        ? work.anchor.privateOfficeId
+        : undefined,
     liveOffice:
       receipt.directMessage || (receipt.githubOrigin && receipt.offerLogin)
         ? work.anchor.privateOfficeId

@@ -21,9 +21,10 @@ import { SETTINGS_FILENAME } from "../settings/index.js";
 import { pinEventRecordRoot } from "../office/registered-file.js";
 import { openDirectoryNoLinks } from "../infrastructure/directory-descriptor.js";
 const pins: { close(): void }[] = [];
-afterAll(() => {
+export function closeWorkspacePins() {
   for (const bound of pins.splice(0)) bound.close();
-});
+}
+afterAll(closeWorkspacePins);
 const SETTINGS_MAX_BYTES = 1024 * 1024;
 
 function pin(root: string, rules: Parameters<typeof bindOwnedFiles>[1], staging?: string) {

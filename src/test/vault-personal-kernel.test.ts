@@ -241,9 +241,11 @@ async function fixture(
           alias: target.alias,
           scope: JSON.parse(String(init?.body)).scope,
           verifiedEmail:
-            family === "google_cloud" && verified ? target.principal + "@example.com" : undefined,
+            (family === "google_cloud" || family === "google_cloud_mcp") && verified
+              ? target.principal + "@example.com"
+              : undefined,
           providerAccountId:
-            family === "github" || family === "google_cloud"
+            family === "github" || family === "google_cloud" || family === "google_cloud_mcp"
               ? target.principal
               : target.principal + "@example.com",
           service: family,
@@ -431,7 +433,7 @@ async function fixture(
     cloudAccount: () => k.cloudAccount(person, office),
     github: receipt.github,
     vault: k,
-    currentPrompt: () => cloudContext(work, receipt.journal, [], k),
+    currentPrompt: async () => (await cloudContext(work, receipt.journal, [], k))?.personalContext,
     pendingGitHub: k.pendingGitHub,
     openMcp: (candidate: object = work) => k.openOwnerMcp(candidate),
     anotherOwner: () => receipt.another("two"),
@@ -591,9 +593,10 @@ async function fixture(
     },
     enroll: async (confirm = true) => {
       const link = await requestEnrollment();
-      if (link?.startsWith("https://"))
+      const url = link?.match(/https:\/\/mikan\.example\.com\/enroll\/\w+/)?.[0];
+      if (url)
         await k.handlePage(
-          new Request(link, {
+          new Request(url, {
             method: "POST",
             headers: {
               origin: "https://mikan.example.com",
@@ -718,24 +721,32 @@ async function restorePriorConsent(
   stateDir: string,
   phase: "confirmed" | "confirmation",
   override?: string,
+  service = "google_cloud",
 ) {
   const { endpoint } = await import("./fixtures/open-connector/dispatch.js");
   const db = new DatabaseSync(join(stateDir, "personal-vault.sqlite"));
   try {
     const row = db
       .prepare(
-        "SELECT scope,version,body FROM generations JOIN families USING(version) WHERE family='google_cloud' AND phase=?",
+        "SELECT scope,version,body FROM generations JOIN families USING(version) WHERE family=? AND phase=?",
       )
-      .get(phase)!;
+      .get(service, phase)!;
     const data = JSON.parse(String(row.body));
-    if (phase === "confirmation") delete data.garComputer;
-    const body = override ?? JSON.stringify(phase === "confirmed" ? data.slice(0, 5) : data);
+    if (phase === "confirmation") {
+      delete data.garComputer;
+      delete data.cloudMcp;
+    }
+    const body =
+      override ??
+      JSON.stringify(
+        phase === "confirmed" ? data.slice(0, service === "google_cloud" ? 5 : 4) : data,
+      );
     const payload = [
       "v2",
       "fixture-issuer",
       endpoint,
       row.scope,
-      "google_cloud",
+      service,
       row.version,
       phase,
       body,
@@ -752,6 +763,174 @@ async function restorePriorConsent(
     db.close();
   }
 }
+const mcpService = "google_cloud_mcp";
+const cloudRisk = /cloud-platform.*read.*writ.*IAM.*cost/i;
+
+test("Cloud MCP requires fresh explicit Slack consent and pins the verified subject, alias and email", async () => {
+  const f = await fixture(undefined, undefined, undefined, mcpService);
+  const link = await f.enroll(false);
+  expect(link).toMatch(cloudRisk);
+  expect(f.notices.at(-1)).toMatch(cloudRisk);
+  expect(f.notices.at(-1)).toContain("alice@example.com");
+  expect(await f.openMcp()).toBeUndefined();
+  const account = f.accounts.get("account-a")!;
+  account.providerAccountId = "wrong";
+  expect(await f.confirm()).toContain("No matching");
+  account.providerAccountId = "alice";
+  await f.confirm();
+  expect(f.vault.loginState(f.work, mcpService)).toBe("linked");
+  expect(f.cloudAccount()).toBeUndefined();
+  const lease = await f.openMcp();
+  if (!lease) throw Error("Missing Cloud MCP lease");
+  expect(f.mintAccounts.at(-1)).toEqual([{ connectionId: "account-a", accountId: "alice" }]);
+  const body = actionBody(undefined, mcpService + ".list_servers");
+  await lease.post(body);
+  expect(f.oc.dispatches).toEqual(["alice"]);
+  account.verifiedEmail = "other@example.com";
+  await expect(lease.post(body)).rejects.toThrow("retired");
+  expect(f.oc.dispatches).toEqual(["alice"]);
+  expect(await f.openMcp()).toBeUndefined();
+});
+
+test("Cloud MCP warns on Slack and in the browser, and discards a reply after a subject switch", async () => {
+  const { f, url, submit } = await loginPrompt(mcpService);
+  expect(f.messages[0]?.text).toMatch(cloudRisk);
+  expect(await (await f.page(new Request(url))).text()).toMatch(cloudRisk);
+  expect((await submit()).status).toBe(303);
+  f.advance(2000);
+  await f.poll();
+  const { click } = approvalCard(f, mcpService, 1, "alice@example.com");
+  for (const prompt of f.prompts)
+    expect(prompt).toMatchObject({
+      blocks: [{ text: { text: expect.stringMatching(cloudRisk) } }, expect.anything()],
+    });
+  await click();
+  const lease = await f.openMcp();
+  if (!lease) throw Error("Missing Cloud MCP lease");
+  const hold = f.holdReply();
+  const pending = lease.post(actionBody(undefined, mcpService + ".list_servers"));
+  await hold.submitted;
+  f.accounts.get("account-a")!.providerAccountId = "changed";
+  hold.release();
+  await expect(pending).rejects.toThrow("no longer verified");
+  expect(f.oc.dispatches).toEqual(["alice"]);
+});
+
+test.each(["confirmation", "confirmed"] as const)(
+  "Cloud MCP rejects legacy %s even if signed",
+  async (phase) => {
+    const f = await fixture(undefined, undefined, undefined, mcpService);
+    await f.enroll(phase === "confirmed");
+    await restorePriorConsent(f.stateDir, phase, undefined, mcpService);
+    if (phase === "confirmation") expect(await f.confirm()).toContain("/pi-login google_cloud_mcp");
+    expect(f.vault.loginState(f.work, mcpService)).not.toBe("linked");
+    expect(await f.openMcp()).toBeUndefined();
+    expect(await f.vault.requestLogin(f.work, mcpService)).toContain("button sent");
+  },
+);
+
+test("Cloud MCP requires verified email and rejects non-Slack or unconfigured enrollment", async () => {
+  const other = await fixture(undefined, undefined, undefined, mcpService, undefined, "telegram");
+  expect(await other.requestEnrollment()).toContain("Slack");
+  expect(other.starts()).toBe(0);
+  const f = await fixture(undefined, undefined, undefined, mcpService);
+  f.omitVerifiedEmail();
+  await f.enroll();
+  expect(f.notices.at(-1)).toContain("Nothing was activated");
+  expect(await f.openMcp()).toBeUndefined();
+  f.disable("client");
+  expect(await f.requestEnrollment()).not.toContain("/enroll/");
+});
+
+test("Cloud MCP rejects an email used in place of a provider subject", async () => {
+  const { f, submit } = await loginPrompt(mcpService);
+  expect((await submit()).status).toBe(303);
+  f.accounts.get("account-a")!.providerAccountId = "alice@example.com";
+  f.advance(2000);
+  await f.poll();
+  expect(f.messages.at(-1)?.text).toContain("Nothing was activated");
+  expect(await f.openMcp()).toBeUndefined();
+});
+
+test("Cloud MCP requires operator opt-in for prompts, activation and continued access", async () => {
+  const f = await fixture(undefined, undefined, undefined, mcpService);
+  f.configured.clear();
+  f.configured.add("google_cloud");
+  expect(await f.currentPrompt()).toContain("Google Cloud MCP: unavailable");
+  expect(await f.currentPrompt()).not.toContain("For capability questions");
+  expect(await f.vault.requestLogin(f.work, mcpService)).toContain(
+    "Google Cloud MCP is not configured",
+  );
+  expect(f.prompts).toHaveLength(0);
+  f.configured.add(mcpService);
+  await f.enroll(false);
+  f.configured.delete(mcpService);
+  expect(await f.confirm()).toContain("Google Cloud MCP is not configured");
+  expect(await f.currentPrompt()).toContain("Google Cloud MCP: unavailable");
+  expect(await f.currentPrompt()).not.toContain("For capability questions");
+  expect(await f.openMcp()).toBeUndefined();
+  f.configured.add(mcpService);
+  await f.confirm();
+  const lease = await f.openMcp();
+  if (!lease) throw Error("Missing Cloud MCP lease");
+  expect(await f.currentPrompt()).toContain("Google Cloud MCP: linked");
+  f.configured.delete(mcpService);
+  expect(await f.vault.requestLogin(f.work, mcpService)).toContain(
+    "Google Cloud MCP is not configured",
+  );
+  expect(await f.currentPrompt()).toContain("Google Cloud MCP: unavailable");
+  expect(await f.currentPrompt()).not.toContain("For capability questions");
+  f.configured.add(mcpService);
+  expect(await f.currentPrompt()).toContain("Google Cloud MCP: linked");
+  f.configured.delete(mcpService);
+  await expect(lease.post(actionBody(undefined, mcpService + ".list_servers"))).rejects.toThrow(
+    "retired",
+  );
+  expect(f.oc.dispatches).toEqual([]);
+});
+
+test("Cloud MCP never includes an operator-linked account in an owner grant", async () => {
+  const f = await fixture();
+  await f.enroll();
+  f.oc.accounts.push({ id: "external", alias: "external", principal: "owner" });
+  f.accounts.set("external", {
+    ...f.accounts.get("account-a")!,
+    id: "external",
+    service: mcpService,
+    alias: "external",
+    verifiedEmail: "owner@example.com",
+  });
+  const lease = await f.openMcp();
+  expect(lease).toBeDefined();
+  const response = await lease!.post(actionBody("external", mcpService + ".list_servers"));
+  expect(await response.json()).toMatchObject({
+    result: { structuredContent: { ok: false, error: { code: "connection_not_allowed" } } },
+  });
+});
+
+test.each(["job", "schedule", "other office"])(
+  "Cloud MCP excludes %s without retiring Sentry",
+  async (mode) => {
+    const f = await fixture();
+    await f.enroll();
+    f.useFamily(mcpService);
+    f.configured.add(mcpService);
+    if (mode === "other office") f.setReceipt({ office: "DM-one" });
+    await f.enroll();
+    expect(f.notices.at(-1)).toContain("Connected to google_cloud_mcp");
+    const run =
+      mode === "job"
+        ? await f.registeredJob()
+        : mode === "schedule"
+          ? await f.registeredPeriodic()
+          : f.work;
+    expect(await f.openMcp(run)).toBeDefined();
+    expect(f.mintAccounts.at(-1)).toEqual([
+      { connectionId: "account-a", accountId: "alice@example.com" },
+    ]);
+  },
+);
+
 test("a signed pre-computer Cloud link keeps metadata access but requires fresh DM consent for downloads", async () => {
   const f = await cloudFixture();
   await f.enroll();
@@ -2587,7 +2766,7 @@ test("DM account status follows actual GitHub sign-in, not claims from chat", as
   const { f, submit } = await githubPrompt("interactive");
   const state = () => f.vault.loginState(f.work, "github");
   expect(state()).toBe("sign-in button sent");
-  expect(f.currentPrompt()).toContain("GitHub: sign-in button sent");
+  expect(await f.currentPrompt()).toContain("GitHub: sign-in button sent");
   expect(f.vault.loginState({}, "github")).toBe("unavailable");
   expect(f.vault.loginState(f.work, "google_cloud")).toBe("not linked");
   expect((await submit()).status).toBe(303);
@@ -2597,7 +2776,7 @@ test("DM account status follows actual GitHub sign-in, not claims from chat", as
   expect(state()).toBe("waiting for account confirmation");
   await approvalCard(f, "github", 1).click();
   expect(state()).toBe("linked");
-  expect(f.currentPrompt()).toContain("GitHub: linked");
+  expect(await f.currentPrompt()).toContain("GitHub: linked");
   await f.forget();
   expect(state()).toBe("not linked");
   await f.closeWork();

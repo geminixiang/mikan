@@ -18,6 +18,8 @@ Each Office has a main [session](/sessions/) and one managed computer. Threads s
 
 In a verified Slack DM, `uv` and `npm` run on the same persistent computer as your project. While Google Cloud is linked for [Artifact Registry](/sandbox/vault/#artifact-registry-in-slack-dms), every process there, including build hooks and background processes, can read packages from operator-approved repositories. The computer never receives your Google OAuth tokens.
 
+With separate [Google Cloud MCP](/oauth/google-cloud-sdk/#google-cloud-mcp) consent, the agent can use operator-enabled tools in your live Slack DM, including writes allowed by IAM. This does not sign in programs on the computer.
+
 The writable folder is `/workspace`. Other Offices are not mounted. Only shared memory and skills are visible under `/shared`, read-only. Settings, transcripts and managed credentials stay on the host. Use `mikan office list` to identify an Office; back up its files and host state together.
 
 [Sessions](/sessions/) · [Skills](/skills/) · [Office settings](/configuration/) · [Interfaces](/core-interfaces/)

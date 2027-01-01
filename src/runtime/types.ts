@@ -346,7 +346,7 @@ export interface ConversationRuntimeOptions extends Omit<
   personalContext?(
     run: ReceiptRun,
     tools: NonNullable<TaskFence["personalTools"]>,
-  ): string | undefined;
+  ): Promise<Pick<TaskFence, "personalContext" | "googleCloudMcp"> | undefined>;
   personalTools?(run: ReceiptRun): NonNullable<TaskFence["personalTools"]>;
   models: { find(provider: string, id: string): Model<Api> | undefined };
   runnerFactory: RunnerFactory;

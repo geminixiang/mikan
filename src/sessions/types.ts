@@ -80,6 +80,7 @@ export interface TaskFence {
   otherTool?(): void;
   onRecoveryRefused?(): void;
   readonly personalContext?: string;
+  readonly googleCloudMcp?: boolean;
   readonly personalTools?: readonly ToolRegistration[];
   openOwnerMcp?(): Promise<
     | {

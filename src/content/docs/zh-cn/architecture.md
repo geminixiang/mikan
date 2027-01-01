@@ -18,6 +18,8 @@ description: 了解 mikan 如何连接平台适配器、对话办公室、会话
 
 在经过身份验证的 Slack 私信中，`uv` 和 `npm` 直接在存放项目的那台计算机上运行。关联 Google Cloud 以访问 [Artifact Registry](/zh-cn/sandbox/vault/#artifact-registry) 后，只要关联还有效，这台计算机上的所有进程（包括构建钩子和后台进程）都能从管理员允许的仓库读取软件包。Google OAuth 令牌不会传给这台计算机。
 
+单独授权 [Google Cloud MCP](/zh-cn/oauth/google-cloud-sdk/#google-cloud-mcp) 后，智能体处理你在 Slack 私信中发来的实时消息时可使用管理员启用的工具，包括 IAM 允许的写入操作。此授权不会让计算机上的程序登录。
+
 `/workspace` 可读写，不挂载其他 Office。`/shared` 下只提供只读共享记忆和技能。配置、会话记录与托管凭证留在主机上。使用 `mikan office list` 查询 Office，备份时一起保存主机状态和工作文件。
 
 [会话](/zh-cn/sessions/) · [技能](/zh-cn/skills/) · [配置](/zh-cn/configuration/) · [核心接口](/zh-cn/core-interfaces/)

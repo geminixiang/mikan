@@ -1,3 +1,4 @@
+import { cloudMcpConsent, cloudMcpService, cloudMcpWarning } from "../cloud-mcp-consent.js";
 import type { GarGrant, GarOwner } from "./types.js";
 import { AccountPinRefused } from "./startup-diagnostic.js";
 import type { VerifiedInteraction } from "../identity/types.js";
@@ -35,12 +36,12 @@ const cloudBinding = Type.Tuple([...bindingFields, Type.String()]);
 const cloudScope =
   "Artifact Registry only. This does not sign in gcloud or grant Cloud Logging, Cloud Run or IAM access.";
 const computerConsent = "gar-computer-v1";
-const computerBinding = Type.Tuple([
+const consentBinding = Type.Tuple([
   ...bindingFields,
   Type.String(),
-  Type.Literal(computerConsent),
+  Type.Union([Type.Literal(computerConsent), Type.Literal(cloudMcpConsent)]),
 ]);
-const confirmedSchema = Type.Union([connectionSchema, cloudBinding, computerBinding]);
+const confirmedSchema = Type.Union([connectionSchema, cloudBinding, consentBinding]);
 
 interface OwnerOffice {
   person: Owner;
@@ -63,6 +64,7 @@ interface Receipt extends Enrollment {
 interface OwnerAdmission {
   person: Owner;
   liveOffice?: string;
+  cloudMcpOffice?: string;
   reconnect?: { office: string; send(service: string, valid: () => boolean): Promise<void> };
   loginPrompt?: LoginTarget & {
     work: string;
@@ -170,7 +172,17 @@ function grantStore(options: Options) {
         if (!signed) return;
         const binding: unknown = JSON.parse(signed.body);
         if (!Value.Check(confirmedSchema, binding)) return;
-        return { version: signed.version, binding };
+        const [id, alias, tenant, principal, proof, consent] = binding;
+        const account = [id, alias, tenant, principal] as const;
+        const approved = family !== cloudMcpService || consent === cloudMcpConsent;
+        const matchesEmail = (identity: string | undefined) => {
+          if (family !== cloudMcpService && family !== googleCloudService) return true;
+          return (
+            !!identity &&
+            marker(scope, family, signed.version, "verified-email", identity) === proof
+          );
+        };
+        return { version: signed.version, binding, account, approved, matchesEmail };
       },
       db,
       scopes,
@@ -265,10 +277,18 @@ async function requestOwnerConfirmation(
     destination.platform === "slack" && service === googleCloudService
       ? computerConsent
       : undefined;
-  const body = JSON.stringify({ binding, until, identity, destination, garComputer });
+  const cloudMcp = intent.cloudMcp;
+  if (
+    service === cloudMcpService &&
+    (destination.platform !== "slack" || cloudMcp !== cloudMcpConsent || !identity)
+  )
+    return;
+  const body = JSON.stringify({ binding, until, identity, destination, garComputer, cloudMcp });
   const access = garComputer
     ? " While linked, every process on this DM computer, including hooks and background jobs, can read private packages from operator-approved repositories using your account. Cached packages may remain after you unlink."
-    : "";
+    : cloudMcp
+      ? " " + cloudMcpWarning
+      : "";
   const login = loginCommand(destination.platform);
   const label = confirmationLabel(service, identity, principal);
   const message = label
@@ -360,27 +380,39 @@ async function confirmAccount(
     kernel.options.clock() >= until
   )
     return unavailable;
+  const cloudMcp = service === cloudMcpService;
+  if (cloudMcp && (receipt.person.platform !== "slack" || approval.cloudMcp !== cloudMcpConsent))
+    return "Run /pi-login google_cloud_mcp in your Slack DM and confirm a fresh request for read and write access.";
   const slackCloud = receipt.person.platform === "slack" && service === googleCloudService;
   if (slackCloud && garComputer !== computerConsent)
     return "This confirmation predates private package access. Run /pi-login google_cloud in this DM and confirm the new request.";
   const [id, alias, ownerScope, principal] = binding;
   if (store.scopes.existing(receipt.person) !== ownerScope) return unavailable;
+  if (cloudMcp) {
+    const failure = await loginSetup(kernel, service);
+    if (failure) return failure;
+  }
   const detail = await kernel.intents.connection(id, service, ownerScope);
   if (
     !detail ||
     detail.alias !== alias ||
     detail.principal !== principal ||
     detail.identity !== identity ||
+    store.scopes.existing(receipt.person) !== ownerScope ||
     kernel.signal.aborted ||
     store.row(scope, service, "confirmation")?.version !== version ||
     kernel.options.clock() >= until
   )
     return unavailable;
   let confirmedBinding: Static<typeof confirmedSchema> = binding;
-  if (service === googleCloudService) {
+  if (service === googleCloudService || cloudMcp) {
     if (!detail.identity) return unavailable;
     const proof = store.marker(scope, service, version, "verified-email", detail.identity);
-    confirmedBinding = slackCloud ? [...binding, proof, computerConsent] : [...binding, proof];
+    confirmedBinding = cloudMcp
+      ? [...binding, proof, cloudMcpConsent]
+      : slackCloud
+        ? [...binding, proof, computerConsent]
+        : [...binding, proof];
   }
   const body = JSON.stringify(confirmedBinding);
   const label = confirmationLabel(service, identity, principal);
@@ -398,6 +430,7 @@ async function confirmAccount(
       destination,
       `Connected to ${service}${label ? ` as ${label}` : ""}.` +
         (slackCloud ? " " + cloudScope : "") +
+        (cloudMcp ? " Send a new message in this DM to use Google Cloud MCP." : "") +
         (service === googleCloudService && destination.proactive
           ? " If you were setting up a project, reply here to continue."
           : ""),
@@ -434,6 +467,7 @@ async function preparePage(
   }
   return {
     expiresAt,
+    cloudMcp: service === cloudMcpService,
     isCurrent,
     async redeem() {
       if (!isCurrent()) return enrollmentResponse(410);
@@ -461,9 +495,8 @@ async function reconnectHint(
   for (const service of new Set(services)) {
     if (signal.aborted || !enrollmentCurrent(kernel)) break;
     const record = store.confirmed(scope, service);
-    if (!record || record.binding[2] !== ownerScope) continue;
-    const [id, alias, tenant, principal] = record.binding;
-    if (await intents.needsReauth(service, [id, alias, tenant, principal], signal))
+    if (!record?.approved || record.binding[2] !== ownerScope) continue;
+    if (await intents.needsReauth(service, record.account, signal))
       matches.set(service, record.version);
   }
   if (!enrollmentCurrent(kernel) || store.scopes.existing(receipt.person) !== ownerScope) return "";
@@ -475,7 +508,9 @@ async function reconnectHint(
     : "";
 }
 async function usage(kernel: Kernel, receipt: Receipt, scope: string) {
-  const services = await kernel.deployment.localOAuthServices().catch(() => undefined);
+  const services = (await kernel.deployment.localOAuthServices().catch(() => undefined))?.filter(
+    (service) => service !== cloudMcpService || receipt.person.platform === "slack",
+  );
   const status = !services
     ? "Could not check local OAuth services. Ask the operator to check OpenConnector."
     : services.length
@@ -488,7 +523,7 @@ async function usage(kernel: Kernel, receipt: Receipt, scope: string) {
   const compatibility =
     !kernel.deployment.accountBindings &&
     services?.some((service) => requiresPersonalLogin.has(service))
-      ? "\nCannot verify Workspace and Sentry account binding. Ask the operator to check OpenAPI access and the OpenConnector upgrade before linking them."
+      ? "\nCannot verify personal account binding for Workspace, Sentry or Google Cloud MCP. Ask the operator to check OpenAPI access and the OpenConnector upgrade before linking them."
       : "";
   return `${status}${compatibility}${hint}\nSend \`${login} <service>\` here to connect your account. Use \`${login} forget <service>\` to stop Mikan using it for you. The connection stays in your team’s OpenConnector unless you ask the operator to remove it.`;
 }
@@ -499,17 +534,23 @@ function serviceLabel(service: string) {
   if (service === "github") return "GitHub";
   if (service === "sentry") return "Sentry";
   if (service === googleCloudService) return "Google Cloud";
+  if (service === cloudMcpService) return "Google Cloud MCP";
   return service;
 }
 async function loginSetup(kernel: Kernel, service: string) {
-  const unavailable = "OAuth setup could not be verified. Ask the operator to check OpenConnector.";
+  const unavailable =
+    service === cloudMcpService
+      ? "Google Cloud MCP is not configured or could not be verified. Ask the operator to check its dedicated OAuth app, enabled tools and OpenConnector account binding. Artifact Registry sign-in cannot provide this access."
+      : "OAuth setup could not be verified. Ask the operator to check OpenConnector.";
   try {
+    if (service === cloudMcpService && !kernel.deployment.accountBindings) return unavailable;
     const configured = await kernel.deployment.localOAuthServices();
     if (
       configured.includes(service) &&
       (await kernel.deployment.enrollment(service)).includes("oauth2")
     )
       return;
+    if (service === cloudMcpService) return unavailable;
     const others = configured.filter((id) => id !== service);
     return others.length
       ? `${unavailable} Other configured local OAuth services: ${others.join(", ")}.`
@@ -531,7 +572,9 @@ function pendingLogin(kernel: Kernel, scope: string, service: string) {
     confirmation.garComputer !== computerConsent
   )
     return;
-  const until = pending ? readIntent(pending.body)?.expiresAt : confirmation?.until;
+  const intent = pending && readIntent(pending.body);
+  if (service === cloudMcpService && (intent ?? confirmation)?.cloudMcp !== cloudMcpConsent) return;
+  const until = pending ? intent?.expiresAt : confirmation?.until;
   if (!until) return "unavailable";
   if (options.clock() >= until) return;
   return pending ? "waiting for browser authorization" : "waiting for account confirmation";
@@ -543,6 +586,9 @@ function loginState(kernel: Kernel, work: object, service: string) {
   const admission = kernel.options.ownerAdmission?.(work);
   if (
     !admission?.liveOffice ||
+    (service === cloudMcpService &&
+      (admission.person.platform !== "slack" ||
+        admission.cloudMcpOffice !== admission.liveOffice)) ||
     !admission.current() ||
     !enrollmentCurrent(kernel) ||
     !validConnectorId(service)
@@ -580,21 +626,14 @@ function loginOffer(kernel: Kernel, scope: string, service: string, receipt: Enr
       if (state === "unavailable") return unavailable;
       return `A ${serviceLabel(service)} login is already in progress. Finish it in this DM.`;
     }
-    const [id, alias, tenant, principal, proof] = linked.binding;
-    if (tenant !== store.scopes.existing(receipt.person)) return unavailable;
+    if (!linked.approved) return;
+    if (linked.binding[2] !== store.scopes.existing(receipt.person)) return unavailable;
     const detail = await kernel.intents.boundConnection(
       service,
-      [id, alias, tenant, principal],
+      linked.account,
       AbortSignal.any([kernel.signal, AbortSignal.timeout(5000)]),
     );
-    if (
-      !detail ||
-      (service === googleCloudService &&
-        (!detail.identity ||
-          store.marker(scope, service, linked.version, "verified-email", detail.identity) !==
-            proof))
-    )
-      return unavailable;
+    if (!detail || !linked.matchesEmail(detail.identity)) return unavailable;
     if (
       detail.status === "reauth_required" ||
       needsComputerConsent(receipt.person, service, linked.binding[5] === computerConsent)
@@ -605,8 +644,10 @@ function loginOffer(kernel: Kernel, scope: string, service: string, receipt: Enr
   }
   return {
     expiresAt,
+    cloudMcp: service === cloudMcpService,
     isCurrent,
     async check() {
+      if (service === cloudMcpService) return (await loginSetup(kernel, service)) ?? checkBinding();
       return (await checkBinding()) ?? loginSetup(kernel, service);
     },
     async redeem() {
@@ -627,6 +668,7 @@ async function requestLogin(kernel: Kernel, work: object, service: string) {
   if (
     !admission ||
     !prompt ||
+    (service === cloudMcpService && admission.cloudMcpOffice !== prompt.office) ||
     admission.person.platform !== "slack" ||
     !admission.current() ||
     !enrollmentCurrent(kernel)
@@ -677,9 +719,19 @@ function mountReceipts(kernel: Kernel) {
     if (receipt.command === "usage") return usage(kernel, receipt, scope);
     const service = receipt.family;
     if (!validConnectorId(service)) return "Invalid personal service name.";
+    if (
+      service === cloudMcpService &&
+      receipt.command !== "forget" &&
+      receipt.person.platform !== "slack"
+    )
+      return "Google Cloud MCP requires a private Slack DM.";
     if (receipt.command === "confirm") return confirmAccount(kernel, scope, service, receipt);
     try {
-      if (receipt.command === "enroll") {
+      if (receipt.command === "enroll" && service === cloudMcpService) {
+        const failure = await loginSetup(kernel, service);
+        if (failure) return failure;
+        if (!enrollmentCurrent(kernel)) return;
+      } else if (receipt.command === "enroll") {
         const auth = await kernel.deployment.enrollment(service);
         if (!auth.includes("oauth2"))
           return auth.includes("api_key") || auth.includes("custom_credential")
@@ -688,7 +740,9 @@ function mountReceipts(kernel: Kernel) {
         if (!enrollmentCurrent(kernel)) return;
       }
       const result = await replaceEnrollment(kernel, scope, service, receipt);
-      return typeof result === "object" ? kernel.pages.issue(result) : result;
+      if (typeof result !== "object") return result;
+      const url = kernel.pages.issue(result);
+      return result.cloudMcp ? `${cloudMcpWarning}\n${url}` : url;
     } catch {
       return "Account setup or disconnect could not be confirmed. Do not retry a write. Ask the installation operator to reconcile the connection.";
     }
@@ -718,6 +772,7 @@ async function replaceEnrollment(
     office: receipt.office,
     family: service,
     service,
+    cloudMcp: service === cloudMcpService ? cloudMcpConsent : undefined,
     expiresAt,
   });
   const pending = row(scope, service, "pending");
@@ -786,7 +841,10 @@ async function recoverConsents(kernel: Kernel, reopening: boolean) {
     const { nonce, family, expiresAt, service, ownerScope } = intent;
     const currentGeneration = () => store.row(scope, family, "pending")?.version === nonce;
     const pending = () => currentGeneration() && kernel.options.clock() < expiresAt;
-    if (!currentGeneration()) {
+    if (
+      !currentGeneration() ||
+      (service === cloudMcpService && intent.cloudMcp !== cloudMcpConsent)
+    ) {
       store.consents.forget(nonce);
       continue;
     }
@@ -881,6 +939,7 @@ function pollEnrollments(kernel: Kernel) {
 }
 
 const requiresPersonalLogin = new Set([
+  cloudMcpService,
   "gmail",
   "googlecalendar",
   "googlechat",
@@ -909,7 +968,13 @@ function actionReconnect(
     const signal = AbortSignal.any([stop, AbortSignal.timeout(5000), ...(caller ? [caller] : [])]);
     if (signal.aborted || !current() || !validConnectorId(service)) return;
     const record = store.confirmed(key, service);
-    if (!record || record.binding.length !== 4) return;
+    if (
+      !record?.approved ||
+      (service === cloudMcpService
+        ? admission.cloudMcpOffice !== reconnect.office
+        : record.binding.length !== 4)
+    )
+      return;
     const { binding } = record;
     if (alias !== undefined && alias !== binding[1]) return;
     const valid = () =>
@@ -917,7 +982,10 @@ function actionReconnect(
       current() &&
       store.scopes.existing(person) === binding[2] &&
       store.row(key, service, "confirmed")?.version === record.version;
-    if (!valid() || !(await intents.needsReauth(service, binding, signal)) || !valid()) return;
+    if (!valid()) return;
+    const detail = await intents.boundConnection(service, record.account, signal);
+    if (detail?.status !== "reauth_required" || !record.matchesEmail(detail.identity) || !valid())
+      return;
     if ((await kernel.deployment.localOAuthServices(signal)).includes(service) && valid())
       await reconnect.send(service, valid);
   };
@@ -939,11 +1007,21 @@ function endedEnrollment(kernel: Kernel, scope: string, family: string, phase: u
   return !!approval && kernel.options.clock() >= approval.until;
 }
 
+async function cloudMcpConfigured(kernel: Kernel, signal: AbortSignal) {
+  if (!kernel.deployment.accountBindings) return false;
+  const enabled = await kernel.deployment.localOAuthServices(signal).catch(() => undefined);
+  return enabled?.includes(cloudMcpService) === true;
+}
+
 function confirmedApps(
   kernel: Kernel,
-  owner: Owner,
+  { person: owner, cloudMcpOffice }: OwnerAdmission,
   scope: string,
 ): Parameters<typeof bindOwnerMcp>[4] {
+  const cloudMcpScope =
+    owner.platform === "slack" && cloudMcpOffice
+      ? officeKey({ person: owner, peer: owner.user, office: cloudMcpOffice })
+      : undefined;
   const { store, intents } = kernel;
   return async (apps, checkSignal, check) => {
     if (store.consents.pendingFor(owner)) return;
@@ -969,20 +1047,18 @@ function confirmedApps(
       const [id, alias, , principal] = record.binding;
       ids.set(id, undefined);
       if (r.family === googleCloudService) continue;
-      if (record.binding.length !== 4) return;
+      const cloudMcp = r.family === cloudMcpService;
+      if (cloudMcp && (r.scope !== cloudMcpScope || !record.approved)) continue;
+      if (!cloudMcp && record.binding.length !== 4) return;
       const app = apps.find((item) => item.id === id && item.service === r.family);
       if (!app) continue;
+      if (cloudMcp && !(await cloudMcpConfigured(kernel, deadline))) continue;
       if (app.alias !== undefined && app.alias !== alias) return;
-      const expected = check?.(r.family, record.binding);
+      const expected = check?.(r.family, record.account);
       if (expected === "mismatch") return;
-      const detail = await intents.connection(id, r.family, scope, deadline);
-      if (!detail) {
-        if (
-          expected !== "reauth" ||
-          !(await intents.needsReauth(r.family, record.binding, deadline))
-        )
-          continue;
-      } else if (detail.alias !== alias || detail.principal !== principal) continue;
+      const detail = await intents.boundConnection(r.family, record.account, deadline);
+      if (!detail || (detail.status !== "active" && expected !== "reauth")) continue;
+      if (!record.matchesEmail(detail.identity)) continue;
       if (store.row(r.scope, r.family, "confirmed")?.version !== record.version) return;
       ids.set(id, { service: r.family, accountId: principal, alias });
     }
@@ -1017,7 +1093,7 @@ function mountOwnerMcp(kernel: Kernel) {
       admission.current() &&
       store.current() &&
       store.scopes.existing(owner) === scope;
-    const confirmed = confirmedApps(kernel, owner, scope);
+    const confirmed = confirmedApps(kernel, admission, scope);
     if (!current()) return;
     const key = JSON.stringify(["owner-mcp", owner.platform, owner.installation, owner.user]);
     const track = reserveLease(leases, key);
@@ -1061,8 +1137,10 @@ function ownerRecord(store: Kernel["store"], { person, office }: OwnerOffice, se
   if (!scope) return;
   const record = store.confirmed(scope, service);
   if (
-    !record ||
-    (service === googleCloudService ? record.binding.length < 5 : record.binding.length !== 4)
+    !record?.approved ||
+    (service === googleCloudService
+      ? record.binding.length < 5
+      : service !== cloudMcpService && record.binding.length !== 4)
   )
     return;
   const [id, alias, ownerScope, principal, proof] = record.binding;
@@ -1354,6 +1432,8 @@ function loginHandlers(kernel: Kernel) {
     githubCurrent: (installation: string, user: string, office: string, version: string) =>
       kernel.store.github.valid(JSON.stringify(["slack", installation, user, office]), version),
     loginState: (work: object, service: string) => loginState(kernel, work, service),
+    cloudMcpConfigured: () =>
+      cloudMcpConfigured(kernel, AbortSignal.any([kernel.signal, AbortSignal.timeout(3000)])),
     requestLogin: (work: object, service: string) => requestLogin(kernel, work, service),
   };
 }

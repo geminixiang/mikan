@@ -69,6 +69,7 @@ Numbers are stable. Gaps are intentional. When a decision changes, update the af
 - [0057 · Personal MCP account binding](0057-owner-mcp-account-binding.md)
 - [0058 · Connector login buttons](0058-connector-login-buttons.md)
 - [0059 · Native package reads](0059-native-package-reads.md)
+- [0062 · Personal Google Cloud MCP](0062-personal-cloud-mcp.md)
 
 ### Upgrades
 

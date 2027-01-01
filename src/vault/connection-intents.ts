@@ -1,3 +1,4 @@
+import { cloudMcpService, cloudMcpConsent } from "../cloud-mcp-consent.js";
 import type { DatabaseSync } from "node:sqlite";
 import { Value } from "typebox/value";
 import { Type } from "typebox";
@@ -27,6 +28,7 @@ const intentSchema = Type.Object(
     office: Type.String(),
     family: Type.String(),
     service: Type.String(),
+    cloudMcp: Type.Optional(Type.Literal(cloudMcpConsent)),
     expiresAt: Type.Number(),
   },
   { additionalProperties: false },
@@ -69,7 +71,8 @@ function verifiedConnection(data: unknown, service: string, ownerScope: string) 
   )
     return;
   const { id, alias, providerAccountId: principal, status } = data;
-  if (service === googleCloudService) {
+  if (service === googleCloudService || service === cloudMcpService) {
+    if (service === cloudMcpService && principal.includes("@")) return;
     if (!email(data.verifiedEmail) || !/^[!-~]{1,255}$/.test(principal)) return;
     return { id, alias, status, identity: data.verifiedEmail, principal, ownerScope };
   }

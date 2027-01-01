@@ -28,7 +28,7 @@ import { storedOfficeRecords, type OfficeScope } from "../office/scope.js";
 import { materializeWorkspace } from "../office/projection.js";
 import { mountLiveReceipts } from "../runtime/live-receipts.js";
 import { startTurnJournal } from "../runtime/turn-journal.js";
-import { createWorkspace } from "./workspace-fixture.js";
+import { closeWorkspacePins, createWorkspace } from "./workspace-fixture.js";
 
 let root: string;
 const receipt = Object.freeze({
@@ -74,6 +74,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   for (const journal of journals.splice(0)) journal.close();
+  closeWorkspacePins();
   rmSync(root, { recursive: true, force: true });
 });
 

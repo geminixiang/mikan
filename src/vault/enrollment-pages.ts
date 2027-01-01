@@ -1,6 +1,8 @@
+import { cloudMcpWarning } from "../cloud-mcp-consent.js";
 import { isHttpsOrLoopbackUrl } from "./private-database.js";
 
 interface Page {
+  cloudMcp?: boolean;
   expiresAt: number;
   isCurrent(): boolean;
   redeem(): Promise<Response>;
@@ -106,7 +108,7 @@ export function enrollmentPages(origin: string, clock: () => number, issueLinkTo
       if (p.offer?.state === "redeeming") return enrollmentResponse(410);
       if (req.method === "GET")
         return new Response(
-          `<!doctype html><meta charset=utf-8><title>Connect your account</title><p>Only open your own link.</p><form method="post"><button>Connect my account</button></form>`,
+          `<!doctype html><meta charset=utf-8><title>Connect your account</title><p>Only open your own link.</p>${p.cloudMcp ? `<p>${cloudMcpWarning}</p>` : ""}<form method="post"><button>Connect my account</button></form>`,
           {
             headers: {
               ...headers,

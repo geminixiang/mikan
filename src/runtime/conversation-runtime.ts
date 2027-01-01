@@ -418,16 +418,17 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     return new AdminCommandReply(actual, this.options.portalBaseUrl, this.options.adminTokenStore);
   }
 
-  private receiptBindings(
+  private async receiptBindings(
     actual: ReceiptRun,
     engine: ReturnType<typeof bindReceiptEngine>,
     onRecoveryRefused: () => void,
-  ): TurnBindings {
+  ): Promise<TurnBindings> {
     const platformScope = {
       blockKit: actual.platform === "slack" ? actual.slackBlockKitStore() : undefined,
     };
     if (!engine) return { platformScope };
     const personalTools = actual.fileInputOnly ? undefined : this.options.personalTools?.(actual);
+    const context = personalTools && (await this.options.personalContext?.(actual, personalTools));
     return {
       platformScope,
       taskFence: {
@@ -442,7 +443,8 @@ class ConversationRuntimeImpl implements ConversationRuntime {
             : () => this.options.openOwnerMcp!(actual),
         personalTools,
         schedule: personalTools && admittedEventSchedule(actual),
-        personalContext: personalTools && this.options.personalContext?.(actual, personalTools),
+        personalContext: context?.personalContext,
+        googleCloudMcp: context?.googleCloudMcp,
         conversation: engine.conversation,
         current: actual.current,
         claim: actual.claim,
@@ -493,9 +495,10 @@ class ConversationRuntimeImpl implements ConversationRuntime {
         if (actual.recovered && !engine) return;
         let refused = false;
         const projection = actual.workspaceProjection();
-        const bindings = this.receiptBindings(actual, engine, () => {
+        const bindings = await this.receiptBindings(actual, engine, () => {
           refused = true;
         });
+        if (!actual.current()) throw new Error("Private work is no longer current");
         const message: ConversationMessage = {
           chat: { read: actual.chat.read },
           projection,

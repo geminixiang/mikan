@@ -71,6 +71,7 @@ async function prepareRunContext(
     paths: pathContext,
     conversationKind: message.conversationKind,
     personalEvents: !!taskFence?.schedule,
+    googleCloudMcp: taskFence?.googleCloudMcp,
     personalToolNames: taskFence?.personalTools?.map((tool) => tool.name),
     memory,
     platform,

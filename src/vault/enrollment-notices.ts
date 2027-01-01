@@ -1,3 +1,4 @@
+import { cloudMcpConsent } from "../cloud-mcp-consent.js";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 import type { DatabaseSync } from "node:sqlite";
@@ -28,6 +29,7 @@ const confirmationSchema = Type.Object({
   until: Type.Number(),
   identity: Type.Optional(Type.String()),
   garComputer: Type.Optional(Type.String()),
+  cloudMcp: Type.Optional(Type.Literal(cloudMcpConsent)),
   message: Type.Optional(Type.Union([Type.String(), Type.Null()])),
 });
 

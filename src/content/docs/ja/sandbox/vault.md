@@ -21,6 +21,10 @@ DM の連携トークンはファイルや環境変数で sandbox に渡され�
 
 有効な personal vault の初回起動時に署名鍵が作られます。`~/.mikan/personal-vault/` と一緒に安全にバックアップしてください。鍵を失うと古い grant が隔離され、新しい鍵が作られます。DM の `/login` で再接続してください。
 
+## Google Cloud MCP
+
+エージェントが Cloud のツールを使うには、[Google Cloud MCP](/ja/oauth/google-cloud-sdk/#google-cloud-mcp) に別途ログインします。Slack DM で本人から届いたメッセージへの応答に限り、書き込みも可能です。パッケージの権限とは別にアカウントを検証します。
+
 ## Artifact Registry
 
 Google Artifact Registry を設定済みのプロジェクトなら、Slack の個人 DM で `uv` や `npm` をそのまま使えます。GitHub との連携は不要です。

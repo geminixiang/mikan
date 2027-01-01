@@ -18,6 +18,8 @@ description: 了解 mikan 的平台接入、conversation office、工作階段�
 
 在已驗證身分的 Slack 私訊中，`uv` 和 `npm` 直接在存放專案的那台電腦上執行。連結 Google Cloud 以存取 [Artifact Registry](/zh-tw/sandbox/vault/#artifact-registry) 後，只要連結仍有效，這台電腦上的所有程序（包括建置掛鉤和背景程序）都能從管理員允許的套件庫讀取套件。Google OAuth 權杖不會傳給這台電腦。
 
+另外授權 [Google Cloud MCP](/zh-tw/oauth/google-cloud-sdk/#google-cloud-mcp) 後，代理程式處理你在 Slack 私訊中傳來的即時訊息時可使用管理員啟用的工具，包括 IAM 允許的寫入操作。此授權不會讓電腦上的程式登入。
+
 `/workspace` 可讀寫，不掛載其他 Office。`/shared` 下只提供唯讀共用記憶與技能。設定、工作階段紀錄與受管理的憑證保留在主機。使用 `mikan office list` 查詢 Office，備份時一起保存主機狀態與工作檔案。
 
 [工作階段](/zh-tw/sessions/) · [技能](/zh-tw/skills/) · [設定](/zh-tw/configuration/) · [核心介面](/zh-tw/core-interfaces/)

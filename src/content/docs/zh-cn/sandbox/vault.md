@@ -21,6 +21,10 @@ description: 在私信中管理个人 OpenConnector 账户。
 
 个人 vault 首次启用时会生成签名密钥。请随 `~/.mikan/personal-vault/` 一起安全备份。密钥丢失后，mikan 会隔离旧授权并生成新密钥；请在私信中重新运行 `/login`。
 
+## Google Cloud MCP
+
+如需让智能体使用 Cloud 工具，请单独登录 [Google Cloud MCP](/zh-cn/oauth/google-cloud-sdk/#google-cloud-mcp)。仅限处理你在 Slack 私信中发来的实时消息，可能包含写入操作。此连接需要验证账号，与软件包权限无关。
+
 ## Artifact Registry
 
 如果项目已配置 Google Artifact Registry，就可以在 Slack 个人私信中直接使用 `uv` 或 `npm`，无须关联 GitHub。

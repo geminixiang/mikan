@@ -265,6 +265,43 @@ describe("host conversation and access", () => {
     expect(prompt).not.toContain("/pi-login");
   });
 
+  test("Cloud MCP discovery requires an enabled personal DM turn", () => {
+    const enabled = { ...input, googleCloudMcp: true, personalToolNames };
+    for (const prompt of [
+      buildSystemPrompt({ ...input, conversationKind: "direct", personalToolNames }),
+      buildSystemPrompt({ ...enabled, conversationKind: "shared" }),
+      buildSystemPrompt({ ...enabled, conversationKind: "direct", personalToolNames: undefined }),
+    ]) {
+      expect(prompt).not.toMatch(/google_cloud_mcp|mcp__owner/);
+    }
+    const prompt = buildSystemPrompt({ ...enabled, conversationKind: "direct" });
+    expect(prompt).toContain("`request_login` with `service=google_cloud_mcp`");
+    expect(prompt).toContain("Artifact Registry (`google_cloud`)");
+    expect(prompt).toContain("*.pkg.dev");
+    expect(prompt).toContain('api("mcp__owner")');
+    expect(prompt).toContain("execute_action");
+    for (const action of ["list_servers", "list_tools", "call_tool"])
+      expect(prompt).toContain(`google_cloud_mcp.${action}`);
+    expect(prompt).toContain("exact server key");
+    expect(prompt).not.toContain("googleapis.com");
+    expect(prompt).toContain("structuredContent.ok");
+    expect(prompt).toContain("Do not reconnect for IAM denial");
+    expect(prompt).toContain("narrowly scoped reads");
+    expect(prompt).toContain("explicitly requested");
+    expect(prompt).toContain("unknown outcome");
+  });
+
+  test("Cloud MCP can use a confirmed account without a sign-in tool", () => {
+    const prompt = buildSystemPrompt({
+      ...input,
+      conversationKind: "direct",
+      googleCloudMcp: true,
+      personalToolNames: [],
+    });
+    expect(prompt).toContain("google_cloud_mcp.call_tool");
+    expect(prompt).not.toContain("request_login");
+  });
+
   test.each([
     { turn: "viewer", names: undefined },
     { turn: "scheduled", names: [] },

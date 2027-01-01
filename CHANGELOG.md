@@ -27,6 +27,7 @@ change in a minor release.
 
 ### Added
 
+- Optional [Google Cloud MCP](src/content/docs/oauth/google-cloud-sdk.md#google-cloud-mcp) in live Slack DMs. Operators must upgrade both sides and configure a dedicated OpenConnector client. Sign in separately with `/pi-login google_cloud_mcp`: enabled tools can read sensitive data, change or delete resources and incur costs under your IAM permissions. Artifact Registry links do not change. Disable and revoke this access before downgrading.
 - Ask Mikan in a Slack DM to connect Google Cloud or another configured personal OAuth service. Use the private sign-in button and confirm the account back in the same conversation. The existing login commands still work.
 
 ### Fixed

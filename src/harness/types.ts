@@ -40,6 +40,7 @@ export interface RuntimeRoots {
 export interface BuildSystemPromptOptions {
   conversationKind?: ConversationMessage["conversationKind"];
   personalToolNames?: readonly string[];
+  googleCloudMcp?: boolean;
   personalEvents?: boolean;
   paths: RuntimeRoots;
   memory: string;

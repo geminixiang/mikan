@@ -1,3 +1,4 @@
+import { cloudMcpService, cloudMcpWarning } from "../../cloud-mcp-consent.js";
 import type { SlackIntakeMessage } from "../../office/types.js";
 import { bindSlackIntake } from "./intake-receipts.js";
 import { actionsBlock, interactiveCard, plainButton } from "./cards.js";
@@ -284,6 +285,7 @@ const loginLabels = new Map([
   ["github", "GitHub"],
   ["gmail", "Gmail"],
   ["google_cloud", "Google Cloud"],
+  [cloudMcpService, "Google Cloud MCP"],
   ["googlecalendar", "Google Calendar"],
   ["googlechat", "Google Chat"],
   ["googledocs", "Google Docs"],
@@ -323,6 +325,7 @@ function loginConfirmationSender(route: Installation, channel: string, thread: s
       ? `Is ${account} your ${name} account? Confirm only if you signed in.`
       : `${name} didn't identify the account. Confirm only if you just signed in with your own account.`;
     if (resume) prompt += " Mikan will continue the original request if safe.";
+    if (service === cloudMcpService) prompt += "\n" + cloudMcpWarning;
     if (service === "google_cloud")
       prompt +=
         "\nMikan will manage access to configured Artifact Registry hosts. On this DM computer, every process (including install hooks and background jobs) can use your account to read packages only from operator-approved paths your account can access. Unlink to stop these reads or use your own CLI credentials instead. Packages may stay cached.";
@@ -351,7 +354,8 @@ function loginSender(route: Installation, channel: string, thread: string | null
       throw Error("Login destination changed");
     const { name, actions } = loginPresentation(service);
     const label = `Connect ${name}`;
-    const text = `${label} to work on this request. Use only your account, then confirm it in this DM. This link expires in 10 minutes. Ignore it to decline.`;
+    const risk = service === cloudMcpService ? cloudMcpWarning + "\n" : "";
+    const text = `${risk}${label} to work on this request. Use only your account, then confirm it in this DM. This link expires in 10 minutes. Ignore it to decline.`;
     await postLoginCard(
       route,
       interactiveCard(

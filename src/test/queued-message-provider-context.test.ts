@@ -1469,6 +1469,7 @@ test.each(["unlinked", "linked", "recovery", "job"])(
           personalContext: (run, tools) =>
             cloudContext(run, journal, tools, {
               cloudDownloads: true,
+              cloudMcpConfigured: async () => false,
               cloudAccount,
               loginState: (_, service) =>
                 service === "github" && done.mock.calls.length ? "linked" : "not linked",
@@ -1548,6 +1549,7 @@ test.each(["unlinked", "linked", "recovery", "job"])(
       if (job) expect(input).toContain("[JOB]");
       if (!job) expect(githubCurrent).toHaveBeenCalledWith("fixture", "U1", "D1", "confirmed");
       const names = tools.map((t) => t.name);
+      expect(prompt).not.toContain("google_cloud_mcp.list_servers");
       expect(names).not.toContain("request_github_login");
       expect(names).not.toContain("propose_install");
       expect(names).not.toContain("describe_gar_repository");
@@ -1705,6 +1707,7 @@ test("Pi shows current Cloud capabilities before acting and limits lookup to the
       personalContext: (run, tools) =>
         cloudContext(run, journal, tools, {
           cloudDownloads,
+          cloudMcpConfigured: async () => true,
           cloudAccount,
           loginState: () => (linked && run.conversationId === "D1" ? "linked" : "not linked"),
         }),
@@ -1778,6 +1781,9 @@ test("Pi shows current Cloud capabilities before acting and limits lookup to the
     const second = await beforeAction("100.2");
     expect(second.currentStatus).toContain("GitHub: linked");
     expect(second.currentStatus).toContain("Google Cloud: linked");
+    expect(second.currentStatus).toContain("Google Cloud MCP: linked");
+    expect(second.currentStatus).toContain("google_cloud_mcp.list_servers");
+    expect(second.currentStatus).not.toContain("Google Cloud is deliberately absent");
     expect(second).not.toHaveProperty("propose_install");
     expect(second.currentStatus).not.toContain("propose_install");
     expect(second.currentStatus).toContain("operator-approved");
@@ -1800,6 +1806,7 @@ test("Pi shows current Cloud capabilities before acting and limits lookup to the
     cloudDownloads = true;
     const sibling = await beforeAction("100.3", "D2");
     expect(sibling.currentStatus).toContain("GitHub: not linked");
+    expect(sibling.currentStatus).toContain("Google Cloud MCP: not linked");
     expect(sibling.currentStatus).toContain("no confirmed link");
     expect(cloudAccount).toHaveBeenCalledWith(
       { platform: "slack", installation: "fixture", user: "U1" },
