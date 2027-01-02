@@ -6,7 +6,7 @@ import type { ChannelTurn, TeamVerification } from "./types.js";
 
 export type HandoffRequest = ChannelTurn & Static<typeof parameters>;
 interface Ports extends TeamVerification {
-  available(): boolean;
+  available(installation: string, user: string): boolean;
   send(request: HandoffRequest): Promise<keyof typeof replies>;
 }
 const parameters = Type.Object(
@@ -26,7 +26,7 @@ const replies = {
 };
 export function continueInDmTool({ engine, available, verify, send }: Ports) {
   return (turn: ChannelTurn) => {
-    if (!available()) return;
+    if (!available(turn.installation, turn.actor)) return;
     let offered = false;
     return engine.wrap({
       name: "continue_in_dm",

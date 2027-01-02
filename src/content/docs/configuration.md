@@ -18,6 +18,8 @@ The daemon user must own the state directory and workspace root. Neither may be 
 
 Installation settings are edited on the host: use `~/.mikan/settings.json` for global settings and MCP, `~/.mikan/models.json` for model configuration, and the workspace’s `skills/` directory for installation-wide skills. `/admin` in a DM manages only that DM.
 
+To bind one Slack DM to an [SSH project](/sandbox/ssh-projects/), use the optional host file `~/.mikan/ssh-projects.json` (mode `0600`), not `settings.json` or `--sandbox`. Restart after changes.
+
 ### Office keys
 
 Every conversation is an _office_, identified by its platform plus the platform's raw conversation id. Storage paths use the office key derived from both — `v1-<platform>-<readable-id>-<hash>`, for example `v1-slack-c0aaaaaa1-1f4b9c0d2e3a5b7c` — so two platforms that happen to share a raw conversation id can never address each other's files, settings, or credentials. The same key names the office directory in the workspace and its state directory.

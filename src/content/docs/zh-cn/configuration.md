@@ -23,6 +23,8 @@ mikan --env-file ~/.mikan/mikan.env --sandbox=oci
 
 在主机编辑全局设置、技能、模型和安装级 MCP。私信内的 `/admin` 只能管理该私信。
 
+如需将某个 Slack 私信绑定到 [SSH 项目](/zh-cn/sandbox/ssh-projects/)，请使用主机上的可选文件 `~/.mikan/ssh-projects.json`（权限 `0600`），而非 `settings.json` 或 `--sandbox`。更改后需重启。
+
 ### Office key
 
 每个对话都是一间**办公室**，由其平台加上该平台的原始对话 id 标识。存储路径使用由两者派生的 office key——`v1-<platform>-<readable-id>-<hash>`，例如 `v1-slack-c0aaaaaa1-1f4b9c0d2e3a5b7c`——因此两个恰好共用同一原始对话 id 的平台，永远无法访问彼此的文件、设置或凭证。同一个 key 同时命名工作区中的办公室目录及其 state directory。

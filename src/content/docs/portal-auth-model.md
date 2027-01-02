@@ -7,6 +7,8 @@ The admin, login, and session portals use separate links. Treat each link as a s
 
 The examples use Discord and Telegram slash commands. On Slack use `/pi-admin`, `/pi-login`, `/pi-compact`, `/pi-desktop` and `/pi-session`.
 
+In a Slack DM bound to an [SSH project](/sandbox/ssh-projects/), Session View is read-only. Admin keeps model settings and session links but no workspace or skill access. The portals cannot change the target or sign in there.
+
 ## Admin portal
 
 Run `/admin` in your DM. The link manages only that DM: its conversation settings, local skills, workspace preview, and events. It does not grant access to another conversation or let you edit installation settings, skills, models, or MCP servers. Edit installation-wide settings on the host; see [Configuration](/configuration/).

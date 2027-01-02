@@ -6,10 +6,11 @@ import type {
   MessagingEventHandler,
   MessagingBot,
 } from "../../../runtime/types.js";
-import type { PlatformName } from "../../../office/types.js";
+import type { OfficeAddress, PlatformName } from "../../../office/types.js";
 import type { TokenRecord } from "../types.js";
 
 export interface SessionViewInteractiveOptions {
+  project?(address: OfficeAddress): boolean;
   connectPublic?: PublicConnection;
   interruptedViewer?: TurnJournal["interruptedViewer"];
   handler: MessagingEventHandler;

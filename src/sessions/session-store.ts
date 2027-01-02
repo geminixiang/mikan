@@ -67,6 +67,8 @@ import * as log from "../log.js";
 import { conversationIdOf, isThreadSessionKey } from "./session-key.js";
 import { continuedRunId } from "../harness/continued-run.js";
 import {
+  CHILD_TOOLS,
+  subagentRequestId,
   interruptedSubmissionTask,
   isLiveConversationTask,
   ownsInvocationTask,
@@ -850,6 +852,7 @@ function currentPin(pin: TranscriptPin) {
 export function interruptedTranscripts(
   lookup: (ref: object) => Office | undefined,
   ownsPrivateWork?: (requestId: string) => boolean,
+  refuseProjectRecovery?: (requestId: string) => boolean,
 ) {
   return async function* read(ref: object) {
     if (arguments.length !== 1) return;
@@ -857,9 +860,14 @@ export function interruptedTranscripts(
     if (!office || outsideContinuationWindow(office.sessionsPath)) return;
     const storage = await OfficeStorage.acquire(office.sessionsPath, "recover");
     try {
-      const { pins, privateRuns: preserved } = await storage.harness.commit(async (tx) => {
+      const {
+        pins,
+        privateRuns: preserved,
+        refused: skipped,
+      } = await storage.harness.commit(async (tx) => {
         const privateRuns = new Set<ConversationId>();
         const snapshot: TranscriptPin[] = [];
+        const refused = new Set<ConversationId>();
         for (const [sessionKey, record] of Object.entries(
           (await tx.doc(SessionIndexDoc)).sessions,
         )) {
@@ -870,10 +878,14 @@ export function interruptedTranscripts(
           let viewerOnly = false;
           for (const input of run?.inputs ?? []) {
             const request = (await tx.submission(input))?.requestId;
-            if (request && ownsPrivateWork?.(request)) privateRuns.add(conversation);
+            if (request && ownsPrivateWork?.(request)) {
+              if (refuseProjectRecovery?.(request)) refused.add(conversation);
+              else privateRuns.add(conversation);
+            }
             if (request?.startsWith(`slack:${office.address.conversationId}:viewer:`))
               viewerOnly = true;
           }
+          if (refused.has(conversation)) continue;
           snapshot.push({
             storage,
             viewerOnly,
@@ -883,9 +895,9 @@ export function interruptedTranscripts(
             task,
           });
         }
-        return { pins: snapshot, privateRuns };
+        return { pins: snapshot, privateRuns, refused };
       }, context);
-      if (!pins.length || (pins.length === 1 && preserved.size === 1)) return;
+      if (!skipped.size && (!pins.length || (pins.length === 1 && preserved.size === 1))) return;
       const ids = new Set(pins.map((p) => p.conversation));
       const planned = await storage.planContinuation((id) => ids.has(id), pins);
       for (const facts of pins) {
@@ -1280,13 +1292,16 @@ export class SessionStore implements SessionInspection {
     });
   }
 
-  async ownsToolInvocation(fence: TaskFence, api: ToolExecutionApi, callContext: typeof context) {
-    if (
-      this.closePromise ||
-      fence.conversation !== this.conversation.id ||
-      api.conversationId !== this.conversation.id
-    )
-      return false;
+  async ownsToolInvocation(
+    fence: TaskFence,
+    api: ToolExecutionApi,
+    callContext: typeof context,
+    name: string,
+  ) {
+    const parent = this.conversation.id;
+    if (this.closePromise || fence.conversation !== parent) return false;
+    const child = api.conversationId !== parent;
+    if (child && (api.caller !== "model" || !CHILD_TOOLS.includes(name))) return false;
     return api.commit(async (tx) => {
       const index = await tx.doc(SessionIndexDoc);
       if (
@@ -1294,11 +1309,22 @@ export class SessionStore implements SessionInspection {
           (record) =>
             record.id === this.sessionId &&
             instanceOf(record) === fence.instance &&
-            record.conversationId === api.conversationId,
+            record.conversationId === parent,
         )
       )
         return false;
-      return ownsInvocationTask(tx, api.conversationId, fence.workId, api.taskId);
+      if (!child) return ownsInvocationTask(tx, parent, fence.workId, api.taskId);
+      const owner = (await tx.conversation(api.conversationId))?.owner;
+      return (
+        owner?.conversationId === parent &&
+        (await ownsInvocationTask(tx, parent, fence.workId, owner.taskId)) &&
+        (await ownsInvocationTask(
+          tx,
+          api.conversationId,
+          subagentRequestId(owner.taskId),
+          api.taskId,
+        ))
+      );
     }, callContext);
   }
 

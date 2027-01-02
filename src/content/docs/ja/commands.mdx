@@ -17,6 +17,8 @@ import { Aside, Badge, Card, CardGrid, Steps } from "@astrojs/starlight/componen
   </Card>
 </CardGrid>
 
+[SSH プロジェクト](/ja/sandbox/ssh-projects/)を設定した Slack DM では接続先のアカウントを使います。`/pi-login forget <service>` は使えますが、新規連携や `/pi-desktop` は利用できません。Session View は読み取り専用です。管理画面にはモデル設定とセッションリンクが残り、ワークスペースやスキルは管理できません。
+
 ## コマンド早見表
 
 | コマンド                                           | 用途と scope                                                                                                                                                     |
@@ -32,7 +34,7 @@ import { Aside, Badge, Card, CardGrid, Steps } from "@astrojs/starlight/componen
 
 ### ファイルと他の conversation
 
-各 conversation から見えるのは自分のファイルだけです。共有するには、相手の conversation にファイルを添付してください。
+各 conversation から見えるのは自分のファイルだけです。共有するには、相手の conversation にファイルを添付してください。SSH プロジェクトの DM では `file_share` で処理を開始できません。接続先にファイルを置き、パスをテキストで送ってください。
 
 <Aside type="note" title="プラットフォームへのコマンド登録">
   Native slash commands はプラットフォームにも登録する必要があります。コマンド一覧は

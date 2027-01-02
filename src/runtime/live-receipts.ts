@@ -1,3 +1,4 @@
+import { frozenAttachments, receiptInputs } from "../office/receipt-files.js";
 import { cloudMcpService } from "../cloud-mcp-consent.js";
 import { validConnectorId } from "../vault/connector-binding/transport.js";
 import { isGarRepositoryName } from "../gar-repository.js";
@@ -31,6 +32,9 @@ type Projection = ReturnType<ReceiptRun["workspaceProjection"]>;
 interface ComputerAdmission {
   person: Person;
   office: string;
+  readonly projectRevision?: string;
+  current(): boolean;
+  inputs(attachments: ReceiptInput["attachments"]): readonly { name: string; bytes: Uint8Array }[];
   verify(): Promise<boolean>;
 }
 const computerAdmissions = new WeakMap<
@@ -39,7 +43,7 @@ const computerAdmissions = new WeakMap<
 >();
 export function verifiedComputerAdmission(journal: Journal, projection: object) {
   const item = computerAdmissions.get(projection);
-  return item?.journal === journal ? item.admission : undefined;
+  return item?.journal === journal && item.admission.current() ? item.admission : undefined;
 }
 function ownerButtonTool(run: ReceiptRun, engine: PersonalInvocation): ToolRegistration[] {
   const send = run.issueButton;
@@ -707,15 +711,43 @@ function livePresentation(receipt: AdmittedReceipt, active: () => boolean) {
     },
   };
 }
-function privateComputerAdmission({ native, owner, work, authorized }: AdmittedReceipt) {
+function privateComputerAdmission(
+  receipt: AdmittedReceipt,
+  active: () => boolean,
+  retired: AbortSignal,
+) {
+  const { native, owner, work, authorized, input, recovered, directMessage } = receipt;
   if (!native || native.platform !== owner.platform || native.installation !== owner.installation)
     return;
   const { privateOfficeId: office, replyThreadId, occurrenceId } = work.anchor;
+  const projectRevision =
+    work.anchor.projectRevision &&
+    owner.platform === "slack" &&
+    !work.anchor.fileInputOnly &&
+    (directMessage || (recovered && !work.hasAttachments() && !work.registeredInput()))
+      ? work.anchor.projectRevision
+      : undefined;
+  const files = projectRevision && !recovered ? input.attachments : [];
+  const current = () => !projectRevision || (!retired.aborted && active() && !native.retired?.());
   return Object.freeze({
     person: owner,
     office,
+    projectRevision,
+    current,
+    inputs(attachments: ReceiptInput["attachments"]) {
+      if (
+        !projectRevision ||
+        !current() ||
+        files.length !== attachments.length ||
+        files.some((file, index) => file !== attachments[index])
+      )
+        throw Error("Project input does not match the active receipt");
+      return receiptInputs({ platform: "slack", conversationId: office }, files);
+    },
     verify: async () =>
+      current() &&
       (await native.locate(office, replyThreadId, occurrenceId))?.peer === owner.user &&
+      current() &&
       (authorized?.() ?? true),
   });
 }
@@ -785,12 +817,12 @@ async function consumeReceipt(receipt: AdmittedReceipt) {
   const { native, journal, work, owner, recovered, sendButton, input, consume } = receipt;
   return work.withOffice(async (scope) => {
     let projection: Projection | undefined;
-    const admission = privateComputerAdmission(receipt);
     let consuming = true;
     const active = () => consuming && work.current();
     const current = () => active() && (receipt.authorized?.() ?? true);
-    const { drain, ...liveOutput } = livePresentation(receipt, active);
     const retirement = new AbortController();
+    const admission = privateComputerAdmission(receipt, active, retirement.signal);
+    const { drain, ...liveOutput } = livePresentation(receipt, active);
     const run: ReceiptRun = Object.freeze({
       messagingInfo:
         admission && native?.messagingInfo
@@ -957,9 +989,7 @@ const STALE_BUTTON_HINT = "This button is no longer available. Ask me for a new 
 function frozenInput(text: string, files: ReceiptInput["attachments"]): ReceiptInput {
   return Object.freeze({
     text,
-    attachments: Object.freeze(
-      files.map(({ name, workspaceFile }) => Object.freeze({ name, workspaceFile })),
-    ),
+    attachments: frozenAttachments(files),
   });
 }
 type LiveDelivery = NonNullable<
@@ -1196,6 +1226,10 @@ async function dispatchRegistered(dispatch: RegisteredDispatch) {
     recovered && work.hasAttachments()
       ? "I couldn't confirm the outcome of your file request. Do not repeat it until you've checked the original conversation and any requested actions."
       : undefined;
+  if (unconfirmed && anchor.projectRevision) {
+    if (work.settle(unconfirmed)) await outbox.send(work.replyId);
+    return;
+  }
   const occurrence = registered?.occurrence ?? anchor.occurrenceId;
   let bound;
   try {

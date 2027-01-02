@@ -1,6 +1,6 @@
 # mikan architecture
 
-mikan connects chat platforms to pi-durable, an OCI sandbox, and optional
+mikan connects chat platforms to pi-durable, managed OCI or a bound SSH project, and optional
 OpenConnector tools. [`src/main.ts`](../src/main.ts) wires the daemon together.
 
 [Decisions](adr/README.md) · [Office authorization](office-policy.md) · [2.0 release gates](2.0.md)
@@ -14,7 +14,7 @@ OpenConnector tools. [`src/main.ts`](../src/main.ts) wires the daemon together.
   and pending delivery.
 - [`src/office`](../src/office) resolves the workspace and what the run can mount.
 - [`src/harness`](../src/harness) runs the model and tools through pi-durable.
-- [`src/sandbox`](../src/sandbox) provisions the OCI computer for shell and file work.
+- [`src/sandbox`](../src/sandbox) resolves the managed computer or an [SSH project](adr/0064-ssh-projects.md) for shell and file work.
 - [`src/vault`](../src/vault) manages personal connections on the host.
 
 ## Data flow
@@ -25,6 +25,8 @@ OpenConnector tools. [`src/main.ts`](../src/main.ts) wires the daemon together.
    turn, using the sandbox for commands and the host for credentialed calls.
 3. The runtime sends output back to the original conversation or thread. Jobs
    and schedules resume from stored work rather than from the latest sender.
+
+For an SSH-bound Slack DM the same host tracks the conversation, while the project stays on its own machine. The runner obtains a Pi execution environment only after a matching admission. The operator file selects a target, not permission to run a turn. Managed mounts, account relays and machine-management tools do not follow the conversation onto SSH.
 
 ## Where a tool belongs
 

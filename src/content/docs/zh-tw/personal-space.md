@@ -3,6 +3,8 @@ title: 2.0 個人工作空間與常見問題
 description: 在 DM 重新連結帳號、搬移排程，以及遇到錯誤時可以做什麼。
 ---
 
+以下連結步驟不適用於綁定 [SSH 專案](/zh-tw/sandbox/ssh-projects/)的 Slack 私訊。請使用遠端電腦上的帳號。`/pi-login forget <service>` 只解除受管理帳號的連結。
+
 ## 升級後，先到 DM 重新登入
 
 1. 在 Slack 開啟你和 mikan 的一對一 DM，不是群組 DM，也不是頻道。在 Slack 執行 `/pi-login`（Discord 用 `/login`）。

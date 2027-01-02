@@ -8,6 +8,7 @@ interface SessionPageOptions {
   timelineHtml: string;
   entry: SessionViewToken;
   isRunning: boolean;
+  readOnlyMessage?: string;
 }
 
 export function renderSessionPage({
@@ -15,6 +16,7 @@ export function renderSessionPage({
   timelineHtml,
   entry,
   isRunning,
+  readOnlyMessage,
 }: SessionPageOptions): string {
   const { token, expiresAt, sessionKey, conversationId } = entry;
 
@@ -45,7 +47,26 @@ export function renderSessionPage({
 
     <button class="jump-latest-btn" type="button" hidden data-jump-latest aria-label="Jump to latest" title="Jump to latest">↓</button>
 
-    <section class="composer-card">
+    ${readOnlyMessage ? `<p class="composer-card">${esc(readOnlyMessage)}</p>` : renderComposer(token, sessionKey)}`;
+
+  const bodyAttributes: Record<string, string> = {
+    "data-session-running": isRunning ? "true" : "false",
+  };
+  if (readOnlyMessage)
+    bodyAttributes["data-session-stream"] =
+      `/session/stream?${new URLSearchParams({ token, session: sessionKey })}`;
+  return renderPortalShell({
+    activeView: "session",
+    pageTitle: "Session",
+    body,
+    extraStyles: sessionViewStyles,
+    bodyAttributes,
+    inlineScript: sessionViewScript,
+  });
+}
+
+function renderComposer(token: string, sessionKey: string) {
+  return `<section class="composer-card">
       <form class="composer-form" data-session-composer>
         <input type="hidden" name="token" value="${esc(token)}">
         <input type="hidden" name="session" value="${esc(sessionKey)}">
@@ -58,15 +79,6 @@ export function renderSessionPage({
         </div>
       </form>
     </section>`;
-
-  return renderPortalShell({
-    activeView: "session",
-    pageTitle: "Session",
-    body,
-    extraStyles: sessionViewStyles,
-    bodyAttributes: { "data-session-running": isRunning ? "true" : "false" },
-    inlineScript: sessionViewScript,
-  });
 }
 
 export function renderSessionUnavailable(message: string): string {

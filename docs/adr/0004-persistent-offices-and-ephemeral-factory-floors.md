@@ -4,6 +4,8 @@ status: accepted
 
 # Persistent offices and ephemeral factory floors are different execution products
 
+[ADR 0064](0064-ssh-projects.md) narrows the shared-filesystem requirement to managed offices. A bound Slack DM can instead work in a separate SSH project without moving office state.
+
 A conversation's default execution environment is a persistent, single-node office runtime: one durable workspace, strong environment isolation, and continuity across turns and runtime restarts. A sandbox runtime must preserve the authorized workspace projection across turns. Isolation alone is not enough. Managed OCI containers meet this contract ([ADR 0022](0022-sandbox-contract-not-a-container-engine.md)); temporary remote workers would receive explicit inputs and return results instead of serving as an office.
 
 ## Considered Options

@@ -369,7 +369,7 @@ export class MikanAgentSession {
           const [, api, callContext] = args;
           if (
             !claim.current() ||
-            !(await this.sessionStore.ownsToolInvocation(claim, api, callContext)) ||
+            !(await this.sessionStore.ownsToolInvocation(claim, api, callContext, tool.name)) ||
             !claim.current() ||
             !current()
           )

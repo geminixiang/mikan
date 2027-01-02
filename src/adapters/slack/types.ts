@@ -38,7 +38,7 @@ export interface SlackSocketConnection {
 
 import type { bindSlackReceiptJournal } from "./receipts.js";
 export interface SlackMessagingBotOptions {
-  handoff?: Pick<ConstructorParameters<typeof DmHandoffs>[0], "pull">;
+  handoff?: Pick<ConstructorParameters<typeof DmHandoffs>[0], "pull" | "project">;
   channelStreams?: {
     opened(team: string, bot: string, channel: string, ts: string): void;
     closed(team: string, bot: string, channel: string, ts: string): void;

@@ -7,6 +7,8 @@ description: mikan 管理、登录和会话 portal 使用的短期 capability to
 
 以下斜杠命令以 Discord 和 Telegram 为例。Slack 请用 `/pi-admin`、`/pi-login`、`/pi-compact`、`/pi-desktop` 和 `/pi-session`。
 
+绑定 [SSH 项目](/zh-cn/sandbox/ssh-projects/)的 Slack 私信中，会话视图只读。管理页面保留模型设置和会话链接，无法访问工作区或技能。不能通过这些入口更改目标或登录远程计算机。
+
 ## 管理入口
 
 在私信中运行 `/admin`，只能管理该私信的设置、本地技能、工作区预览和事件。全局设置、技能、模型和安装级 MCP 必须在主机修改，详见[配置](/zh-cn/configuration/)。1.8 的私信管理链接可修改全局技能，2.0 已移除此权限。

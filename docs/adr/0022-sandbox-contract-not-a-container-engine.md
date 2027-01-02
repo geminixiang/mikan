@@ -4,6 +4,8 @@ status: accepted
 
 # A sandbox backend is chosen by its contract, not its technology
 
+[ADR 0064](0064-ssh-projects.md) narrows the shared-filesystem requirement to managed offices. A bound Slack DM can instead work in a separate SSH project without moving office state.
+
 mikan serves a team that trusts each other, so a sandbox is not a hostile multi-tenant boundary. Isolation still has two jobs: the agent is untrusted, because it follows instructions from issues, pages, and files nobody vetted (ADR 0016), and one office's private data and one person's credentials must not reach another office (ADR 0042). Any technology can back the managed sandbox if it gives each Conversation office:
 
 - **Environment isolation:** its own filesystem view, processes, and network; no added privileges (today: all capabilities dropped, `no-new-privileges`, a per-office bridge network); linked credentials stay on the host ([ADR 0037](0037-credentials-follow-the-sender.md)).

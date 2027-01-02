@@ -17,6 +17,8 @@ import { Aside, Badge, Card, CardGrid, Steps } from "@astrojs/starlight/componen
   </Card>
 </CardGrid>
 
+綁定 [SSH 專案](/zh-tw/sandbox/ssh-projects/)的 Slack 私訊使用遠端帳號。仍可用 `/pi-login forget <service>`，但不能新增連結或使用 `/pi-desktop`。工作階段檢視為唯讀。管理頁面保留模型設定與工作階段連結，不提供工作區或技能管理。
+
 ## 指令速查
 
 | 指令                                               | 用途與範圍                                                                                                              |
@@ -32,7 +34,7 @@ import { Aside, Badge, Card, CardGrid, Steps } from "@astrojs/starlight/componen
 
 ### 檔案與其他對話
 
-每個對話只看得到自己的檔案。要分享檔案，請附加到另一個對話。
+每個對話只看得到自己的檔案。要分享檔案，請附加到另一個對話。SSH 專案私訊中的 `file_share` 不會啟動工作。請把檔案放在遠端電腦上，再用文字傳送路徑。
 
 <Aside type="note" title="平台指令註冊">
   原生 slash commands 也必須向平台註冊。指令清單位於 `src/adapters/commands/manifest.ts`：Discord 的

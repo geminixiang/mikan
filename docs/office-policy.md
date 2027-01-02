@@ -4,6 +4,8 @@ An Office is the files, sessions and computer of one platform conversation. Its 
 
 ## Which account can act?
 
+An [SSH-bound DM](adr/0064-ssh-projects.md) uses its operator-selected OS account, not the managed credentials below. The account controls the machine's access, including files outside the working directory. Only a verified owner request can start work there. Session View is read-only. A channel handoff requires Start in the DM and manual sharing of the result. The following defaults describe managed computers.
+
 - **Live Slack DM only:** [Google Cloud MCP](adr/0062-personal-cloud-mcp.md) needs separate account confirmation. Enabled tools can write or delete resources as the owner. Neither package access nor a personal schedule grants this authority.
 - **Verified one-to-one DM:** the owner can link a personal account in that DM. Mikan keeps managed credentials on the host. A linked GitHub account enables [native Git and gh](adr/0043-login-gives-git-in-dm.md) in the DM computer. Scripts there can use that access too. [Artifact Registry metadata](adr/0056-personal-repository-reads.md) uses a separate read grant in a live Slack DM. After [computer access](adr/0059-native-package-reads.md) is confirmed, all processes there can read packages from approved repositories, including build scripts.
 - **Channel:** members share the computer. Mikan never supplies a member’s personal connection there. An operator can bind [GitHub App reads](adr/0045-team-github-app.md) or [Metabase access](adr/0053-team-metabase-reads.md) to a specific internal Slack channel. Restrict the account at the provider. SQL is not inherently read-only.

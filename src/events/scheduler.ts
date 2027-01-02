@@ -65,12 +65,17 @@ export class EventScheduler implements EventScheduleSink {
   constructor(
     private readonly recover: () => EventScan,
     connect: ConnectNotices,
+    private readonly project?: (address: OfficeAddress) => boolean,
   ) {
     this.#register = createRegistrationSource(connect);
   }
 
   start(): void {
     const { records, accessDenied, unsafe } = this.recover();
+    if (this.project && records.some(({ address }) => this.project!(address)))
+      throw Error(
+        "A Slack DM selected for SSH still has reminders. Remove the binding and cancel its reminders before changing computers.",
+      );
     if (accessDenied) log.logWarning("Some reminders could not be read.");
     for (const { path, reason } of unsafe)
       log.logWarning(`Skipping unsafe reminder file ${path} (${reason})`);

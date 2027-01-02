@@ -14,7 +14,7 @@ import type { resolveConversationSettings } from "../settings/index.js";
 interface WorkspaceProjection {
   readableConversationIds: readonly string[];
 }
-import type { Office } from "../office/types.js";
+import type { Office, PublishedAttachment } from "../office/types.js";
 
 import type { CompactionPolicy, ToolRegistration } from "@earendil-works/pi-durable";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
@@ -37,12 +37,17 @@ export interface RuntimeRoots {
   runtimeWorkspaceRoot: string;
   runtimeSharedRoot: string;
 }
+
+export type ExecutionRoots =
+  | RuntimeRoots
+  | { runtimeWorkspaceRoot: string; runtimeSharedRoot?: never };
+
 export interface BuildSystemPromptOptions {
   conversationKind?: ConversationMessage["conversationKind"];
   personalToolNames?: readonly string[];
   googleCloudMcp?: boolean;
   personalEvents?: boolean;
-  paths: RuntimeRoots;
+  paths: ExecutionRoots;
   memory: string;
   platform: MessagingInfo;
   skills: MikanSkill[];
@@ -76,13 +81,19 @@ export interface RunnerSessionState extends RunCounters {
 }
 
 export interface RunnerExecutionContext {
+  readonly projectOnly?: true;
   env(): ExecutionEnv | undefined;
   resources?: Parameters<typeof createSandboxTool>[0]["resourceController"];
-  resolveForRun(handle: object | undefined): Promise<{
-    pathContext: RuntimeRoots;
+  resolveForRun(
+    handle: object | undefined,
+    signal?: AbortSignal,
+    attachments?: readonly PublishedAttachment[],
+  ): Promise<{
+    inputPaths?: string[];
+    pathContext: ExecutionRoots;
     projection: WorkspaceProjection;
   }>;
-  endRun(): void;
+  endRun(): void | Promise<void>;
 }
 
 export interface RunPresentation {
@@ -96,6 +107,7 @@ export interface RunPresentation {
 }
 
 export interface RunPresentationContext {
+  suppressSuggestions?: true;
   responder: TurnResponder;
   sessionConversation: string;
   userName: string | undefined;
@@ -119,6 +131,7 @@ export interface SessionEventHandlerParams {
 }
 
 export interface FinalizeRunResponseOptions {
+  suppressSuggestions?: true;
   triggerSessionLink?: string;
   platform?: string;
   model?: Model<Api>;
@@ -242,8 +255,7 @@ export interface SubagentHost {
   acquireSlot(signal?: AbortSignal): Promise<() => void>;
 }
 
-export interface MikanToolContext {
-  env(): ExecutionEnv | undefined;
+export interface MikanToolContext extends Pick<RunnerExecutionContext, "env" | "projectOnly"> {
   subagents?: SubagentHost;
 }
 

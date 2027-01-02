@@ -62,6 +62,7 @@ const anchorSchema = Type.Object(
     occurrenceId: nonempty,
     replyThreadId: Type.Union([nonempty, Type.Null()]),
     inputRef: nonempty,
+    projectRevision: Type.Optional(nonempty),
     fileInputOnly: Type.Optional(Type.Literal(true)),
     encodedCause: nonempty,
     version: Type.Literal(1),
@@ -71,7 +72,10 @@ const anchorSchema = Type.Object(
   { additionalProperties: false },
 );
 type Anchor = Readonly<Static<typeof anchorSchema>>;
-type Receipt = Omit<Anchor, "version" | "sessionInstanceId" | "workId" | "inputRef">;
+type Receipt = Omit<
+  Anchor,
+  "version" | "sessionInstanceId" | "workId" | "inputRef" | "projectRevision"
+>;
 
 const jobOutcomeSchema = Type.Object(
   {
@@ -143,6 +147,7 @@ type ReadAnswer = (
   work: string,
 ) => Promise<AnswerPin | undefined>;
 interface JournalBindings {
+  projectRevision?: (address: { platform: string; conversationId: string }) => string | undefined;
   planPrivateReply?: (platform: string, text: string, installation: string) => string[];
   disclosePrivateReply?: (text: string, preview: boolean) => string;
   connectSchedules?: (lookup: (record: object) => HostFacts | undefined) => ScheduleFiles;
@@ -171,10 +176,46 @@ function deliveryAuthority(db: DatabaseSync): DeliveryAuthority {
     return !row || parseAnchor(row.original) !== undefined;
   };
 }
-function openJournal(
-  path: string,
-  { connectSchedules, publicFileReceipt, disclosePrivateReply, planPrivateReply }: JournalBindings,
-) {
+function refuseComputerChange(office: string): never {
+  throw Error(
+    `Unfinished work for Slack DM ${office} belongs to a different computer. Restore the previous project configuration and restart. Drain work and cancel pending schedules before switching computers. Do not repeat the request.`,
+  );
+}
+function projectPins(projectRevision: JournalBindings["projectRevision"]) {
+  const revision = ({ platform, privateOfficeId }: Receipt) =>
+    platform === "slack"
+      ? projectRevision?.({ platform, conversationId: privateOfficeId })
+      : undefined;
+  function preflight(db: DatabaseSync) {
+    const pending = db.prepare(`SELECT t.anchor ${currentRows}
+      UNION ALL SELECT r.original FROM (
+        SELECT work FROM schedule_bindings b WHERE b.due!='never' AND NOT EXISTS(
+          SELECT 1 FROM schedule_fires f WHERE f.schedule=b.id AND f.due=b.due)
+        UNION ALL SELECT work FROM personal_jobs WHERE child IS NULL
+      ) p JOIN receipts r ON r.work=p.work JOIN sessions s ON s.route=r.route AND s.instance=r.instance`);
+    for (const row of pending.iterate()) {
+      const anchor = parseAnchor(row.anchor);
+      if (anchor && anchor.projectRevision !== revision(anchor))
+        refuseComputerChange(anchor.privateOfficeId);
+    }
+    if (!projectRevision) return;
+    const notices = db.prepare(`SELECT target FROM public_jobs WHERE finished=0
+      UNION ALL SELECT registration FROM pending_notices WHERE platform='slack'`);
+    for (const row of notices.iterate()) {
+      const target: unknown = JSON.parse(String(row.target));
+      if (
+        Value.Check(registrationSchema, target) &&
+        target.address.platform === "slack" &&
+        projectRevision(target.address)
+      )
+        refuseComputerChange(target.address.conversationId);
+    }
+  }
+  return { preflight, revision };
+}
+function openJournal(path: string, bindings: JournalBindings) {
+  const { connectSchedules, publicFileReceipt, disclosePrivateReply, planPrivateReply } = bindings;
+  const { preflight, revision } = projectPins(bindings.projectRevision);
   const lease = openPrivate(`${path}.lease`);
   let db: DatabaseSync | undefined;
   try {
@@ -190,6 +231,7 @@ function openJournal(
         "Active personal computer preview links found. Back up state and workspace, then use !computer unlink on the previous build before upgrading. Do not delete or merge the old data.",
       );
     db.exec(schema + forkSchema + slackReceiptSchema);
+    preflight(db);
   } catch (error) {
     db?.close();
     lease.close();
@@ -238,6 +280,7 @@ function openJournal(
     turn,
     transactIfOpen,
     records,
+    revision,
     publicFileReceipt,
     connectOutbox: outbox.connect,
     stagePublic: outbox.stagePublic,
@@ -670,9 +713,30 @@ function registrations(
     },
   };
 }
+function pendingMutation(sql: SQLTagStore, work: string) {
+  return !!sql.get`SELECT 1 FROM effects WHERE work=${work} AND outcome IN ('claimed','unknown') LIMIT 1`;
+}
+function refuseProjectRecovery({ sql, isClosed }: JournalContext) {
+  return (work: string) => {
+    if (isClosed()) return false;
+    const row = sql.get`SELECT r.original,t.settled,i.content->'$.attachments' AS files
+      FROM receipts r JOIN turns t ON t.work=r.work AND t.anchor=r.original
+      LEFT JOIN inputs i ON i.work=r.work AND i.ref=json_extract(r.original,'$.inputRef')
+      WHERE r.work=${work}`;
+    if (!row) return false;
+    const anchor = parseAnchor(row.original);
+    if (!anchor?.projectRevision || anchor.workId !== work) return false;
+    return (
+      row.settled !== null ||
+      !!anchor.fileInputOnly ||
+      row.files !== "[]" ||
+      pendingMutation(sql, work) ||
+      unresolvedBetaOperation(sql, work)
+    );
+  };
+}
 function mutationClaims({ sql, work, current, commit, fence }: BoundWorkState) {
-  const pending = () =>
-    !!sql.get`SELECT 1 FROM effects WHERE work=${work} AND outcome IN ('claimed','unknown') LIMIT 1`;
+  const pending = () => pendingMutation(sql, work);
   const inheritedUncertainty = fence > 0 && (unresolvedBetaOperation(sql, work) || pending());
   return {
     hasUnconfirmedDispatch() {
@@ -731,7 +795,7 @@ function recoverRecords({ sql, epoch, transactIfOpen }: JournalContext, bind: Bi
           if (typeof row.anchor !== "string" || typeof row.fence !== "number") return [];
           const anchor = parseAnchor(row.anchor);
           if (!anchor || anchor.privatePeerId !== anchor.ownerUserId) return [];
-          if (row.batch === "null") {
+          if (row.batch === "null" || (anchor.projectRevision && row.batch !== "array")) {
             void sql.run`UPDATE turns SET settled=${Date.now()} WHERE work=${anchor.workId}`;
             enqueueReply(
               sql.db,
@@ -771,6 +835,7 @@ function originOccurrence(sql: SQLTagStore, work: string) {
   return typeof row?.occurrence === "string" ? row.occurrence : undefined;
 }
 function insertChild(context: FireContext, a: Anchor, occurrenceId: string, text: string) {
+  if (a.projectRevision || context.revision(a)) return undefined;
   const work = context.insert(
     {
       platform: a.platform,
@@ -796,7 +861,7 @@ type JournalInput = Readonly<{
 function hasReceipt(sql: SQLTagStore, occurrence: string) {
   return !!sql.get`SELECT 1 FROM receipts WHERE occurrence=${occurrence}`;
 }
-function turnWriter({ sql, epoch }: JournalContext, bind: BindTurn) {
+function turnWriter({ sql, epoch, revision }: JournalContext, bind: BindTurn) {
   return function insert(receipt: Receipt, input: JournalInput, terminalNotice?: string) {
     const dm = [receipt.platform, receipt.installation, receipt.privateOfficeId];
     const route = JSON.stringify([...dm, receipt.privatePeerId, receipt.replyThreadId]);
@@ -810,6 +875,7 @@ function turnWriter({ sql, epoch }: JournalContext, bind: BindTurn) {
     void sql.run`INSERT INTO inputs VALUES(${inputRef},${workId},${JSON.stringify(input)})`;
     const anchor = {
       ...receipt,
+      projectRevision: revision(receipt),
       inputRef,
       version: 1 as const,
       sessionInstanceId: instance,
@@ -940,7 +1006,7 @@ function githubContinuations(context: FireContext) {
           id,
           `GitHub account confirmed. Continue only this original request. Check current state first; never repeat a completed or uncertain write. Original request:\n${input.text}`,
         );
-        return child ?? ("accepted" as const);
+        return child ?? ("unsafe" as const);
       });
     },
   };
@@ -1267,6 +1333,7 @@ export function startTurnJournal<H>(
     ...buttonClaims(fireContext, readNativeClick),
     ...noticeAdmissions(context),
     ...slackReceiptJournal(sql.db),
+    refuseProjectRecovery: refuseProjectRecovery(context),
     ownsPrivateWork(work: string) {
       return !isClosed() && !!sql.get`SELECT 1 FROM receipts WHERE work=${work}`;
     },

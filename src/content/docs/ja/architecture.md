@@ -5,6 +5,8 @@ description: mikan のプラットフォーム接続、conversation office、セ
 
 ![mikan システムアーキテクチャ](../assets/architecture.svg)
 
+図と以下の管理機能は既定の OCI 構成を示します。[SSH プロジェクト](/ja/sandbox/ssh-projects/)を設定した Slack DM でも本人確認、セッション、配信はホストが担当します。Pi Env はホストのマウントや連携アカウントなしで接続先のファイル操作とコマンド実行を行います。
+
 ## メッセージが届いてから返信するまで
 
 1. [アダプター](/ja/platform-adapters/)が Slack、Discord、Telegram のイベント、または実験的な GitHub webhook を受け取ります。ホストは送信者、インストール先、送信先を検証し、会話とは別に各依頼を記録します。

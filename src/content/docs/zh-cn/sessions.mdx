@@ -54,7 +54,7 @@ import { Card, CardGrid, FileTree } from "@astrojs/starlight/components";
 
 ## 会话如何开始
 
-主会话和话题共用同一个 office、容器和文件。不能通过关联跨平台账号来共享 office。仍可用 `/login` 连接个人服务。
+主会话和话题共用同一个 Office 和文件，不能跨平台共享 Office。默认使用托管容器。绑定了 [SSH 项目](/zh-cn/sandbox/ssh-projects/)的 Slack 私信中，所有话题都使用同一个远程项目。历史记录保留在主机上，会话视图只读。
 
 仅在私信中，从已登记并经平台确认的 mikan 回复开启话题时，才会继承截至该回复的上下文，包括工具调用与结果。其他话题只用自身的聊天记录初始化。迟到的确认不会替换现有会话。
 
@@ -68,4 +68,6 @@ import { Card, CardGrid, FileTree } from "@astrojs/starlight/components";
 
 Pi 自动总结较早的内容，使上下文适合模型窗口。压缩不会重置会话，也不会因经过一定时间或达到某个消息数而更换会话。
 
-对话 `MEMORY.md`（**Memory anchor**）由 agent 在 run 中写入：用户给出长期规则或要求记住某件事时。之前 session 里发生的事留在 session storage，可用 `history` 工具搜索；没有任何计划任务会重写或整理它。它是精简且可修订的导向信息，不是最终真相。较新的对话 evidence 优先。可变的外部状态必须在回答当次从 Live source 或当前 API 验证；如果来源不可用，mikan 应说明目前无法验证，而不是把 memory 当作当前真相。
+在托管容器中，对话 `MEMORY.md`（**Memory anchor**）由 agent 在 run 中写入：用户给出长期规则或要求记住某件事时。之前 session 里发生的事留在 session storage，可用 `history` 工具搜索；没有任何计划任务会重写或整理它。它是精简且可修订的导向信息，不是最终真相。较新的对话 evidence 优先。可变的外部状态必须在回答当次从 Live source 或当前 API 验证；如果来源不可用，mikan 应说明目前无法验证，而不是把 memory 当作当前真相。
+
+在 SSH 项目中，主机将记忆作为上下文提供，不会把它作为可写文件放进项目。

@@ -6,6 +6,10 @@ Managed containers mount the host pi-env package binaries read-only. Older manag
 
 The packaged pi-env daemon accepts its stdout synchronization marker only in argv. Sandbox passes an empty public marker there. Its custom transport sends the 128-bit connection nonce on stdin as eight numbered, 16-bit pieces in pi-env protocol v1 `hello` request IDs. Only after all eight results match does it release the stream to Pi. Replace this prelude when upstream supports a stdin bootstrap. A successful exchange confirms the stream; the engine mount and content hash establish executable identity.
 
+## SSH projects
+
+`ssh-projects.ts` loads the operator bindings and verifies the public pin. `ssh-project.ts` obtains a fresh Pi SSH execution environment for an admitted run. The binary selection callback returns the packaged daemon once: a subsequent start would use a new SSH session without a new admission. Do not add a second transport or a fallback to the managed computer. See [ADR 0064](../../docs/adr/0064-ssh-projects.md).
+
 ## Local use
 
 - `provisioner.ts`: `DockerContainerManager` creates, starts, stops, and replaces an office's container (`provision`, `stopIdle`, `reconcile`, `exec`, `retain`).

@@ -37,13 +37,17 @@ function refreshButton(action: string): string {
   return `<button class="refresh-btn" type="button" aria-label="Refresh" title="Refresh" onclick="${action}()">↻</button>`;
 }
 
-const adminViewBody = `<div class="settings-shell">
+const workspacePanes = `${settingsPane("workspace", "Workspace", "Read-only browser for this conversation's files on disk.", refreshButton("loadWorkspace"), '<div class="workspace-split"><div id="workspace-tree" class="workspace-tree"><div class="loading-msg">Loading…</div></div><div id="workspace-preview" class="workspace-preview"><div class="placeholder-msg">Click a file to preview</div></div></div>')}
+
+          ${settingsPane("skills", "Skills", "Instructions the agent can load for specific tasks in this conversation.", `<button class="primary-action-btn" onclick="openSkillDialog('conversation')">+ New skill</button>${refreshButton("loadSkills")}`, '<div class="skills-toolbar"><input id="skills-filter" class="skills-filter" type="search" placeholder="Filter skills" oninput="renderAllSkills()"><span id="skills-summary" class="skills-summary"></span></div><div class="workspace-split"><div id="skills-content" class="workspace-tree"><div class="loading-msg">Loading…</div></div><div id="skills-preview" class="workspace-preview"><div class="placeholder-msg">Click a skill to preview SKILL.md</div></div></div>')}`;
+
+function adminViewBody(project: boolean) {
+  return `<div class="settings-shell">
       <aside class="settings-rail" aria-label="Admin sections">
 
         <nav class="rail-nav" id="rail-nav-conversation" data-scope="conversation">
           ${railLink("settings", "Settings", { active: true })}
-          ${railLink("workspace", "Workspace")}
-          ${railLink("skills", "Skills")}
+          ${project ? "" : railLink("workspace", "Workspace") + railLink("skills", "Skills")}
           ${railLink("vault", "Vault")}
           ${railLink("events", "Events")}
           ${railLink("session", "Session view")}
@@ -55,17 +59,16 @@ const adminViewBody = `<div class="settings-shell">
         <div class="tab-panel active" id="panel-conversation">
           ${settingsPane("settings", "Settings", "Model, thinking level, and auto-reply for this conversation.", refreshButton("loadSettings"), '<div id="settings-content"><div class="loading-msg">Loading…</div></div>')}
 
-          ${settingsPane("workspace", "Workspace", "Read-only browser for this conversation's files on disk.", refreshButton("loadWorkspace"), '<div class="workspace-split"><div id="workspace-tree" class="workspace-tree"><div class="loading-msg">Loading…</div></div><div id="workspace-preview" class="workspace-preview"><div class="placeholder-msg">Click a file to preview</div></div></div>')}
-
-          ${settingsPane("skills", "Skills", "Instructions the agent can load for specific tasks in this conversation.", `<button class="primary-action-btn" onclick="openSkillDialog('conversation')">+ New skill</button>${refreshButton("loadSkills")}`, '<div class="skills-toolbar"><input id="skills-filter" class="skills-filter" type="search" placeholder="Filter skills" oninput="renderAllSkills()"><span id="skills-summary" class="skills-summary"></span></div><div class="workspace-split"><div id="skills-content" class="workspace-tree"><div class="loading-msg">Loading…</div></div><div id="skills-preview" class="workspace-preview"><div class="placeholder-msg">Click a skill to preview SKILL.md</div></div></div>')}
-
+          ${project ? "" : workspacePanes}
 
           ${settingsPane(
             "vault",
             "Vault",
             "Personal sign-in is not available from Admin.",
             "",
-            `<p class="card-desc">If personal sign-in is supported for your service and chat platform, open your own direct message with mikan. On Slack, send <code>/pi-login &lt;service&gt;</code>; on other supported chat platforms, send <code>/login &lt;service&gt;</code>. Never paste credentials into chat.</p>`,
+            project
+              ? `<p class="card-desc">This SSH project uses accounts on the remote computer. Never paste credentials into chat.</p>`
+              : `<p class="card-desc">If personal sign-in is supported for your service and chat platform, open your own direct message with mikan. On Slack, send <code>/pi-login &lt;service&gt;</code>; on other supported chat platforms, send <code>/login &lt;service&gt;</code>. Never paste credentials into chat.</p>`,
           )}
 
           ${settingsPane("events", "Events", "Scheduled and one-shot events tied to this conversation.", refreshButton("loadConversationEvents"), '<div id="events-content"><div class="loading-msg">Loading…</div></div>')}
@@ -77,7 +80,10 @@ const adminViewBody = `<div class="settings-shell">
       </div>
     </div>
 
-    <dialog id="skill-dialog" class="mcp-dialog" aria-labelledby="skill-dialog-title">
+    ${project ? "" : skillDialog}`;
+}
+
+const skillDialog = `<dialog id="skill-dialog" class="mcp-dialog" aria-labelledby="skill-dialog-title">
       <div class="mcp-dialog-head">
         <div>
           <p class="eyebrow" id="skill-dialog-eyebrow">Skill</p>
@@ -109,7 +115,7 @@ const adminViewBody = `<div class="settings-shell">
       </div>
     </dialog>`;
 
-export function renderAdminPage(token: AdminToken | undefined): string {
+export function renderAdminPage(token: AdminToken | undefined, project = false): string {
   if (!token)
     return renderPortalError({
       activeView: "admin",
@@ -132,7 +138,7 @@ ${adminViewFunctionsScript}
     pageTitle: "Admin",
     identity: { primary: token.platform, secondary: userLabel },
 
-    body: adminViewBody,
+    body: adminViewBody(project),
     extraStyles: adminViewStyles,
     inlineScript: script,
   });

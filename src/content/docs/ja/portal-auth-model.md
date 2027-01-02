@@ -7,6 +7,8 @@ Admin、login、session の portal は別のリンクを使います。リンク
 
 以下のスラッシュコマンドは Discord と Telegram の例です。Slack では `/pi-admin`、`/pi-login`、`/pi-compact`、`/pi-desktop`、`/pi-session` を使います。
 
+[SSH プロジェクト](/ja/sandbox/ssh-projects/)を設定した Slack DM では Session View は読み取り専用です。管理画面でモデル設定とセッションリンクは利用できますが、ワークスペースやスキルにはアクセスできません。ポータルから接続先の変更やログインはできません。
+
 ## Admin portal
 
 DM で `/admin` を実行すると、その DM の設定、ローカルスキル、workspace のプレビュー、イベントだけを管理できます。全体設定、スキル、モデル、MCP はホストで編集してください。[設定](/ja/configuration/) を参照してください。1.8 では DM の admin リンクから全体のスキルを変更できましたが、2.0 ではできません。

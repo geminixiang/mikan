@@ -3,6 +3,8 @@ title: 個人帳號
 description: 在 DM 管理個人的 OpenConnector 帳號。
 ---
 
+以下連結步驟不適用於綁定 [SSH 專案](/zh-tw/sandbox/ssh-projects/)的 Slack 私訊。請使用遠端電腦上的帳號。`/pi-login forget <service>` 只解除受管理帳號的連結。
+
 個人帳號是選用功能。聊天、工作區檔案與提醒不需要 OpenConnector。 [OpenConnector: `OPENCONNECTOR_ENDPOINT`, `OPENCONNECTOR_ADMIN_TOKEN`, `LINK_URL`](/sandbox/vault/#enable-personal-accounts)
 
 在 Slack 私訊說「幫我登入 GitHub」，或說出已設定個人 OAuth 的其他服務名稱，Mikan 就能送出私人登入按鈕。在瀏覽器授權後回到原對話，核對帳號，再確認或取消。按鈕無法確認時，請依私訊指示操作。不要將憑證或登入連結貼到對話中。

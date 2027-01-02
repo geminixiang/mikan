@@ -62,3 +62,36 @@ describe("C1's live intake diverts enrollment commands to the router, never repl
     expect(route).not.toHaveBeenCalled();
   });
 });
+
+test.each([
+  ["/pi-login github", false],
+  ["/login confirm github 00000000-0000-0000-0000-000000000000", false],
+  ["/login forget github", true],
+] as const)(
+  "project DM %s preserves unlink without offering a managed login",
+  async (text, forget) => {
+    const native = nativeSource(text);
+    const route = vi.fn(async () => {});
+    native.source.evidence = () => ({
+      office: { platform: "slack", conversationId: "D1" },
+      kind: "direct",
+      origin: "own_message",
+      user: "U1",
+      peer: "U1",
+      installation: "T1",
+      occurrence: "1",
+    });
+    divertEnrollmentCommands(
+      native.source,
+      route,
+      undefined,
+      "native",
+      (a) => a.conversationId === "D1",
+    ).install(async () => {
+      throw Error("Unexpected model");
+    });
+    await native.deliver();
+    expect(route).toHaveBeenCalledTimes(forget ? 1 : 0);
+    if (!forget) expect(native.reply).toHaveBeenCalledWith(expect.stringContaining("SSH"));
+  },
+);

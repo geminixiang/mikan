@@ -196,6 +196,7 @@ describe("first installation", () => {
     "mikan.env",
     "slack.json",
     "slack-config-token.json",
+    "ssh-projects.json",
     "run-credentials/work",
     ".office-registry.lock",
     "slack-blockkit",

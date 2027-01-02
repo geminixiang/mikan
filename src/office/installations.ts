@@ -192,6 +192,7 @@ import { slackReplyTransport } from "./slack-reply.js";
 export function officeInstallations(
   workspace: Workspace,
   install: Parameters<typeof storedOfficeRecords>[1],
+  project?: (address: OfficeAddress) => boolean,
 ) {
   const registry = join(workspace.stateDir, "office-installations");
   const check = pinRegistry(registry);
@@ -236,6 +237,7 @@ export function officeInstallations(
       workspace,
       admit,
       storedOfficeRecords(workspace.stateDir, install),
+      project,
     ),
     installTelegramIntake: nativeIntake("telegram", workspace, admit),
     isDiscordDirectChannel(installation: string, conversationId: string) {

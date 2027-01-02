@@ -3,6 +3,8 @@ title: 個人アカウント
 description: DM で OpenConnector の個人アカウントを管理します。
 ---
 
+[SSH プロジェクト](/ja/sandbox/ssh-projects/)を設定した Slack DM では以下の連携手順ではなく接続先のアカウントを使います。`/pi-login forget <service>` は管理対象の連携だけを解除します。
+
 個人アカウントは任意です。チャット、ワークスペースのファイル、リマインダーに OpenConnector は不要です。 [OpenConnector: `OPENCONNECTOR_ENDPOINT`, `OPENCONNECTOR_ADMIN_TOKEN`, `LINK_URL`](/sandbox/vault/#enable-personal-accounts)
 
 Slack の DM で「GitHub にログインしたい」と伝えるか、個人用 OAuth が設定された別のサービス名を伝えると、Mikan が本人用のログインボタンを送れます。ブラウザーで認可した後、元の会話に戻ってアカウントを確認し、承認またはキャンセルします。ボタンの送信を確認できない場合は DM の案内に従ってください。認証情報やログインリンクをチャットに貼り付けないでください。

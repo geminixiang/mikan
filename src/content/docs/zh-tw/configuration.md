@@ -23,6 +23,8 @@ state 目錄和 workspace 根目錄必須由 daemon 使用者擁有，且不得�
 
 全域設定、技能、模型和安裝層級 MCP 都在 host 上改。DM 裡的 `/admin` 只能管理該 DM。
 
+若要將某個 Slack 私訊綁定到 [SSH 專案](/zh-tw/sandbox/ssh-projects/)，請使用主機上的選用檔案 `~/.mikan/ssh-projects.json`（權限 `0600`），而非 `settings.json` 或 `--sandbox`。變更後需重新啟動。
+
 ### Office key
 
 每個對話都是一個 _office_，由它的平台加上該平台的原始 conversation id 來識別。儲存路徑使用由兩者推導出的 office key——`v1-<platform>-<readable-id>-<hash>`，例如 `v1-slack-c0aaaaaa1-1f4b9c0d2e3a5b7c`——因此就算兩個平台剛好共用同一個 raw conversation id，也絕不可能定址到對方的檔案、設定或憑證。同一個 key 也用來命名該 office 在 workspace 中的目錄及其 state directory。

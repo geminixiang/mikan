@@ -54,6 +54,8 @@ interface ViewerReader extends Pick<SessionViewToken, "current" | "inspectSessio
   captured: string | Promise<string | undefined>;
   admitted(request: string): Promise<boolean>;
 }
+const projectNotice =
+  "This SSH project is read-only in Session View. Send requests in your Slack DM.";
 const interruptedMessage =
   "Session message interrupted; outcome unknown. Do not repeat it. Check what happened first.";
 
@@ -221,15 +223,13 @@ export async function handleSessionViewRequest(
 
   try {
     const model = await loadSessionViewModel(entry, interactive);
-    const isRunning =
-      interactive?.handler.isRunning(
-        createOfficeAddress(entry.platform, entry.conversationId),
-        entry.sessionKey,
-      ) ?? false;
+    const address = createOfficeAddress(entry.platform, entry.conversationId);
+    const isRunning = interactive?.handler.isRunning(address, entry.sessionKey) ?? false;
     writePortalPage(res, 200, () =>
       renderSessionPage({
         timelineHtml: renderTimelineItems(model),
         entryCount: model.entryCount,
+        readOnlyMessage: interactive?.project?.(address) ? projectNotice : undefined,
         entry,
         isRunning: isRunning || state.pending > 0,
       }),
@@ -362,6 +362,15 @@ function openSessionStream(
   });
 }
 
+function requiresChatApp(text: string) {
+  return (
+    matchCommand(text, chatCommands) ||
+    matchAdmin(text) ||
+    isRetiredNewCommand(text) ||
+    (matchMagicWord(text) && matchCommand(text, stopCommands, { stripMention: true }))
+  );
+}
+
 async function handleSessionMessageRequest(
   req: IncomingMessage,
   res: ServerResponse,
@@ -382,12 +391,9 @@ async function handleSessionMessageRequest(
   const { entry, state } = target;
   const requested = body.sessionKey?.trim();
   if (requested && requested !== entry.sessionKey) return reject(400, "Session target mismatch.");
-  if (
-    matchCommand(text, chatCommands) ||
-    matchAdmin(text) ||
-    isRetiredNewCommand(text) ||
-    (matchMagicWord(text) && matchCommand(text, stopCommands, { stripMention: true }))
-  )
+  if (interactive.project?.(createOfficeAddress(entry.platform, entry.conversationId)))
+    return reject(403, projectNotice);
+  if (requiresChatApp(text))
     return reject(400, "Send commands in the original chat app, not in Session View.");
   const bot = interactive.botsByPlatform[entry.platform];
   if (!bot) return reject(503, `No bot configured for ${entry.platform}.`);

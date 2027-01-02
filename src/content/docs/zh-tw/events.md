@@ -5,6 +5,8 @@ description: 透過 event tool 管理的排程 agent 執行之事件格式與處
 
 告訴 Mikan 要做什麼、時間、時區和是否重複。例如：「每週一到週五，台北時間 17:38 在這裡提醒我寄報告。」要改時間，直接請 Mikan 修改原本的提醒。如果不確定有沒有存好，先請它列出現有事件，避免重複建立。
 
+綁定 [SSH 專案](/zh-tw/sandbox/ssh-projects/)的 Slack 私訊無法執行排程。請在綁定前取消既有提醒，否則無法啟動。
+
 ## 事件檔案放在哪裡
 
 事件紀錄存放在 host 端的 `~/.mikan/conversations/<office-key>/events/`，不在 workspace 內，也不會掛載進任何 sandbox。agent 只能透過 `event` tool 管理事件，而且只能接觸目前 Office 自己的紀錄：其他 Office 的檔名會回報「not found」，`list` 只列出目前 Office 的事件，`create` 不會覆蓋既有檔案。刪除紀錄會立即取消對應的 timer 或 cron。

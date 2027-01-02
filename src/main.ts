@@ -72,6 +72,8 @@ import { defaultModelsJsonPath, MikanModels } from "./harness/models.js";
 import { RunEventHub } from "./harness/run-events.js";
 import { doctor } from "./cli/doctor.js";
 import { packageVersion } from "./package-version.js";
+import { readSshProjects } from "./sandbox/ssh-projects.js";
+import { sshProject } from "./sandbox/ssh-project.js";
 import { validateSandbox } from "./sandbox/registry.js";
 import { helpText } from "./cli/boot.js";
 import { handleStartupError, plan, startup } from "./cli/startup.js";
@@ -187,6 +189,8 @@ const settingsStore = startup(() => {
   return pinGlobalSettings(stateDir);
 });
 
+const projectFor = startup(() => readSshProjects(stateDir, workingDir));
+const project = (address: Parameters<typeof projectFor>[0]) => !!projectFor(address);
 const hasSlack = platformIsActive("slack");
 const hasTelegram = platformIsActive("telegram");
 const hasDiscord = platformIsActive("discord");
@@ -307,12 +311,12 @@ const botsByPlatform: {
 } = {};
 const ingress = new NativeIngress();
 const { connectNotices } = ingress;
-const backgroundJobs = new BackgroundJobs(bindJobRecovery(workspace), connectNotices);
+const backgroundJobs = new BackgroundJobs(bindJobRecovery(workspace), connectNotices, project);
 
 await provisioner.reconcile(workspace.root);
 const stages = sweepInstallStages(workspace.root);
 if (stages) log.logInfo(`Removed ${stages} interrupted install stages`);
-backgroundJobs.restore();
+startup(() => backgroundJobs.restore());
 await provisioner.stopIdle(MANAGED_SANDBOX_IDLE_TIMEOUT_MS);
 setInterval(
   () => provisioner.stopIdle(MANAGED_SANDBOX_IDLE_TIMEOUT_MS),
@@ -357,23 +361,26 @@ function buildPlatformToolPackFactories(platform: PlatformName): PlatformToolPac
 const mikanModels = MikanModels.create({ modelsJsonPath: defaultModelsJsonPath(stateDir) });
 useJevModels(mikanModels);
 
-const installations = officeInstallations(workspace, installSessionStorage);
+const installations = officeInstallations(workspace, installSessionStorage, project);
 const officeRecords = installations.officeRecords;
 const recoverSchedules = bindScheduleRecovery(workspace, readOfficeSchedules);
-const journal = startTurnJournal(
-  join(stateDir, "run-journal.sqlite"),
-  officeRecords,
-  ingress.evidence,
-  SessionStore.settledAnswer,
-  {
-    disclosePrivateReply,
-    planPrivateReply: ingress.planPrivateReply,
-    connectSchedules: personalScheduleFiles({
-      recover: recoverSchedules,
-      bind: installations.schedulePublications(scheduleDirectory),
-    }),
-    publicFileReceipt: (message) => publicFileReceipt(handler, message),
-  },
+const journal = startup(() =>
+  startTurnJournal(
+    join(stateDir, "run-journal.sqlite"),
+    officeRecords,
+    ingress.evidence,
+    SessionStore.settledAnswer,
+    {
+      disclosePrivateReply,
+      projectRevision: (address) => projectFor(address)?.id,
+      planPrivateReply: ingress.planPrivateReply,
+      connectSchedules: personalScheduleFiles({
+        recover: recoverSchedules,
+        bind: installations.schedulePublications(scheduleDirectory),
+      }),
+      publicFileReceipt: (message) => publicFileReceipt(handler, message),
+    },
+  ),
 );
 async function verifySlackTeamChannel(team: string, channel: string, user: string) {
   return slackMessagingBot?.verifyTeamChannel(team, channel, user) ?? false;
@@ -390,6 +397,7 @@ const teamMetabase = teamMetabaseTools({
   call: async (request) => vault.require().callTeamMetabase(request),
 });
 const native = ingress.bind({
+  project,
   journal,
   installations,
   scheduledTools: (run) =>
@@ -417,6 +425,7 @@ const eventsForOffice = (office: Office) =>
 process.once("exit", () => journal.close());
 const handler: ConversationRuntime = createConversationRuntime(
   {
+    project,
     models: { find: (provider, id) => mikanModels.find(provider, id) },
     githubCapabilities: githubPolicy?.capabilities,
     bindGithubIssue: githubPolicy
@@ -429,7 +438,8 @@ const handler: ConversationRuntime = createConversationRuntime(
       : undefined,
     startupTranscripts: registeredSlackAddresses(
       workspace,
-      (lookup) => interruptedTranscripts(lookup, journal.ownsPrivateWork),
+      (lookup) =>
+        interruptedTranscripts(lookup, journal.ownsPrivateWork, journal.refuseProjectRecovery),
       officeRecords,
     ),
     slackStartup: hasSlack ? native.slackStartup : undefined,
@@ -444,7 +454,8 @@ const handler: ConversationRuntime = createConversationRuntime(
       }),
       continueInDmTool({
         engine: personalToolInvocations(),
-        available: vault.available,
+        available: (installation, user) =>
+          vault.available() || projectFor.hasOwner(installation, user),
         verify: verifySlackTeamChannel,
         send: async (request) => (await slackMessagingBot?.handoffs?.send(request)) ?? "failed",
       }),
@@ -465,15 +476,19 @@ const handler: ConversationRuntime = createConversationRuntime(
       const lease = await vault.current?.openOwnerMcp(run);
       return lease && connectOwnerMcp(lease, run.cloudFailure);
     },
-    runnerFactory: ({ address, ...input }) =>
-      createRunner({
+    runnerFactory: ({ address, ...input }) => {
+      const selected = projectFor(address);
+      return createRunner({
         ...input,
         office: workspace.office(address),
         models: mikanModels,
         eventTool: createEventTool(eventsForOffice(workspace.office(address))),
-        execution: sandboxLaunch.session(address, provisioner),
-        platformToolPackFactories: buildPlatformToolPackFactories(address.platform),
-      }),
+        execution: selected
+          ? sshProject(selected, (handle) => verifiedComputerAdmission(journal, handle))
+          : sandboxLaunch.session(address, provisioner),
+        platformToolPackFactories: selected ? [] : buildPlatformToolPackFactories(address.platform),
+      });
+    },
     sessionViewTokenStore,
     openDesktop,
     adminTokenStore,
@@ -526,6 +541,11 @@ if (hasSlack) {
     receiptJournal: bindSlackReceiptJournal(receiptFiles.files),
     ...native.platform("slack"),
     handoff: {
+      project: (channel, installation, user) => {
+        const selected = projectFor({ platform: "slack", conversationId: channel });
+        if (!selected) return vault.available() ? false : undefined;
+        return selected.user === user && selected.installation === installation ? true : undefined;
+      },
       pull: ({ channel: dm, installation, owner }, repository, number) =>
         provisioner.githubPullTitle(
           workspace.office(createOfficeAddress("slack", dm)).key,
@@ -616,6 +636,7 @@ const webServer = LINK_PORT
       enrollmentPage: vault.enrollmentPage,
       sessionViewTokenStore,
       sessionViewInteractive: {
+        project,
         connectPublic: native.connectViewer,
         interruptedViewer: journal.interruptedViewer,
         handler,
@@ -624,6 +645,7 @@ const webServer = LINK_PORT
       },
       desktop: { tokenStore: desktopTokenStore, desktop },
       adminOptions: {
+        project,
         ...portalOfficeAccess(
           workspace,
           (bearer) => adminTokenStore.peek(bearer),
@@ -675,10 +697,10 @@ async function stopConversationIntake(): Promise<void> {
   if (failures.length > 0) throw new AggregateError(failures, "Failed to stop conversation intake");
 }
 
-eventScheduler = new EventScheduler(recoverSchedules, connectNotices);
+eventScheduler = new EventScheduler(recoverSchedules, connectNotices, project);
 const slackMessagingBot = botsByPlatform.slack;
 startup(() => stateFence.assertUnchanged());
-eventScheduler.start();
+startup(() => eventScheduler!.start());
 
 const intake = new AbortController();
 const shutdown = createProcessShutdownHandler({

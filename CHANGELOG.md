@@ -13,6 +13,8 @@ change in a minor release.
 
 ### Fixed
 
+- Let a private turn delegate coding tools to its own Pi subagent without granting another conversation or child access to account tools.
+
 - Discover Google Cloud MCP tools in one session without refetching prior pages. Use `list_tools` with `server` and, optionally, an exact `tool` instead of the unreleased page cursor. Only eligible turns advertise the separate login. Cloud errors retain safe diagnostic hints without authorizing a retry. Upgrade the paired connector before enabling access.
 
 - Retry a cancelled first setup with the same workspace. Check existing pairs before prompting, keep custom workspace paths in startup instructions and PM2, and check for the local state directory before rotating a Slack configuration token.
@@ -53,6 +55,8 @@ change in a minor release.
 - In verified Slack DMs, link Google Cloud again to enable native `uv` and `npm` reads on the computer. All programs there can read packages from configured repositories while linked. Build scripts can run and downloaded files persist after unlink. This replaces disposable first installs and their approval cards. Upgrade the paired connector first.
 
 ### Added
+
+- Optionally bind a verified Slack DM to an [existing project over SSH](src/content/docs/sandbox/ssh-projects.md) using Pi Env. No Radius, shared project mount or mirrored checkout. Read the account permissions and drain requirements before switching.
 
 - Optional [Google Cloud MCP](src/content/docs/oauth/google-cloud-sdk.md#google-cloud-mcp) in live Slack DMs. Operators must upgrade both sides and configure a dedicated OpenConnector client. Sign in separately with `/pi-login google_cloud_mcp`: enabled tools can read sensitive data, change or delete resources and incur costs under your IAM permissions. Artifact Registry links do not change. Disable and revoke this access before downgrading.
 - Ask Mikan in a Slack DM to connect Google Cloud or another configured personal OAuth service. Use the private sign-in button and confirm the account back in the same conversation. The existing login commands still work.

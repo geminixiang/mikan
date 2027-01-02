@@ -1335,3 +1335,43 @@ test.each(["fresh", "recovered"])(
     }
   },
 );
+
+test.each([false, true])(
+  "refused remote attachment does not wake or strand sibling work (mixed: %s)",
+  async (mixed) => {
+    const env = setup("D1");
+    env.office.ensure();
+    await interrupt(env, mixed ? ["D1", "D1:2"] : ["D1"], (key) =>
+      key === "D1" ? "missing-file" : "live-text",
+    );
+    const workspace = env.office.workspace;
+    const enumerate = registeredSlackAddresses(
+      workspace,
+      (lookup) =>
+        interruptedTranscripts(
+          lookup,
+          () => true,
+          (work) => work === "missing-file",
+        ),
+      scopes(workspace),
+    );
+    const before = env.faux.state.callCount;
+    expect(await collect(enumerate())).toEqual([]);
+    expect(env.faux.state.callCount).toBe(before);
+    if (!mixed) {
+      expect(await SessionStore.continueInterrupted(env.office)).toEqual([]);
+      return;
+    }
+    const sibling = await SessionStore.open(env.office, "D1:2");
+    try {
+      env.faux.setResponses([fauxAssistantMessage("text only")]);
+      await sibling.bindHarness({ models: env.models.models });
+      const resumed = await sibling.continueInterruptedRun();
+      expect((await resumed?.wait(BACKGROUND_CONTEXT))?.requestId).toBe("live-text");
+      expect(env.faux.state.callCount - before).toBe(1);
+      expect((await SessionStore.inspectExecution(env.office, "D1")).open).toBe(false);
+    } finally {
+      await sibling.close();
+    }
+  },
+);

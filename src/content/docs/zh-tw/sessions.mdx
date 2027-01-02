@@ -54,7 +54,7 @@ session key 一律只屬於單一對話。平台 adapter 可以提供 scoped key
 
 ## Session 如何開始
 
-主要工作階段和討論串共用同一個 office、容器與檔案。無法透過連結跨平台帳號來共用 office。仍可用 `/login` 連接個人服務。
+主要工作階段和討論串共用同一個 Office 和檔案，無法跨平台共用 Office。預設使用受管理的容器。綁定 [SSH 專案](/zh-tw/sandbox/ssh-projects/)的 Slack 私訊中，所有討論串都使用同一個遠端專案。歷史紀錄保留在主機上，工作階段檢視為唯讀。
 
 只有在私訊中，從已登記、經平台確認的 mikan 回覆開啟討論串，才會繼承該則回覆之前的上下文，包含工具呼叫與結果。其他討論串只用自己的聊天紀錄初始化。遲來的確認不會取代既有工作階段。
 
@@ -68,4 +68,6 @@ session key 一律只屬於單一對話。平台 adapter 可以提供 scoped key
 
 Pi 會自動摘要較早的內容，讓上下文符合模型視窗大小。壓縮不會重設工作階段，也不會因經過一定時間或達到某個訊息數而切換工作階段。
 
-conversation `MEMORY.md`（**Memory anchor**）由 agent 在 run 中寫入：使用者給出長期規則或要求記住某件事時。之前 session 發生的事留在 session storage，可用 `history` 工具搜尋；沒有任何排程會重寫或整理它。它是精簡且可修訂的導向資訊，不是最終真相。較新的 conversation evidence 優先。可變的外部狀態必須在回答當次從 Live source 或 current API 驗證；若來源無法使用，mikan 應說明目前無法驗證，而不是把 memory 當成當前真相。
+在受管理的容器中，conversation `MEMORY.md`（**Memory anchor**）由 agent 在 run 中寫入：使用者給出長期規則或要求記住某件事時。之前 session 發生的事留在 session storage，可用 `history` 工具搜尋；沒有任何排程會重寫或整理它。它是精簡且可修訂的導向資訊，不是最終真相。較新的 conversation evidence 優先。可變的外部狀態必須在回答當次從 Live source 或 current API 驗證；若來源無法使用，mikan 應說明目前無法驗證，而不是把 memory 當成當前真相。
+
+在 SSH 專案中，主機將記憶作為上下文提供，不會把它當成可寫入的檔案放進專案。

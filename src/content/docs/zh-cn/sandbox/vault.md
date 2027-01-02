@@ -3,6 +3,8 @@ title: 个人账户
 description: 在私信中管理个人 OpenConnector 账户。
 ---
 
+以下关联步骤不适用于绑定 [SSH 项目](/zh-cn/sandbox/ssh-projects/)的 Slack 私信。请使用远程计算机上的账号。`/pi-login forget <service>` 只解除托管账号的关联。
+
 个人账户是可选功能。聊天、工作区文件和提醒不需要 OpenConnector。 [OpenConnector: `OPENCONNECTOR_ENDPOINT`, `OPENCONNECTOR_ADMIN_TOKEN`, `LINK_URL`](/sandbox/vault/#enable-personal-accounts)
 
 在 Slack 私信里说「帮我登录 GitHub」，或说出其他已配置个人 OAuth 的服务名称，Mikan 就能发送私人登录按钮。在浏览器授权后回到原对话，核对账号，再确认或取消。如果无法确认按钮是否送达，请按私信指引操作。不要把凭据或登录链接粘贴到聊天中。

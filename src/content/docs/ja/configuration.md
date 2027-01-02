@@ -23,6 +23,8 @@ State と workspace のルートは daemon ユーザーが所有し、group や 
 
 インストール全体の設定、スキル、モデル、MCP はホストで編集してください。DM の `/admin` が管理するのはその DM だけです。
 
+Slack DM を [SSH プロジェクト](/ja/sandbox/ssh-projects/)に割り当てる場合は、`settings.json` や `--sandbox` ではなく、ホストの任意ファイル `~/.mikan/ssh-projects.json`（モード `0600`）を使います。変更後は再起動してください。
+
 ### Office key
 
 すべての conversation は _office_ であり、その platform とプラットフォームの生の conversation id の組で識別されます。ストレージの path は両者から導出した office key — `v1-<platform>-<readable-id>-<hash>`、たとえば `v1-slack-c0aaaaaa1-1f4b9c0d2e3a5b7c` — を使うため、生の conversation id がたまたま一致する 2 つのプラットフォームが互いの files・settings・認証情報を指すことは決してありません。同じ key が workspace 内の office directory とその state directory を指します。

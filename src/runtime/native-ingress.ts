@@ -33,6 +33,7 @@ interface NativeBindings extends Pick<LiveBinding, "journal" | "pendingGitHub" |
     "officeRecords" | "nativeIngress" | "conflictsWithScheduledInstallation"
   >;
   scheduledTools?: Parameters<typeof noticeTransportRegistry>[3];
+  project?(address: { platform: string; conversationId: string }): boolean;
   loginDecision(actual: VerifiedInteraction): Promise<string | undefined>;
 }
 
@@ -131,7 +132,7 @@ export class NativeIngress {
         return install({
           ...identity,
           journal,
-          source: divertEnrollmentCommands(source, route, loginDecision),
+          source: divertEnrollmentCommands(source, route, loginDecision, "native", options.project),
           pendingGitHub,
           githubCurrent,
           installRegisteredTick(tick) {

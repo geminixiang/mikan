@@ -5,6 +5,8 @@ description: 通过 event tool 管理的调度代理运行的事件格式和处�
 
 告诉 Mikan 要做什么、时间、时区和是否重复。例如：“每周一到周五，台北时间 17:38 在这里提醒我发报告。”要改时间，直接请 Mikan 修改原来的提醒。如果不确定是否保存成功，先请它列出已有事件，避免重复创建。
 
+绑定 [SSH 项目](/zh-cn/sandbox/ssh-projects/)的 Slack 私信不能运行定时任务。请在绑定前取消已有提醒，否则无法启动。
+
 ## 事件文件位于何处
 
 事件记录存放在 host 端的 `~/.mikan/conversations/<office-key>/events/`，不在 workspace 内，也不会挂载进任何 sandbox。agent 只能通过 `event` tool 管理事件，而且只能接触当前 Office 自己的记录：其他 Office 的文件名会返回“not found”，`list` 只列出当前 Office 的事件，`create` 不会覆盖既有文件。删除记录会立即取消对应的 timer 或 cron。

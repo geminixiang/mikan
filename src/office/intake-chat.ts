@@ -100,6 +100,7 @@ export function slackIntakeChat(
   workspace: Workspace,
   admit: BindInstallation,
   records: ReturnType<typeof storedOfficeRecords>,
+  project?: (address: OfficeAddress) => boolean,
 ) {
   return <H extends object>(
     lookup: (actual: H) => SlackReceipt | undefined,
@@ -118,6 +119,7 @@ export function slackIntakeChat(
         conversationId: receipt.channel,
       } as const);
       const direct = receipt.channel.startsWith("D");
+      const projectOnly = direct && project?.(address);
       if (direct && !verifiedPeer(receipt)) throw new Error("No verified DM control peer");
       const current = admit(address, receipt.installation, direct ? "direct" : "shared");
       if (!current) throw new Error("Foreign Slack intake office");
@@ -148,7 +150,7 @@ export function slackIntakeChat(
           return decide(
             registerSlackReplyTarget(
               Object.freeze({
-                stageFiles: stageReceiptFiles(office, items, checkFiles, check),
+                stageFiles: stageReceiptFiles(office, items, checkFiles, check, projectOnly),
                 requestState: reads?.requestState ?? unavailable,
                 routing: slackRoutingSnapshot(office),
                 append(mode?: "if-missing") {

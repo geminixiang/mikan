@@ -54,7 +54,7 @@ A session key always belongs to exactly one conversation. Platform adapters may 
 
 ## How a session starts
 
-The main session and its threads share the same office, container and files. Cross-platform accounts cannot be linked to share an office. `/login` still connects personal services.
+By default, the main session and its threads share one Office, its managed container and its files. Cross-platform accounts cannot share an Office. In a Slack DM bound to an [SSH project](/sandbox/ssh-projects/), all threads use that same remote project. Session history stays on the host and Session View is read-only.
 
 Only a DM thread under a registered, confirmed mikan reply can inherit Pi context up to that answer, including tool calls and results. Other threads start from their own chat, not the parent transcript. A later confirmation does not replace an existing thread session.
 
@@ -68,4 +68,6 @@ Run `mikan migrate` only with the 1.8.x binary before upgrading. Version 2.0 has
 
 Pi automatically summarizes older context to fit the model window. Compaction does not reset the session. Neither elapsed time nor message count starts a new session.
 
-The conversation `MEMORY.md`, the **Memory anchor**, is written by the agent during runs, when a user states a standing rule or asks it to remember something. What happened in earlier sessions stays in session storage, where the `history` tool searches it. Nothing rewrites or consolidates it on a schedule. It is compact, revisable orientation rather than final truth. Newer conversation evidence takes precedence. Mutable external state must be verified from its Live source or current API in the answering run; if that source is unavailable, mikan should report that it cannot verify the current value rather than treating memory as current truth.
+In managed containers, the conversation `MEMORY.md`, the **Memory anchor**, is written by the agent during runs, when a user states a standing rule or asks it to remember something. What happened in earlier sessions stays in session storage, where the `history` tool searches it. Nothing rewrites or consolidates it on a schedule. It is compact, revisable orientation rather than final truth. Newer conversation evidence takes precedence. Mutable external state must be verified from its Live source or current API in the answering run; if that source is unavailable, mikan should report that it cannot verify the current value rather than treating memory as current truth.
+
+In an SSH project, the host supplies memory as context, not as a writable project file.

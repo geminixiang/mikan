@@ -791,3 +791,26 @@ describe("event prompt building", () => {
     expect(prompt).toContain("Event: deploy finished");
   });
 });
+
+test("binding a project cannot quietly consume an existing reminder", async () => {
+  const owner = office("slack", "D1");
+  await new OfficeEventStore(owner.eventFiles()).create("old.json", {
+    type: "immediate",
+    platform: "slack",
+    conversationId: "D1",
+    text: "keep",
+  });
+  const { bot, enqueueEvent } = makeMessagingBot("slack");
+  const scheduler = new EventScheduler(
+    bindScheduleRecovery(workspace(), readOfficeSchedules),
+    observeNotices({ slack: bot }),
+    (a) => a.conversationId === "D1",
+  );
+  try {
+    expect(() => scheduler.start()).toThrow(/reminder/i);
+    expect(existsSync(join(owner.stateDir, "events", "old.json"))).toBe(true);
+    expect(enqueueEvent).not.toHaveBeenCalled();
+  } finally {
+    scheduler.stop();
+  }
+});

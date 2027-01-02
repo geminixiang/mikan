@@ -11,13 +11,13 @@ import { contentText } from "@earendil-works/pi-ai";
 import type { Context } from "@earendil-works/chord/context";
 import { Type } from "typebox";
 import type { MikanToolContext } from "../types.js";
+import { CHILD_TOOLS, subagentRequestId } from "../../sessions/interrupted-submission.js";
 import { MAX_OWNED_CONVERSATIONS } from "../../sessions/session-store.js";
 import { sumUsageState } from "../usage.js";
 import { withLabelParameter } from "./host-fn-tool.js";
 
 const SUBAGENT_TOOL = "subagent";
 
-const CHILD_TOOLS = ["read", "bash", "edit", "write"];
 const OWNER_ONLY_EXTENSIONS = new Set(["codemode", "tool_search"]);
 const MAX_CHILD_TURNS = 100;
 
@@ -71,7 +71,7 @@ export function createSubagentTool(
     name: SUBAGENT_TOOL,
     callers: ["model"],
     replay: "safe",
-    description: `Hand one self-contained task to a subagent and get its final answer back. The subagent starts without this conversation, works in the same sandbox with ${CHILD_TOOLS.join(", ")}, and cannot delegate. It costs more than doing the work yourself: it starts cold, rereads what you already know, and shares this sandbox's CPU and memory, so parallel subagents do not finish heavy work sooner. Use it only to keep a large, separable investigation out of your context. At most ${MAX_OWNED_CONVERSATIONS} run at once; more wait their turn.`,
+    description: `Hand one self-contained task to a subagent and get its final answer back. The subagent starts without this conversation, works on the same computer with ${CHILD_TOOLS.join(", ")}, and cannot delegate. It costs more than doing the work yourself: it starts cold, rereads what you already know, and shares this computer's CPU and memory, so parallel subagents do not finish heavy work sooner. Use it only to keep a large, separable investigation out of your context. At most ${MAX_OWNED_CONVERSATIONS} run at once; more wait their turn.`,
     parameters: withLabelParameter(parameters, "required"),
     execute: async ({ task }, api, context) => {
       const host = toolContext.subagents;
@@ -83,7 +83,7 @@ export function createSubagentTool(
         const handle = await api.conversation(child, context);
         if (!handle) throw new Error(`Subagent conversation ${child} is missing`);
         const submission = await handle.submit(
-          { type: "input", content: task, requestId: `${SUBAGENT_TOOL}:${api.taskId}` },
+          { type: "input", content: task, requestId: subagentRequestId(api.taskId) },
           context,
         );
         const settled = await submission.wait(context);

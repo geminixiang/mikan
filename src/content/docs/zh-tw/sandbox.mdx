@@ -3,7 +3,9 @@ title: Sandbox
 description: 工作在受管 OCI sandbox 執行。
 ---
 
-工具在 nerdctl、Podman 或 Docker 管理的 OCI container 裡執行。`--sandbox=oci` 使用已安裝版本的映像；`--sandbox=oci:<image>` 選擇其他映像。
+預設情況下，工具在 nerdctl、Podman 或 Docker 管理的 OCI container 裡執行。`--sandbox=oci` 使用已安裝版本的映像；`--sandbox=oci:<image>` 選擇其他映像。
+
+管理員也可將 Slack 私訊綁定到 [SSH 專案](/zh-tw/sandbox/ssh-projects/)。此時存取範圍由遠端系統帳號決定，下述受管理的工作區、資源限制和帳號連結不適用。
 
 每個對話有自己的 workspace。看不到其他對話的檔案。安裝層級的 `MEMORY.md` 和 `skills/` 在 sandbox 內唯讀。
 

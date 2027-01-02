@@ -37,17 +37,18 @@ export function createMikanTools(
   bindRun: (ctx: MikanToolRunContext) => void;
 } {
   const { tool: attachTool, setUploadFunction } = createAttachTool();
-  const imageTool = imageGeneration ? createGenerateImageTool(imageGeneration) : undefined;
-  const { tool: reactTool, setReactFunction } = createReactTool();
+  const managed = !toolContext.projectOnly;
+  const imageTool =
+    managed && imageGeneration ? createGenerateImageTool(imageGeneration) : undefined;
+  const reaction = managed ? createReactTool() : undefined;
   const { tool: eventTool, setEventContext } = event;
   return {
     tools: [
       ...createSandboxTools(),
-      eventTool,
-      createSandboxTool(sandboxController).tool,
+      ...(managed ? [eventTool, createSandboxTool(sandboxController).tool] : []),
       attachTool,
       ...(imageTool ? [imageTool.tool] : []),
-      reactTool,
+      ...(reaction ? [reaction.tool] : []),
       createJevTool(),
       createWebFetchTool(),
       createSubagentTool(toolContext),
@@ -65,15 +66,16 @@ export function createMikanTools(
       const suffix = platformThreadOf(message.sessionKey);
       const discordReply =
         platformName === "discord" && (message.conversationKind === "direct" || !message.threadTs);
-      setEventContext({
-        platform: platformName,
-        conversationId: address.conversationId,
-        conversationKind: message.conversationKind,
-        thread: discordReply ? undefined : suffix,
-        parentMessageId: discordReply ? suffix : undefined,
-        userId,
-        schedule,
-      });
+      if (managed)
+        setEventContext({
+          platform: platformName,
+          conversationId: address.conversationId,
+          conversationKind: message.conversationKind,
+          thread: discordReply ? undefined : suffix,
+          parentMessageId: discordReply ? suffix : undefined,
+          userId,
+          schedule,
+        });
       setUploadFunction(async (filePath, title, task, context) => {
         const { abortSignal } = context;
         let runtimePath: string, bytes: Uint8Array;
@@ -91,7 +93,7 @@ export function createMikanTools(
       imageTool?.setUploadFunction((content, name, task) =>
         responder.attachBytes(content, name, name, task),
       );
-      setReactFunction(responder.react ? (emoji) => responder.react!(emoji) : null);
+      reaction?.setReactFunction(responder.react ? (emoji) => responder.react!(emoji) : null);
       platform.activate({
         githubIssue: platformScope?.githubIssue,
         platformName,

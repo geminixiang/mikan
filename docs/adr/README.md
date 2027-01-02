@@ -15,6 +15,7 @@ Numbers are stable. Gaps are intentional. When a decision changes, update the af
 
 ### Execution
 
+- [0064 · Optional Slack DM SSH projects](0064-ssh-projects.md)
 - [0004 · Persistent computers vs. disposable workers](0004-persistent-offices-and-ephemeral-factory-floors.md)
 - [0022 · Sandbox contract](0022-sandbox-contract-not-a-container-engine.md)
 - [0023 · Image updates](0023-mikan-keeps-its-sandbox-image-current.md)

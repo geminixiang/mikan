@@ -91,7 +91,7 @@ export const sessionViewScript = `
 
     const streamUrl = form
       ? '/session/stream?token=' + encodeURIComponent(form.token.value) + '&session=' + encodeURIComponent(form.session.value)
-      : null;
+      : document.body.dataset.sessionStream;
     if (streamUrl) {
       const source = new EventSource(streamUrl);
       source.onmessage = (event) => {

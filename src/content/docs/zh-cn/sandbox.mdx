@@ -3,7 +3,9 @@ title: 沙箱
 description: 用受管理的 OCI 沙箱运行任务。
 ---
 
-工具在 nerdctl、Podman 或 Docker 管理的 OCI 容器里运行。`--sandbox=oci` 使用已安装版本的镜像；`--sandbox=oci:<image>` 选择其他镜像。
+默认情况下，工具在 nerdctl、Podman 或 Docker 管理的 OCI 容器里运行。`--sandbox=oci` 使用已安装版本的镜像；`--sandbox=oci:<image>` 选择其他镜像。
+
+管理员也可将 Slack 私信绑定到 [SSH 项目](/zh-cn/sandbox/ssh-projects/)。此时访问范围由远程系统账号决定，下述托管工作区、资源限制和账号关联不适用。
 
 每个对话都有自己的工作区。看不到其他对话的文件。安装级 `MEMORY.md` 和 `skills/` 在沙箱中只读。
 

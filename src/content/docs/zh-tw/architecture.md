@@ -5,6 +5,8 @@ description: 了解 mikan 的平台接入、conversation office、工作階段�
 
 ![mikan 系統架構](../assets/architecture.svg)
 
+圖示與下文的受管理功能適用於預設 OCI 設定。綁定 [SSH 專案](/zh-tw/sandbox/ssh-projects/)的 Slack 私訊仍由主機負責身分驗證、工作階段和傳送訊息。Pi Env 在遠端電腦上操作檔案、執行命令，不掛載主機目錄或使用已連結的帳號。
+
 ## 從訊息到回覆
 
 1. [平台接入層](/zh-tw/platform-adapters/)接收 Slack、Discord、Telegram 事件或實驗性的 GitHub webhook。主機核對來源、發送者與目的地。工作日誌分別識別每次請求，不把整段對話當成同一份工作。

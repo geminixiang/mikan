@@ -5,6 +5,8 @@ description: Learn how mikan connects platform adapters, conversation offices, s
 
 ![mikan system architecture](./assets/architecture.svg)
 
+The diagram and managed features below describe the OCI default. For a Slack DM bound to an [SSH project](/sandbox/ssh-projects/), the host keeps identity checks, sessions and delivery. Pi Env runs file and shell tools on the remote computer without host mounts or linked accounts.
+
 ## From a message to a reply
 
 1. A [platform adapter](/platform-adapters/) receives a Slack, Discord or Telegram event, or an experimental GitHub webhook. The host verifies the sender, installation and route. The journal identifies the work independently of the conversation.

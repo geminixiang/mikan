@@ -7,6 +7,8 @@ Admin、登入與 session portal 各有自己的連結。請把每條連結當�
 
 以下斜線指令以 Discord 和 Telegram 為例。Slack 請用 `/pi-admin`、`/pi-login`、`/pi-compact`、`/pi-desktop` 和 `/pi-session`。
 
+綁定 [SSH 專案](/zh-tw/sandbox/ssh-projects/)的 Slack 私訊中，工作階段檢視為唯讀。管理頁面保留模型設定與工作階段連結，無法存取工作區或技能。不能透過這些入口變更目標或登入遠端電腦。
+
 ## Admin portal
 
 在 DM 執行 `/admin`，只能管理該 DM 的設定、本地技能、workspace 預覽和事件。全域設定、技能、模型與安裝層級 MCP 都在 host 上改，詳見[設定](/zh-tw/configuration/)。1.8 的 DM admin 連結能修改全域技能，2.0 已移除這項權限。

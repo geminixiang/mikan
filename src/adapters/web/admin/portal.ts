@@ -28,6 +28,10 @@ export class InMemoryAdminTokenStore extends InMemoryTokenStore<AdminToken> {
   }
 }
 
+function usesProject({ project }: AdminServices, { platform, conversationId }: AdminToken) {
+  return project?.({ platform, conversationId }) ?? false;
+}
+
 export async function handleAdminRequest(
   req: IncomingMessage,
   res: ServerResponse,
@@ -36,7 +40,9 @@ export async function handleAdminRequest(
 ): Promise<boolean> {
   if (req.method === "GET" && url.pathname === "/admin") {
     const token = services.adminTokenStore.peek(url.searchParams.get("token") ?? "");
-    writePortalPage(res, token ? 200 : 403, () => renderAdminPage(token));
+    writePortalPage(res, token ? 200 : 403, () =>
+      renderAdminPage(token, token && usesProject(services, token)),
+    );
     return true;
   }
 
@@ -67,6 +73,11 @@ async function routeApiRequest(
   if (!body) return;
   const api = authorizeAdminApi(res, services, body);
   if (!api) return;
+  if (
+    (path === "skills" || path.startsWith("skills/") || path.startsWith("workspace/")) &&
+    usesProject(services, api.token)
+  )
+    return reject(res, 403, "Workspace and skill controls are unavailable for this SSH project.");
   switch (`${method} ${path}`) {
     case "GET conversation-state":
       return serveConversationState(api);

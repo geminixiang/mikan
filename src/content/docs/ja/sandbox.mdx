@@ -3,7 +3,9 @@ title: Sandbox
 description: 会話の作業には管理された OCI sandbox を使います。
 ---
 
-ツールは nerdctl、Podman、Docker のいずれかで管理された OCI container 内で実行されます。`--sandbox=oci` はインストール済みバージョンのイメージ、`--sandbox=oci:<image>` は別のイメージを使います。
+既定では、ツールは nerdctl、Podman、Docker のいずれかで管理された OCI container 内で実行されます。`--sandbox=oci` はインストール済みバージョンのイメージ、`--sandbox=oci:<image>` は別のイメージを使います。
+
+管理者は Slack DM を [SSH プロジェクト](/ja/sandbox/ssh-projects/)に割り当てることもできます。その場合は接続先の OS アカウントの権限が適用され、以下の管理対象のワークスペース、リソース制限、アカウント連携は使いません。
 
 会話ごとに workspace が分かれています。他の会話のファイルは見えません。全体の `MEMORY.md` と `skills/` は sandbox では読み取り専用です。
 

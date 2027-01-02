@@ -5,6 +5,8 @@ description: Event formats and processing flow for scheduled agent runs managed 
 
 Tell Mikan what to do, when, in which time zone and whether to repeat it. For example: “Every weekday at 17:38 Taipei time, remind me here to send the report.” To correct a time, ask to change the existing reminder. If you’re unsure whether it was saved, ask Mikan to list your events before scheduling another one.
 
+Slack DMs bound to an [SSH project](/sandbox/ssh-projects/) cannot run scheduled events. Cancel existing reminders before binding the DM or startup will fail.
+
 ## Where events live
 
 Event records live host-side under `~/.mikan/conversations/<office-key>/events/`, never inside the workspace or any sandbox mount. Agents manage them only through the `event` tool, and the tool only reaches the current office's records: another office's filename reads as "not found", `list` returns only this office's events, and `create` never overwrites an existing file. Deleting a record cancels its timer or cron immediately.

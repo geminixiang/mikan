@@ -5,7 +5,7 @@ import { createMikanTools, platformToolBindings } from "./tools/index.js";
 import { createHistoryTool } from "./tools/history.js";
 import { withSecretRedaction } from "./tools/secret-redaction.js";
 import { mkdir } from "node:fs/promises";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import type { ConversationMessage, MessagingInfo } from "../runtime/types.js";
 import type {
   TurnResponder,
@@ -53,31 +53,65 @@ interface RunnerContext extends Pick<CreateRunnerOptions, "sessionKey" | "office
   registrations: readonly ToolRegistration[];
 }
 
+async function resolveRunWorkspace(
+  { execution, office }: RunnerContext,
+  message: ConversationMessage,
+  signal: AbortSignal,
+) {
+  if (execution.projectOnly) {
+    const { pathContext, projection, inputPaths } = await execution.resolveForRun(
+      message.projection,
+      signal,
+      message.attachments ?? [],
+    );
+    const root = pathContext.runtimeWorkspaceRoot;
+    if (
+      pathContext.runtimeSharedRoot !== undefined ||
+      !posix.isAbsolute(root) ||
+      execution.env()?.cwd !== root
+    )
+      throw new Error("Invalid project execution environment");
+    return {
+      paths: pathContext,
+      projection,
+      inputPaths: inputPaths ?? [],
+      skills: [],
+      scratch: { folders: [], omitted: 0 },
+    };
+  }
+  await mkdir(join(office.dir, "scratch"), { recursive: true });
+  const { pathContext, projection } = await execution.resolveForRun(message.projection);
+  if (pathContext.runtimeSharedRoot === undefined) throw new Error("Missing shared workspace");
+  return {
+    paths: pathContext,
+    projection,
+    inputPaths: undefined,
+    ...loadMikanSkills(office, pathContext, loadSkillPatterns(office)),
+    scratch: listScratchFolders(office),
+  };
+}
+
 async function prepareRunContext(
   runner: RunnerContext,
   input: RunInput,
   { platformScope, taskFence }: Submission,
+  signal: AbortSignal,
 ) {
   const { message, platform, responder } = input;
-  const { office, execution, session } = runner;
+  const { office, session } = runner;
   const sessionConversation = conversationIdOf(message.sessionKey);
-  await mkdir(join(office.dir, "scratch"), { recursive: true });
   const conversationId = office.address.conversationId;
-  const { pathContext, projection } = await execution.resolveForRun(message.projection);
+  const { inputPaths, ...workspace } = await resolveRunWorkspace(runner, message, signal);
   const memory = getMemory(office);
-  const conversationSkillLoad = loadMikanSkills(office, pathContext, loadSkillPatterns(office));
   const triggerAttribution = resolveTriggerAttribution(message);
   const systemPrompt = buildSystemPrompt({
-    paths: pathContext,
+    ...workspace,
     conversationKind: message.conversationKind,
     personalEvents: !!taskFence?.schedule,
     googleCloudMcp: taskFence?.googleCloudMcp,
     personalToolNames: taskFence?.personalTools?.map((tool) => tool.name),
     memory,
     platform,
-    ...conversationSkillLoad,
-    projection,
-    scratch: listScratchFolders(office),
   });
   session.setSystemPrompt(systemPrompt);
   const promptHash = createHash("sha256").update(systemPrompt).digest("hex").slice(0, 8);
@@ -90,7 +124,7 @@ async function prepareRunContext(
     responder,
     platformName: platform.name,
     platformScope,
-    runtimeWorkspaceRoot: pathContext.runtimeWorkspaceRoot,
+    runtimeWorkspaceRoot: workspace.paths.runtimeWorkspaceRoot,
   });
 
   log.logInfo(
@@ -98,7 +132,7 @@ async function prepareRunContext(
   );
   log.logInfo(`Channels: ${platform.channels.length}, Users: ${platform.users.length}`);
 
-  const { userMessage, imageAttachments } = await buildPromptPayload(message);
+  const { userMessage, imageAttachments } = await buildPromptPayload(message, inputPaths);
   const turnInstructions = buildTurnInstructions(eventRunName(message.id));
   return {
     sessionConversation,
@@ -203,10 +237,11 @@ async function presentTurn(
   let presentation: RunPresentation | undefined;
   let live = true;
   try {
-    const prepared = await prepareRunContext(runner, input, submission);
+    const prepared = await prepareRunContext(runner, input, submission, signal);
     if (signal?.aborted) return { stopReason: "aborted" };
     const { sessionConversation, triggerAttribution } = prepared;
     presentation = activateRunPresentation(runState, {
+      suppressSuggestions: execution.projectOnly,
       responder,
       sessionConversation,
       userName: message.userName,
@@ -263,7 +298,7 @@ async function presentTurn(
   } finally {
     live = false;
     presentation?.dispose();
-    execution.endRun();
+    await execution.endRun();
   }
 }
 
@@ -328,10 +363,13 @@ export async function createRunner(options: CreateRunnerOptions): Promise<PiAgen
   const resolvedAgentConfig = resolveConversationSettings(office);
   const agentConfig = {
     ...resolvedAgentConfig,
-    mcpServers: trustModel === "open-trigger" ? {} : (resolvedAgentConfig.mcpServers ?? {}),
+    mcpServers:
+      execution.projectOnly || trustModel === "open-trigger"
+        ? {}
+        : (resolvedAgentConfig.mcpServers ?? {}),
   };
 
-  const toolContext: MikanToolContext = { env: execution.env };
+  const toolContext: MikanToolContext = { env: execution.env, projectOnly: execution.projectOnly };
 
   const modelRegistry = options.models;
   const modelError = modelRegistry.getError();
@@ -365,7 +403,9 @@ export async function createRunner(options: CreateRunnerOptions): Promise<PiAgen
       finalResponseTools: new Set(platform.packs.flatMap((pack) => pack.finalResponseTools ?? [])),
     };
     const sessionUuid = sessionStore.getSessionId();
-    const mcpTools = await sessionStore.connectMcp(agentConfig.mcpServers, options.signal);
+    const mcpTools = execution.projectOnly
+      ? []
+      : await sessionStore.connectMcp(agentConfig.mcpServers, options.signal);
     const session = new MikanAgentSession({
       model,
       thinkingLevel: agentConfig.thinkingLevel,

@@ -88,24 +88,47 @@ export function loginDecisionOf(source: NativeSource | undefined, actual: Verifi
     occurrence: facts.occurrence,
   });
 }
+const projectLogin =
+  "This DM uses an SSH project. Use the account already signed in on that computer. /pi-login does not configure it. You can still use /pi-login forget to unlink a managed account.";
 export function divertEnrollmentCommands(
   source: NativeSource,
   route: (actual: VerifiedInteraction) => Promise<void>,
   decide?: (actual: VerifiedInteraction) => Promise<string | undefined>,
   syntax: Syntax = "native",
+  project?: (address: { platform: string; conversationId: string }) => boolean,
 ): NativeSource {
   return {
     ...source,
     install(receive) {
       source.install(async (actual) => {
         const delivery = source.delivery(actual);
-        if (decide && delivery && loginDecisionOf(source, actual)) {
+        const decision = decide && delivery && loginDecisionOf(source, actual);
+        if (decide && delivery && decision) {
+          if (
+            decision.decision === "confirm" &&
+            project?.({ platform: "slack", conversationId: decision.office })
+          ) {
+            await delivery.ephemeral?.(projectLogin);
+            return;
+          }
           const response = await decide(actual);
           if (response) await delivery.ephemeral?.(response);
           return;
         }
         const command = delivery && enrollmentCommandOf(delivery.text, syntax);
         if (command === undefined) return receive(actual);
+        const facts = project && source.evidence(actual);
+        if (
+          delivery &&
+          facts?.kind === "direct" &&
+          facts.origin === "own_message" &&
+          facts.user === facts.peer &&
+          command.command !== "forget" &&
+          project?.(facts.office)
+        ) {
+          await delivery.reply(projectLogin);
+          return;
+        }
         if (syntax === "native" || command.command !== "usage") return route(actual);
       });
     },

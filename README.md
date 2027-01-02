@@ -38,7 +38,7 @@ For session IDs, creation times and verified fork relationships run `mikan offic
 - **Multi-platform** — Slack, Telegram, Discord, and GitHub (experimental) adapters
 - **Concurrent conversations** — Slack threads, Discord replies/threads, and Telegram reply chains have their own context within the same office
 - **Conversation offices** — one office directory and one sandbox runtime per conversation
-- **Sandbox execution** — one managed container per conversation office, on nerdctl, Podman, or Docker
+- **Execution** — managed containers on nerdctl, Podman or Docker by default; optionally [use an existing project over SSH in a Slack DM](src/content/docs/sandbox/ssh-projects.md) without Radius or a synchronized checkout
 - **Personal accounts** — run `/pi-login` in Slack or `/login` elsewhere in your DM to link a supported account when OpenConnector is configured
 - **Web session viewer** — inspect the bound session and, where enabled, send a message without inheriting the link issuer’s personal accounts
 - **Persistent memory** — workspace-level and per-office `MEMORY.md`
@@ -75,7 +75,7 @@ mikan runs tools in the `oci` sandbox and keeps each conversation's files separa
 
 `oci` is the only sandbox and the default when no `--sandbox` flag is given.
 
-Tools start in `/workspace`, the writable directory for this conversation and its threads. Shared memory and skills are mounted read-only at `/shared/MEMORY.md` and `/shared/skills/`. Conversations cannot read each other's files; attach a file to share it.
+On managed computers, tools start in `/workspace`, the writable directory for this conversation and its threads. Shared memory and skills are mounted read-only at `/shared/MEMORY.md` and `/shared/skills/`. Conversations cannot read each other's files; attach a file to share it.
 
 For routing, mounts, vault behavior, and managed container details, see [src/content/docs/sandbox.mdx](src/content/docs/sandbox.mdx).
 

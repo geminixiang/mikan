@@ -342,6 +342,7 @@ export interface ConversationRuntimeOptions extends Omit<
     install(connect: ConnectNotices): void;
   };
   teamTools?(turn: ChannelTurn): AdmittedTools;
+  project?(address: OfficeAddress): boolean;
   publicJobs?: ReturnType<typeof publicOfficeJobs>;
   attachBytes?: TurnJournal["attachBytes"];
   openOwnerMcp?(run: ReceiptRun): ReturnType<NonNullable<TaskFence["openOwnerMcp"]>>;

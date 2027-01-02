@@ -5,6 +5,8 @@ description: 了解 mikan 如何连接平台适配器、对话办公室、会话
 
 ![mikan 系统架构](../assets/architecture.svg)
 
+图示和下文的托管功能适用于默认 OCI 配置。绑定 [SSH 项目](/zh-cn/sandbox/ssh-projects/)的 Slack 私信仍由主机负责身份验证、会话和投递。Pi Env 在远程计算机上操作文件、执行命令，不挂载主机目录或使用关联账号。
+
 ## 从消息到回复
 
 1. [平台适配器](/zh-cn/platform-adapters/)接收 Slack、Discord、Telegram 事件或实验性 GitHub webhook。主机验证来源、发送者和目的地。工作日志单独标识每个请求，不把整个对话当成同一项工作。

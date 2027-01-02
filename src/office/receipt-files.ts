@@ -1,26 +1,63 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
-import type { Office, IncomingAttachment, SavedAttachments } from "./types.js";
+import type { Office, OfficeAddress, IncomingAttachment, SavedAttachments } from "./types.js";
 import { officeFiles } from "./office-files.js";
+
+type SavedFiles = SavedAttachments["saved"];
+const originals = new WeakMap<
+  SavedFiles,
+  { address: OfficeAddress; scope: ReturnType<typeof captureReceiptFiles> }
+>();
+
+export function frozenAttachments(files: SavedFiles) {
+  if (originals.has(files)) return files;
+  return Object.freeze(
+    files.map(({ name, workspaceFile }) => Object.freeze({ name, workspaceFile })),
+  );
+}
+
+export function receiptInputs(address: OfficeAddress, files: SavedFiles) {
+  if (!files.length) return [];
+  const original = originals.get(files);
+  if (
+    !original ||
+    original.address.platform !== address.platform ||
+    original.address.conversationId !== address.conversationId
+  )
+    throw Error("Missing original receipt files");
+  const { scope } = original;
+  return scope.refs.map((ref) => ({ name: ref.name, bytes: scope.bytes(ref) }));
+}
+
+function captureProjectInputs(office: Office, files: readonly NativeFile[]) {
+  const scope = captureReceiptFiles(office, files);
+  const saved = Object.freeze(
+    scope.refs.map(({ name }) => Object.freeze({ name, workspaceFile: "" })),
+  );
+  originals.set(saved, { address: office.address, scope });
+  return saved;
+}
 
 export async function saveIncomingAttachments(
   office: Office,
   items: readonly IncomingAttachment[],
   beforePublish?: () => void,
+  projectOnly = false,
 ): Promise<SavedAttachments> {
   if (items.length === 0) return { saved: [], failed: [] };
   try {
-    return await stageAndPublish(office, items, beforePublish);
+    return await stageIncomingFiles(office, items, beforePublish, projectOnly);
   } catch {
     return { saved: [], failed: items.map(({ name }) => ({ name, error: "SAVE_FAILED" })) };
   }
 }
 
-async function stageAndPublish(
+async function stageIncomingFiles(
   office: Office,
   items: readonly IncomingAttachment[],
-  beforePublish?: () => void,
+  beforePublish: (() => void) | undefined,
+  projectOnly: boolean,
 ): Promise<SavedAttachments> {
   office.ensure();
   await mkdir(office.stateDir, { recursive: true, mode: 0o700 });
@@ -43,6 +80,7 @@ async function stageAndPublish(
     }
     beforePublish?.();
     if (!files.length) return { saved: [], failed };
+    if (projectOnly) return { saved: captureProjectInputs(office, files), failed };
     const scope = publishReceiptFiles(office, files);
     return {
       saved: scope.refs.map((ref) => ({ name: ref.name, workspaceFile: scope.workspaceFile(ref) })),
@@ -122,12 +160,13 @@ export function stageReceiptFiles(
   items: readonly IncomingAttachment[],
   current: () => void,
   validate = noSelectors,
+  projectOnly = false,
 ) {
   let staged: Promise<SavedAttachments> | undefined;
   return async function stageFiles() {
     validate(arguments.length);
     current();
-    const result = await (staged ??= saveIncomingAttachments(office, items, current));
+    const result = await (staged ??= saveIncomingAttachments(office, items, current, projectOnly));
     current();
     return result;
   };

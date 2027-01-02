@@ -701,6 +701,7 @@ function onboardingWorkspace(
       SETTINGS_FILENAME,
       "mikan.env",
       "models.json",
+      "ssh-projects.json",
       ".slack.json",
       ...adapterFiles,
       SLACK_BLOCKKIT_DIRNAME,

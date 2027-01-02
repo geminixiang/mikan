@@ -22,7 +22,7 @@ export function createAttachTool() {
     {
       name: "attach",
       description:
-        "Attach a file to your response. Use this to share files, images, or documents with the user. Only files from /workspace/ can be attached.",
+        "Attach a file to your response. Use this to share files, images, or documents with the user. Only files within the current workspace can be attached. Use a workspace-relative path.",
       parameters: attachSchema,
     },
     "Upload function not configured",
@@ -43,6 +43,8 @@ function hasParentTraversal(path: string): boolean {
 }
 
 export function normalizeAttachRuntimePath(filePath: string, runtimeWorkspaceRoot: string): string {
+  if (!posix.isAbsolute(runtimeWorkspaceRoot) || filePath.includes("\0"))
+    throw new Error("Cannot attach files: invalid workspace path");
   if (hasParentTraversal(filePath)) {
     throw new Error("Cannot attach files: parent-directory traversal is not allowed");
   }
@@ -51,6 +53,7 @@ export function normalizeAttachRuntimePath(filePath: string, runtimeWorkspaceRoo
   const runtimePath = posix.resolve(runtimeRoot, filePath);
   const runtimeRelativePath = posix.relative(runtimeRoot, runtimePath);
   if (
+    !runtimeRelativePath ||
     runtimeRelativePath === ".." ||
     runtimeRelativePath.startsWith("../") ||
     posix.isAbsolute(runtimeRelativePath)
@@ -65,7 +68,7 @@ export async function readRuntimeFile(
   runtimePath: string,
   context: Context,
 ): Promise<Uint8Array> {
-  if (!env) throw new Error("No execution environment: the run has not resolved its sandbox");
+  if (!env) throw new Error("No execution environment: the run has not resolved its workspace");
   const reader = getOrThrow(await env.openBinaryReader(runtimePath, { noFollow: true }, context));
   try {
     const { size } = getOrThrow(await reader.info(context));

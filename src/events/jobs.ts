@@ -44,6 +44,7 @@ export class BackgroundJobs {
   constructor(
     private readonly recover: () => readonly RegisteredJobJournal[],
     connect: ConnectNotices,
+    private readonly project?: (address: RegisteredJobJournal["address"]) => boolean,
   ) {
     this.#register = createRegistrationSource(connect);
   }
@@ -59,6 +60,11 @@ export class BackgroundJobs {
         log.logWarning("Ignoring unreadable registered job journal", errorMessage(error));
       }
     }
+    for (const journal of this.recovered.keys())
+      if (this.project?.(journal.address))
+        throw Error(
+          "Outstanding managed job in a Slack DM selected for SSH. Restore the previous configuration and settle job reports before switching computers.",
+        );
     this.restored = true;
   }
   start() {

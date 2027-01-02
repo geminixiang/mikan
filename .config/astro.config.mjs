@@ -157,6 +157,15 @@ export default defineConfig({
                       translations: { "zh-TW": "OCI", "zh-CN": "OCI", ja: "OCI" },
                       link: "/sandbox/oci/",
                     },
+                    {
+                      label: "SSH projects",
+                      translations: {
+                        "zh-TW": "SSH 專案",
+                        "zh-CN": "SSH 项目",
+                        ja: "SSH プロジェクト",
+                      },
+                      link: "/sandbox/ssh-projects/",
+                    },
                   ],
                 },
                 {

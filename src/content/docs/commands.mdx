@@ -17,6 +17,8 @@ import { Aside, Badge, Card, CardGrid, Steps } from "@astrojs/starlight/componen
   </Card>
 </CardGrid>
 
+In a Slack DM bound to an [SSH project](/sandbox/ssh-projects/), use the remote account. `/pi-login forget <service>` still works, but linking a new account and using `/pi-desktop` are unavailable. Session View is read-only. Admin offers model settings and session links, not workspace or skill controls.
+
 ## Command quick reference
 
 | Command                                            | Purpose and scope                                                                                                                                         |
@@ -32,7 +34,7 @@ import { Aside, Badge, Card, CardGrid, Steps } from "@astrojs/starlight/componen
 
 ### Files and other conversations
 
-Each conversation sees only its own files. Attach a file in the other conversation to share it.
+Each conversation sees only its own files. Attach a file in the other conversation to share it. In an SSH project DM, `file_share` does not start work. Put the file on the remote computer and send the path as text.
 
 <Aside type="note" title="Platform command registration">
   Native slash commands must also be registered with the platform. The command inventory lives in

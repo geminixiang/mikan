@@ -14,6 +14,24 @@ import type {
 } from "../runtime/types.js";
 import { ComputerProvisioningFailure } from "../sandbox/provisioning-failure.js";
 
+import { ProjectUnavailable } from "../sandbox/project-error.js";
+import { startFailureNotice } from "../runtime/turn-start-error.js";
+
+test("SSH setup failure reaches chat without transport diagnostics or a fallback promise", async () => {
+  const failure = new ProjectUnavailable({ cause: Error("sensitive-host-detail") });
+
+  assert.equal(startFailureNotice(failure), ProjectUnavailable.notice);
+  const { submit } = ordinaryConversation(async () => ({
+    async run() {
+      throw failure;
+    },
+    compact: async () => ({ compacted: false }),
+    async syncChatHistory() {},
+    dispose: noop,
+  }));
+  await assert.rejects(submit(), (error) => error === failure);
+});
+
 const mainMarker = "synthetic inventory narrative 449";
 const causeMarker = "synthetic internal nested narrative 449";
 const noop = async () => {};

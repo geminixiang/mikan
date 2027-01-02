@@ -1,3 +1,4 @@
+import { ProjectUnavailable } from "../sandbox/project-error.js";
 import { sameOffice } from "../office/index.js";
 import { AdminCommandReply } from "./admin-command-reply.js";
 import { ComputerProvisioningFailure } from "../sandbox/provisioning-failure.js";
@@ -428,7 +429,8 @@ class ConversationRuntimeImpl implements ConversationRuntime {
       blockKit: actual.platform === "slack" ? actual.slackBlockKitStore() : undefined,
     };
     if (!engine) return { platformScope };
-    const personalTools = actual.fileInputOnly ? undefined : this.options.personalTools?.(actual);
+    const hostTools = !actual.fileInputOnly && !this.options.project?.(actual.officeView().address);
+    const personalTools = hostTools ? this.options.personalTools?.(actual) : undefined;
     const context = personalTools && (await this.options.personalContext?.(actual, personalTools));
     return {
       platformScope,
@@ -439,7 +441,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
         resume: actual.recovered,
         onRecoveryRefused,
         openOwnerMcp:
-          actual.fileInputOnly || !this.options.openOwnerMcp
+          !hostTools || !this.options.openOwnerMcp
             ? undefined
             : () => this.options.openOwnerMcp!(actual),
         personalTools: context?.googleCloudMcp
@@ -460,6 +462,8 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     const { thread, workId, userId } = actual;
     if (!actual.current() || this.isShuttingDown) return undefined;
     const { address } = actual.officeView();
+    if (actual.fileInputOnly && this.options.project?.(address))
+      return "This upload did not start work on the SSH project. Put the file in the project and send a text message with its path.";
     const { sessionKey } = actual;
     const commandReply = this.liveCommandReply(input.text, actual);
     if (commandReply !== undefined) return commandReply;
@@ -559,7 +563,9 @@ class ConversationRuntimeImpl implements ConversationRuntime {
       async (emit, finish) => {
         let refused = false;
         let deliveryGuidance: string | undefined;
-        const info = await actual.messagingInfo?.();
+        const info = this.options.project?.(message.address)
+          ? undefined
+          : await actual.messagingInfo?.();
         await actual.signal?.("typing");
         if (actual.platform === "telegram" || (actual.platform === "slack" && actual.thread))
           await actual.progress?.("Thinking…");
@@ -961,7 +967,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     const { event, bot, context } = options;
     const settings = consumeSettingsOccurrence(options);
     if (matchCommand(event.text, settingsForms) && !settings) return true;
-    const launch = this.options.openDesktop;
+    const launch = this.options.project?.(event.address) ? undefined : this.options.openDesktop;
     const target = Object.freeze({
       projection: context.message.projection,
       address: Object.freeze({ ...event.address }),
@@ -1055,7 +1061,8 @@ class ConversationRuntimeImpl implements ConversationRuntime {
         reportRunError({ message, platform }, conversationId, sessionKey, "run");
         recordCounter("agent.run.errors", 1, attribution);
         log.logWarning(`[${conversationId}] Run error`);
-        if (err instanceof ComputerProvisioningFailure) throw err;
+        if (err instanceof ComputerProvisioningFailure || err instanceof ProjectUnavailable)
+          throw err;
         await context.responder
           .replaceResponse("Could not complete the request. Please reply to retry or revise it.")
           .catch(() => {});

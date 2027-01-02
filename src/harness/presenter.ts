@@ -150,6 +150,7 @@ export function activateRunPresentation(
       if (status === "failed") runState.stopReason = "error";
       if (replayedSubmission) return { stopReason: runState.stopReason };
       await finalizeRunResponse(responder, session, runState, {
+        suppressSuggestions: context.suppressSuggestions,
         model: session.model,
         sessionConversation,
         sessionUuid,
@@ -275,7 +276,8 @@ async function publishFinalResponse(
     );
     await responder.replaceResponse(formatResponseWithToolProgress(finalResponse, runState), {
       final: true,
-      suggestions: suggestions.length > 0 ? suggestions : undefined,
+      suggestions:
+        !options?.suppressSuggestions && suggestions.length > 0 ? suggestions : undefined,
     });
   } catch (err) {
     reportFinalResponseFailure(err, { finalTextLength: finalText.length }, options);

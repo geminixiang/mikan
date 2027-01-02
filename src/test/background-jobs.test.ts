@@ -38,7 +38,7 @@ function office(conversationId = "D1"): Office {
   return value;
 }
 
-function world() {
+function world(project?: (address: Office["address"]) => boolean) {
   const enqueueEvent = vi.fn<(event: NativeEvent) => boolean>().mockReturnValue(true);
   const bot: NoticeBot = {
     start: async () => {},
@@ -54,6 +54,7 @@ function world() {
       createWorkspace({ root: join(dir, "workspace"), stateDir: join(dir, "state") }),
     ),
     observeNotices({ slack: bot }),
+    project,
   );
   return { jobs, enqueueEvent };
 }
@@ -165,4 +166,13 @@ describe("BackgroundJobs", () => {
     expect(() => world().jobs.restore()).toThrow();
     expect(records(first)[0]?.delivered).toBe(false);
   });
+});
+
+test("changing to a project refuses, not silently loses, outstanding managed job reports", () => {
+  const own = office();
+  writeLegacyJob(own, "first");
+  const { jobs, enqueueEvent } = world((a) => a.conversationId === "D1");
+  expect(() => jobs.restore()).toThrow(/job/i);
+  expect(records(own)[0]?.delivered).toBe(false);
+  expect(enqueueEvent).not.toHaveBeenCalled();
 });

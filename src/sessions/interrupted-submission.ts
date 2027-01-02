@@ -1,5 +1,11 @@
 import { LiveDoc, type ConversationId, type TaskId, type Tx } from "@earendil-works/pi-durable";
 
+export const CHILD_TOOLS = Object.freeze(["read", "bash", "edit", "write"]);
+
+export function subagentRequestId(task: TaskId) {
+  return `subagent:${task}`;
+}
+
 type TaskRecord = Awaited<ReturnType<Tx["task"]>>;
 
 interface LiveConversationTaskOptions {
