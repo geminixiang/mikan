@@ -2,7 +2,7 @@ import { createServer as httpServer, type IncomingMessage, type ServerResponse }
 import { createServer as httpsServer } from "node:https";
 import { bindSocketLifetime, requestGate } from "./socket-lease.js";
 import type { Socket } from "node:net";
-import { Readable } from "node:stream";
+import { finished, Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { createGunzip } from "node:zlib";
 import { TLSSocket } from "node:tls";
@@ -21,8 +21,16 @@ interface Leaf {
 const limit = 4 * 1024 * 1024;
 const gitLimit = 128 * 1024 * 1024;
 let buffered = 0;
-async function receive(
-  computer: Computer,
+function gunzipRequest(req: IncomingMessage) {
+  const decoder = createGunzip();
+  const cleanup = finished(req, (error) => {
+    if (error) decoder.destroy(error);
+  });
+  decoder.once("close", cleanup);
+  return req.pipe(decoder);
+}
+export async function receive(
+  computer: Pick<Computer, "dispatch">,
   gate: ReturnType<typeof requestGate>,
   endpoint: string,
   req: IncomingMessage,
@@ -53,7 +61,7 @@ async function receive(
       return;
     }
     const chunks: Buffer[] = [];
-    const source = encoding ? req.pipe(createGunzip()) : req;
+    const source = encoding ? gunzipRequest(req) : req;
     for await (const chunk of source) {
       size += chunk.length;
       buffered += chunk.length;

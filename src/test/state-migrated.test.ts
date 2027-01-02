@@ -17,11 +17,16 @@ import { assertStateMigrated, beginOnboarding } from "../env-manifest.js";
 import { listRegisteredOffices, officeKey } from "../office/index.js";
 import { createWorkspace } from "./workspace-fixture.js";
 
+const beforeOpen = vi.hoisted(() => vi.fn<(path: unknown) => void>());
 const beforeMkdir = vi.hoisted(() => vi.fn<(path: unknown) => void>());
 vi.mock("node:fs", async (original) => {
   const fs = await original<typeof import("node:fs")>();
   return {
     ...fs,
+    openSync(...args: Parameters<typeof fs.openSync>) {
+      beforeOpen(args[0]);
+      return fs.openSync(...args);
+    },
     mkdirSync(...args: Parameters<typeof fs.mkdirSync>) {
       beforeMkdir(args[0]);
       return fs.mkdirSync(...args);
@@ -48,6 +53,7 @@ const roots: string[] = [];
 
 afterEach(() => {
   beforeMkdir.mockReset();
+  beforeOpen.mockReset();
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
@@ -293,6 +299,207 @@ describe("a state and workspace pair must belong to one installation", () => {
 });
 
 describe("only a state directory this onboarding created gets the baseline", () => {
+  test("onboarding cannot activate a dangling state alias by creating the workspace", () => {
+    const root = tempRoot();
+    const workspace = join(root, "work");
+    const alias = join(root, "alias");
+    symlinkSync(workspace, alias);
+    expect(() => beginOnboarding(join(alias, ".mikan"), workspace, () => []).release()).toThrow(
+      /unresolved/i,
+    );
+    expect(existsSync(workspace)).toBe(false);
+  });
+
+  test.each(["MIKAN", "mıkan"])(
+    "retrying setup respects distinct existing roots named %s",
+    (name) => {
+      const root = tempRoot();
+      const workspace = join(root, name);
+      mkdirSync(workspace);
+      const parent = join(root, "mikan");
+      const stateDir = join(parent, ".mikan");
+      if (existsSync(parent)) {
+        expect(() => beginOnboarding(stateDir, workspace, () => []).release()).toThrow(
+          /outside|inside/,
+        );
+        expect(existsSync(stateDir)).toBe(false);
+        return;
+      }
+      mkdirSync(stateDir, { recursive: true });
+      writeFileSync(
+        join(stateDir, "migrations.json"),
+        JSON.stringify({
+          applied: RELEASED.map((id) => ({ id, appliedAt: "2026-11-01T00:00:00.000Z" })),
+        }),
+        { mode: 0o600 },
+      );
+      beginOnboarding(stateDir, workspace, () => []).release();
+    },
+  );
+
+  test.each(["MIKAN", "mıkan"])(
+    "a distinct existing %s tree is external even when the state name folds to it",
+    (name) => {
+      const root = tempRoot();
+      const parent = join(root, name);
+      mkdirSync(parent);
+      const stateDir = join(root, "mikan");
+      const workspace = join(parent, "run-credentials", "project");
+      mkdirSync(workspace, { recursive: true });
+      if (existsSync(stateDir)) {
+        expect(() => beginOnboarding(stateDir, workspace, () => []).release()).toThrow(/overlap/);
+        return;
+      }
+      const external = join(parent, "project");
+      mkdirSync(external);
+      expect(() => beginOnboarding(stateDir, external, () => []).release()).toThrow(
+        /already exists/,
+      );
+      expect(existsSync(stateDir)).toBe(false);
+      const legacy = legacyInstall();
+      renameSync(legacy.stateDir, stateDir);
+      beginOnboarding(stateDir, workspace, () => []).release();
+    },
+  );
+
+  test("onboarding refuses case aliases before either leaf exists", () => {
+    const root = tempRoot();
+    expect(() =>
+      beginOnboarding(join(root, "sub", ".mikan"), join(root, "SUB"), () => []).release(),
+    ).toThrow(/must not be inside/);
+    expect(existsSync(join(root, "SUB"))).toBe(false);
+    expect(existsSync(join(root, "sub"))).toBe(false);
+  });
+
+  test("a raw parent segment cannot hide a workspace reached through a link", () => {
+    const { stateDir, workspace } = legacyInstall();
+    const root = join(stateDir, "run-credentials");
+    const deep = join(root, "deep");
+    mkdirSync(deep, { recursive: true });
+    renameSync(workspace, join(root, "project"));
+    const alias = join(tempRoot(), "link");
+    symlinkSync(deep, alias);
+    expect(() => admit({ stateDir, workspace: alias + "/../project" }).close()).toThrow(
+      /parent segment|overlap/,
+    );
+  });
+
+  test("startup and onboarding resolve parent segments inside directory links in filesystem order", () => {
+    const { stateDir, workspace } = legacyInstall();
+    const root = tempRoot();
+    const cleanup = join(stateDir, "run-credentials");
+    const project = join(cleanup, "project");
+    const alias = join(root, "alias");
+    mkdirSync(join(cleanup, "deep"), { recursive: true });
+    mkdirSync(project);
+    renameSync(workspace, join(project, "ws"));
+    mkdirSync(join(root, "project", "ws"), { recursive: true });
+    symlinkSync(join(cleanup, "deep"), join(root, "jump"));
+    symlinkSync("jump/../project", alias);
+    expect(() => admit({ stateDir, workspace: join(alias, "ws") }).close()).toThrow(/overlap/);
+    expect(() =>
+      beginOnboarding(join(alias, "fresh", ".mikan"), join(project, "fresh"), () => []).release(),
+    ).toThrow(/must not be inside/);
+    expect(existsSync(join(project, "fresh"))).toBe(false);
+  });
+
+  test("recheck real directory aliases after creating an external workspace and before writing state", () => {
+    const root = tempRoot();
+    const workspace = join(root, "work");
+    const alias = join(root, "other");
+    beforeMkdir.mockImplementation((path) => {
+      if (path === workspace) symlinkSync(workspace, alias);
+    });
+    const stateDir = join(alias, ".mikan");
+    expect(() => beginOnboarding(stateDir, workspace, () => []).release()).toThrow(
+      /must not be inside/,
+    );
+    expect(existsSync(join(workspace, ".mikan"))).toBe(false);
+  });
+
+  test("a parent alias retargeted between resolution and pinning cannot select the cleanup tree", () => {
+    const { stateDir, workspace } = legacyInstall();
+    const root = tempRoot();
+    const parent = join(root, "parent");
+    mkdirSync(join(parent, "ws"), { recursive: true });
+    const cleanup = join(stateDir, "run-credentials");
+    mkdirSync(cleanup);
+    renameSync(workspace, join(cleanup, "ws"));
+    const alias = join(root, "alias");
+    symlinkSync(parent, alias);
+    const selected = join(alias, "ws");
+    beforeOpen.mockImplementation((path) => {
+      if (path !== selected) return;
+      beforeOpen.mockReset();
+      rmSync(alias);
+      symlinkSync(cleanup, alias);
+    });
+    expect(() => admit({ stateDir, workspace: selected }).close()).toThrow(/replaced|overlap/);
+  });
+
+  test("onboarding refuses root and physical parents before creating either directory", () => {
+    const root = tempRoot();
+    const alias = join(root, "alias");
+    symlinkSync(root, alias);
+    const state = join(root, "future", "state");
+    for (const workspace of ["/", join(alias, "future")]) {
+      expect(() => beginOnboarding(state, workspace).release()).toThrow(
+        /outside|must not be inside/,
+      );
+      expect(existsSync(join(root, "future"))).toBe(false);
+    }
+  });
+
+  test("an aliased nested workspace is created with its installation, not before it", () => {
+    const root = tempRoot();
+    const alias = join(root, "alias");
+    symlinkSync(root, alias);
+    const { stateDir } = paths(root);
+    const workspace = join(alias, ".mikan", "workspace");
+    const setup = beginOnboarding(stateDir, workspace, () => []);
+    setup.recordFreshBaseline();
+    setup.release();
+    admit({ stateDir, workspace }).close();
+  });
+
+  test.each(["run-credentials", ".office-registry.lock"])(
+    "a migrated workspace may not be inside the cleanup tree %s",
+    (name) => {
+      const { stateDir, workspace } = legacyInstall();
+      const alias = join(tempRoot(), "alias");
+      symlinkSync(stateDir, alias);
+      const target = join(alias, name);
+      renameSync(workspace, target);
+      expect(() => admit({ stateDir, workspace: target }).close()).toThrow(/overlap/);
+    },
+  );
+
+  test.each(["RUN-CREDENTIALS", "run-credentıals", ".OFFICE-REGISTRY.LOCK"])(
+    "existing workspace %s is refused only when cleanup reaches it",
+    (name) => {
+      const { stateDir, workspace } = legacyInstall();
+      const root = join(stateDir, name);
+      mkdirSync(root);
+      const target = join(root, "project");
+      renameSync(workspace, target);
+      const open = () => admit({ stateDir, workspace: target }).close();
+      const cleanup = join(stateDir, name.toUpperCase().toLowerCase());
+      if (existsSync(cleanup)) expect(open).toThrow(/overlap/);
+      else {
+        expect(open).not.toThrow();
+        mkdirSync(cleanup);
+        expect(open).not.toThrow();
+      }
+    },
+  );
+
+  test("startup cannot create a missing workspace under a cleanup directory", () => {
+    const { stateDir } = legacyInstall();
+    const workspace = join(stateDir, "RUN-CREDENTIALS", "project");
+    expect(() => admit({ stateDir, workspace }).close()).toThrow(/Expected a directory/);
+    expect(existsSync(join(stateDir, "RUN-CREDENTIALS"))).toBe(false);
+  });
+
   test("the baseline names every released step as a fresh 2.0 baseline", () => {
     const install = freshInstall();
 

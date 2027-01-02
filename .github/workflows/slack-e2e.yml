@@ -51,9 +51,9 @@ jobs:
           MIKAN_HOME="$WORKSPACE_TMP/home"
           STATE_DIR="$MIKAN_HOME/.mikan"
           WORKING_DIR="$WORKSPACE_TMP/mikan-workspace"
-          mkdir -p "$WORKING_DIR" "$MIKAN_HOME"
+          mkdir -p "$MIKAN_HOME"
 
-          HOME="$MIKAN_HOME" node dist/main.js onboard
+          HOME="$MIKAN_HOME" node dist/main.js onboard "$WORKING_DIR"
           # E2E runs on OpenRouter's built-in openai/gpt-6-luna. Lane
           # history: deepseek-v4-flash echoed stale tokens from polluted
           # context; gpt-oss-120b's routing returned empty or corrupted
@@ -95,13 +95,13 @@ jobs:
 
           connected=0
           for _ in $(seq 1 60); do
-            if grep -q "connected to Slack" "$LOG_FILE"; then
-              connected=1
-              break
-            fi
             if ! kill -0 "$MIKAN_PID" 2>/dev/null; then
               echo "mikan exited before connecting"
               exit 1
+            fi
+            if grep -q "connected to Slack" "$LOG_FILE"; then
+              connected=1
+              break
             fi
             sleep 1
           done

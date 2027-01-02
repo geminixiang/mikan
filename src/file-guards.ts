@@ -5,21 +5,22 @@ import {
   constants as fsConstants,
   fstatSync,
   linkSync,
+  lstatSync,
   mkdirSync,
   openSync,
   readFileSync,
   readSync,
   readdirSync,
+  realpathSync,
   renameSync,
   unlinkSync,
   writeFileSync,
   writeSync,
 } from "node:fs";
-import { descriptorDirectory } from "./infrastructure/directory-descriptor.js";
+import { descriptorDirectory, sameInode } from "./infrastructure/directory-descriptor.js";
 import type { PinnedDirectory } from "./infrastructure/types.js";
-import { resolve } from "node:path";
 import { randomBytes } from "node:crypto";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { errorCode, errorMessage } from "./unknown-values.js";
 
 export function optionalFields<T extends TProperties>(properties: T) {
@@ -250,14 +251,63 @@ export function atomicWritePrivateFile(
   }
 }
 
+export function physicalPath(path: string): string {
+  const absolute = resolve(path);
+  for (let current = absolute; ; current = dirname(current)) {
+    try {
+      return join(realpathSync.native(current), relative(current, absolute));
+    } catch (error) {
+      if (errorCode(error) !== "ENOENT" || dirname(current) === current) throw error;
+      if (lstatSync(current, { throwIfNoEntry: false })?.isSymbolicLink())
+        throw Error("Unresolved symbolic link in installation path", { cause: error });
+    }
+  }
+}
+
 function isPathInside(child: string, parent: string): boolean {
-  const parentPath = resolve(parent);
-  const childPath = resolve(child);
-  return childPath === parentPath || childPath.startsWith(parentPath + "/");
+  const path = relative(parent, child);
+  return path !== ".." && !path.startsWith(".." + sep);
+}
+
+export function installationPathKey(path: string) {
+  const suffix: string[] = [];
+  for (let current = resolve(path); ; current = dirname(current)) {
+    const stat = lstatSync(current, { bigint: true, throwIfNoEntry: false });
+    if (stat) return JSON.stringify([String(stat.dev), String(stat.ino), ...suffix]);
+    if (dirname(current) === current) throw Error("Missing filesystem root");
+    suffix.push(basename(current).normalize("NFC").toUpperCase().toLowerCase());
+  }
+}
+
+function containsPendingDirectory(parent: string, child: string) {
+  const key = installationPathKey(parent);
+  for (let path = child; ; path = dirname(path)) {
+    if (lstatSync(path, { throwIfNoEntry: false })) return false;
+    if (installationPathKey(path) === key) return true;
+  }
+}
+
+export function containsPhysicalDirectory(parent: string, child: string) {
+  const root = lstatSync(parent, { bigint: true, throwIfNoEntry: false });
+  if (!root?.isDirectory()) return false;
+  for (let path = child; ; path = dirname(path)) {
+    const current = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+    if (current && sameInode(current, root)) return true;
+    if (dirname(path) === path) return false;
+  }
 }
 
 export function assertStateDirOutsideWorkspace(stateDir: string, workingDir: string): void {
-  if (!isPathInside(stateDir, workingDir)) return;
+  const state = physicalPath(stateDir);
+  const workspace = physicalPath(workingDir);
+  const pending = !lstatSync(workspace, { throwIfNoEntry: false });
+  if (
+    !isPathInside(stateDir, workingDir) &&
+    !isPathInside(state, workspace) &&
+    !(pending && containsPendingDirectory(workspace, state)) &&
+    !containsPhysicalDirectory(workspace, state)
+  )
+    return;
   throw new Error(
     `The state directory (${stateDir}) must not be inside the working directory (${workingDir}): ` +
       `sandbox containers mount the working directory, and a mounted state dir ` +

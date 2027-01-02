@@ -1,3 +1,6 @@
+import { readMikanEnvFile } from "./env-file.js";
+import { RUN_CREDENTIALS_DIR } from "./harness/execution-resolver.js";
+import { REGISTRY_LOCK_FILENAME, SLACK_BLOCKKIT_DIRNAME } from "./office/index.js";
 import { SETTINGS_FILENAME } from "./settings/index.js";
 import { REGISTRY_MAX_BYTES, REGISTRY_FILENAME } from "./office/registry-file.js";
 import { randomUUID } from "node:crypto";
@@ -8,32 +11,24 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
-  readFileSync,
-  realpathSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import {
+  assertStateDirOutsideWorkspace,
   atomicWritePrivateFile,
+  containsPhysicalDirectory,
+  installationPathKey,
   openDirectoryNoFollow,
+  physicalPath,
   withReadableFileNoFollow,
 } from "./file-guards.js";
 import { descriptorDirectory, readExact } from "./infrastructure/directory-descriptor.js";
 import { errorCode, isRecord } from "./unknown-values.js";
 
 export function loadMikanEnv(file: string, env: NodeJS.ProcessEnv = process.env): void {
-  for (const line of readFileSync(file, "utf8").split("\n").toReversed()) {
-    const trimmed = line.trim();
-    const eq = trimmed.indexOf("=");
-    if (eq <= 0 || trimmed.startsWith("#")) continue;
-    const key = trimmed.slice(0, eq).trim();
-    const value = trimmed.slice(eq + 1).trim();
-    const quoted =
-      (value.startsWith('"') && value.endsWith('"')) ||
-      (value.startsWith("'") && value.endsWith("'"));
-    env[key] ??= quoted ? value.slice(1, -1) : value;
-  }
+  for (const [key, value] of Object.entries(readMikanEnvFile(file))) env[key] ??= value;
 }
 
 export function readEnv(name: string): string | undefined {
@@ -379,19 +374,10 @@ function ancestorsOf(path: string): string[] {
   }
 }
 
-function nearestExisting(path: string): string {
-  for (let current = path; ; current = dirname(current)) {
-    try {
-      return realpathSync(current);
-    } catch (error) {
-      if (errorCode(error) !== "ENOENT" || dirname(current) === current) throw error;
-    }
-  }
-}
-
-function assertTrustedAncestors(root: string): void {
+function trustedPhysicalPath(root: string): string {
+  if (root.split(sep).includes("..")) throw Error("Unexpected parent segment in installation path");
   const lexical = resolve(root);
-  const physical = nearestExisting(lexical);
+  const physical = physicalPath(lexical);
   const uid = ownUid();
   for (const ancestor of new Set([...ancestorsOf(lexical), physical, ...ancestorsOf(physical)])) {
     if (ancestor === lexical) continue;
@@ -409,6 +395,7 @@ function assertTrustedAncestors(root: string): void {
       );
     }
   }
+  return physical;
 }
 
 function pinnedPath(dir: PinnedDir, name: string): string {
@@ -478,7 +465,7 @@ export function pinOperatorInstallation(stateDir: string, settingsName: string) 
   )
     throw new Error("Expected a settings filename");
   if (ownUid() === undefined) throw new Error("Cannot verify the local operator UID");
-  assertTrustedAncestors(stateDir);
+  trustedPhysicalPath(stateDir);
   const dir = pinDir(stateDir);
   let open = true;
   function checkOwner() {
@@ -582,6 +569,15 @@ function holdsAnyDirectory(dir: PinnedDir, names: readonly string[]): boolean {
   );
 }
 
+function assertCleanupSeparate(state: string, workspace: string) {
+  for (const entry of [RUN_CREDENTIALS_DIR, REGISTRY_LOCK_FILENAME]) {
+    if (containsPhysicalDirectory(join(state, entry), workspace))
+      throw Error(
+        `Workspace overlaps Mikan cleanup at ${entry}; preserve both directories and move the workspace outside that path`,
+      );
+  }
+}
+
 export function assertStateMigrated(
   stateDir: string,
   workspaceDir: string,
@@ -595,8 +591,8 @@ export function assertStateMigrated(
       cause: error,
     });
   }
-  assertTrustedAncestors(stateDir);
-  assertTrustedAncestors(workspaceDir);
+  const physicalState = trustedPhysicalPath(stateDir);
+  const physicalWorkspace = trustedPhysicalPath(workspaceDir);
   const state = pinDir(stateDir);
   const pinned = [state];
   try {
@@ -613,6 +609,9 @@ export function assertStateMigrated(
     }
     const workspace = pinDir(workspaceDir);
     pinned.push(workspace);
+    assertUnmoved({ ...state, path: physicalState });
+    assertUnmoved({ ...workspace, path: physicalWorkspace });
+    assertCleanupSeparate(physicalState, physicalWorkspace);
     const registered = record.installation === undefined ? legacyOfficeKeys() : [];
     if (
       workspaceInstallation(workspace) !== record.installation ||
@@ -679,14 +678,21 @@ function lockOnboarding(state: PinnedDir) {
   };
 }
 
-function onboardingWorkspace(stateDir: string, workspaceDir: string) {
-  const state = resolve(stateDir).normalize("NFC").toUpperCase().toLowerCase();
-  const path = resolve(workspaceDir).normalize("NFC").toUpperCase().toLowerCase();
-  if (state === path || state.startsWith(path + sep))
-    throw Error("State must be outside the workspace");
-  const prefix = state + sep;
-  if (!path.startsWith(prefix)) return "external";
-  const first = path.slice(prefix.length).split(sep)[0]!;
+function workspaceStateEntry(stateDir: string, workspaceDir: string) {
+  const state = installationPathKey(stateDir);
+  for (let path = resolve(workspaceDir); path !== dirname(path); path = dirname(path)) {
+    if (installationPathKey(dirname(path)) === state) return installationPathKey(path);
+  }
+  return undefined;
+}
+
+function onboardingWorkspace(
+  stateDir: string,
+  workspaceDir: string,
+  adapterFiles: readonly string[],
+) {
+  const first = workspaceStateEntry(stateDir, workspaceDir);
+  if (!first) return "external";
   if (
     [
       ONBOARDING_LOCK_FILENAME,
@@ -696,11 +702,15 @@ function onboardingWorkspace(stateDir: string, workspaceDir: string) {
       "mikan.env",
       "models.json",
       ".slack.json",
+      ...adapterFiles,
+      SLACK_BLOCKKIT_DIRNAME,
+      RUN_CREDENTIALS_DIR,
+      REGISTRY_LOCK_FILENAME,
       "ecosystem.config.cjs",
       "conversations",
       "personal-vault",
       "run-journal.sqlite",
-    ].includes(first)
+    ].some((name) => installationPathKey(join(stateDir, name)) === first)
   )
     throw Error("Workspace overlaps Mikan state; choose a separate directory");
   return "nested";
@@ -710,9 +720,10 @@ export function beginOnboarding(
   stateDir: string,
   workspaceDir: string,
   legacyOfficeKeys?: () => readonly string[],
+  adapterFiles: readonly string[] = [],
 ): Onboarding {
-  assertTrustedAncestors(stateDir);
-  assertTrustedAncestors(workspaceDir);
+  const physicalState = trustedPhysicalPath(stateDir);
+  const physicalWorkspace = trustedPhysicalPath(workspaceDir);
   const pinned: PinnedDir[] = [];
   let existing: StateFence | undefined;
   let lock: ReturnType<typeof lockOnboarding> | undefined;
@@ -748,8 +759,14 @@ export function beginOnboarding(
   let state: PinnedDir;
   let workspace: PinnedDir | undefined;
   try {
-    const external = onboardingWorkspace(stateDir, workspaceDir) === "external";
-    if (legacyOfficeKeys && external && !lstatIfPresent(stateDir)) workspace = newWorkspace();
+    assertStateDirOutsideWorkspace(stateDir, workspaceDir);
+    onboardingWorkspace(stateDir, workspaceDir, adapterFiles);
+    const external =
+      onboardingWorkspace(physicalState, physicalWorkspace, adapterFiles) === "external";
+    if (legacyOfficeKeys && external && !lstatIfPresent(stateDir)) {
+      workspace = newWorkspace();
+      assertStateDirOutsideWorkspace(stateDir, workspaceDir);
+    }
     const createdState = createExclusiveDir(stateDir);
     if (!createdState && workspace)
       throw Error(
@@ -762,6 +779,14 @@ export function beginOnboarding(
     lock = lockOnboarding(state);
     writeFileSync(lock.fd, `${process.pid}\n`);
     if (createdState && !workspace) workspace = newWorkspace();
+    if (workspace) {
+      assertStateDirOutsideWorkspace(stateDir, workspaceDir);
+      onboardingWorkspace(
+        trustedPhysicalPath(stateDir),
+        trustedPhysicalPath(workspaceDir),
+        adapterFiles,
+      );
+    }
     assertUnchanged();
   } catch (error) {
     release();
@@ -772,24 +797,28 @@ export function beginOnboarding(
     recordFreshBaseline() {
       assertUnchanged();
       if (!workspace) return;
-      const installation = randomUUID();
-      const appliedAt = new Date().toISOString();
-      const applied = RELEASED_MIGRATION_IDS.map((id) => ({
-        id,
-        appliedAt,
-        note: FRESH_BASELINE_NOTE,
-      }));
-      publishNoReplace(
-        workspace,
-        WORKSPACE_BASELINE_FILENAME,
-        `${JSON.stringify({ installation, recordedAt: appliedAt }, null, 2)}\n`,
-      );
-      publishNoReplace(
-        state,
-        MIGRATION_RECORD_FILENAME,
-        `${JSON.stringify({ installation, applied }, null, 2)}\n`,
-      );
+      publishBaseline(state, workspace);
     },
     release,
   });
+}
+
+function publishBaseline(state: PinnedDir, workspace: PinnedDir) {
+  const installation = randomUUID();
+  const appliedAt = new Date().toISOString();
+  const applied = RELEASED_MIGRATION_IDS.map((id) => ({
+    id,
+    appliedAt,
+    note: FRESH_BASELINE_NOTE,
+  }));
+  publishNoReplace(
+    workspace,
+    WORKSPACE_BASELINE_FILENAME,
+    `${JSON.stringify({ installation, recordedAt: appliedAt }, null, 2)}\n`,
+  );
+  publishNoReplace(
+    state,
+    MIGRATION_RECORD_FILENAME,
+    `${JSON.stringify({ installation, applied }, null, 2)}\n`,
+  );
 }

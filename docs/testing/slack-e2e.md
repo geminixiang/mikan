@@ -15,7 +15,9 @@ pgrep -f 'dist/main.js|mikan'
 
 ## 本地執行
 
-設定目錄預設是 `~/.mikan`，可透過 `SLACK_QA_CONFIG_DIR` 指向專用目錄。`mikan.env`（0600）需提供 `SLACK_APP_TOKEN`、`SLACK_BOT_TOKEN`、`SLACK_QA_USER_TOKEN` 及所選模型需要的環境變數。腳本會讀取同目錄的 `settings.json`，並複製 `models.json`（若存在）。
+設定目錄預設是 `~/.mikan`，可透過 `SLACK_QA_CONFIG_DIR` 指向專用目錄。`mikan.env`（0600）需提供 `SLACK_APP_TOKEN`、`SLACK_BOT_TOKEN`、`SLACK_QA_USER_TOKEN` 及所選模型需要的環境變數。腳本會在向 Slack 驗證身分前讀取同目錄的 `settings.json` 與 `models.json`（若存在）。
+
+本機腳本和 daemon 用相同的規則讀取 `mikan.env`。請寫 `KEY=value`，不要加 `export`，腳本會忽略 `export` 開頭的設定。與 daemon 的 `--env-file` 不同，本機 QA 以檔案為優先，同名的 shell 環境變數不會覆蓋檔案中的值。以下範例假設 `mikan.env` 未設定 `SLACK_QA_CHANNEL_ID`，執行前請確認實際使用的 App、帳號與頻道。
 
 ```bash
 SLACK_QA_CHANNEL_ID=C_YOUR_QA_CHANNEL npm run test:e2e:slack:local
@@ -27,7 +29,9 @@ SLACK_QA_CHANNEL_ID=C_YOUR_QA_CHANNEL npm run test:e2e:slack:local
 SLACK_QA_CHANNEL_ID=C_YOUR_QA_CHANNEL npm run test:e2e:slack:local -- e2e/slack/thread-stop.e2e.ts
 ```
 
-腳本會 build、驗證 bot 與測試使用者在同一個 workspace 且身分不同，再用暫存 state 和 workspace 啟動 QA daemon。需要 nerdctl、Podman 或 Docker；本機沒有 sandbox image 時會拉取。結束時停止 QA daemon，保留私有的 `daemon.log` 與 `tests.log`，路徑會印在終端。不會修改來源目錄的 `settings.json`。
+腳本會 build、驗證 bot 與測試使用者在同一個 Slack workspace 且身分不同，再讓 `onboard` 建立暫存 state 和 workspace。QA daemon 和測試會使用同一組目錄，不會修改來源目錄的 `settings.json`。從 `onboard` 開始，子程序不會沿用 Sentry、OTLP 遙測、非 Slack 聊天平台或連結伺服器的啟用設定。
+
+需要 nerdctl、Podman 或 Docker；本機沒有 sandbox image 時會拉取。若 QA daemon 提早退出，腳本會中止測試並回報失敗。正常結束時會停止 QA daemon，保留私有的 `daemon.log` 與 `tests.log`，路徑會印在終端。
 
 若是連到自行啟動的 QA daemon（不是上述腳本），將 `SLACK_QA_WORKING_DIR` 指向該 daemon 的 workspace，並讓測試使用相同的 `HOME` 以找到 state。事件案例透過 `event` 工具排程，不直接寫檔。
 

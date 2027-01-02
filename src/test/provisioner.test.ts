@@ -4,6 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import * as log from "../log.js";
+import { OfficeDesktop } from "../sandbox/desktop.js";
+import { GarComputerProvisioning } from "../sandbox/gar-computer.js";
+import { GithubComputerProvisioning } from "../sandbox/github-provisioning.js";
 import { DockerContainerManager } from "../sandbox/provisioner.js";
 import type { DockerExecFile } from "../sandbox/types.js";
 
@@ -199,6 +202,8 @@ class FakeEngine {
       ),
       "{{.State.Running}}": String(container.running),
       "{{.State.StartedAt}}": container.startedAt,
+      "{{range $name,$net := .NetworkSettings.Networks}}{{$name}}={{$net.NetworkID}}/{{$net.EndpointID}};{{end}}":
+        networks.map((n) => `${n}=${this.networkId(n)}/${hash(name)};`).join(""),
       "{{.Config.Image}}": container.image ?? "",
       "{{json .Mounts}}": mounts,
     };
@@ -314,6 +319,15 @@ function manager(
     engine: "docker",
     execFileImpl: engine.exec,
     timeZone: "Europe/Lisbon",
+  });
+}
+
+function withEgress(engine: FakeEngine) {
+  return new DockerContainerManager(IMAGE, {
+    engine: "docker",
+    execFileImpl: engine.exec,
+    garOwnerFor: () => undefined,
+    githubEgress: { cert: Buffer.alloc(0), ownerFor: () => undefined, listen: vi.fn() },
   });
 }
 
@@ -959,12 +973,183 @@ describe("DockerContainerManager", () => {
     expect(engine.callsOf("stop")).toEqual([["stop", hash("mikan-sandbox-slack-u111")]]);
   });
 
+  test("an idle sweep queued behind a provision leaves the refreshed computer running", async () => {
+    const engine = new FakeEngine();
+    const sandbox = manager(engine);
+    vi.useFakeTimers({ toFake: ["Date"], now: 0 });
+    await sandbox.provision("office");
+    vi.setSystemTime(2000);
+    await Promise.all([sandbox.provision("office"), sandbox.stopIdle(1000)]);
+    expect(engine.callsOf("stop")).toEqual([]);
+  });
+
+  test.each(["queued", "inspecting"])(
+    "a viewer can retain a computer while an idle stop is %s",
+    async (phase) => {
+      const engine = new FakeEngine();
+      const sandbox = manager(engine);
+      await sandbox.provision("office");
+      const inspection = createDeferred<void>();
+      engine.holds.set("inspect", inspection.promise);
+      const prior = engine.callsOf("inspect").length;
+      const sweep = sandbox.stopIdle(-1);
+      if (phase === "inspecting") {
+        await vi.waitFor(() => expect(engine.callsOf("inspect")).toHaveLength(prior + 1));
+      }
+      const release = sandbox.retain("office");
+      inspection.resolve();
+      await sweep;
+      release();
+      expect(engine.callsOf("stop")).toEqual([]);
+    },
+  );
+
+  test.each(["office", "office-snapshot-" + "a".repeat(24)])(
+    "desktop startup during idle inspection keeps both relays for %s",
+    async (key) => {
+      const engine = new FakeEngine();
+      const sandbox = withEgress(engine);
+      await sandbox.provision(key);
+      const github = vi.spyOn(GithubComputerProvisioning.prototype, "retire");
+      const gar = vi.spyOn(GarComputerProvisioning.prototype, "retire");
+      const inspection = createDeferred<void>();
+      engine.holds.set("inspect", inspection.promise);
+      const prior = engine.callsOf("inspect").length;
+      const sweep = sandbox.stopIdle(-1);
+      await vi.waitFor(() => expect(engine.callsOf("inspect")).toHaveLength(prior + 1));
+      const startup = createDeferred<{ stdout: string }>();
+      const desktop = new OfficeDesktop(sandbox, { execFile: () => startup.promise });
+      const started = desktop.start(key);
+      inspection.resolve();
+      await sweep;
+      startup.resolve({ stdout: "" });
+      await expect(started).resolves.toBe("ready");
+      expect(github).not.toHaveBeenCalled();
+      expect(gar).not.toHaveBeenCalled();
+      expect(sandbox.isRunning(key)).toBe(true);
+      await sandbox.stopIdle(-1);
+      expect(sandbox.isRunning(key)).toBe(false);
+    },
+  );
+
+  test.each(["office", "office-snapshot-" + "a".repeat(24)])(
+    "a new desktop cannot claim %s after idle retirement starts",
+    async (key) => {
+      const engine = new FakeEngine();
+      const sandbox = withEgress(engine);
+      await sandbox.provision(key);
+      const retirement = createDeferred<void>();
+      const github = vi
+        .spyOn(GithubComputerProvisioning.prototype, "retire")
+        .mockReturnValueOnce(retirement.promise);
+      const sweep = sandbox.stopIdle(-1);
+      await vi.waitFor(() => expect(github).toHaveBeenCalledWith(key));
+      const desktop = new OfficeDesktop(sandbox, { execFile: engine.exec, spawn: vi.fn() });
+      try {
+        expect(() => sandbox.retain(key)).toThrow(/retired/i);
+        await expect(desktop.start(key)).resolves.toBe("stopped");
+      } finally {
+        retirement.resolve();
+        await sweep;
+      }
+      expect(sandbox.isRunning(key)).toBe(false);
+      expect(() => desktop.connect(key)).toThrow(/not running/i);
+      await sandbox.provision(key);
+      sandbox.retain(key)();
+    },
+  );
+
+  test.each(["stop", "remove", "idle"] as const)(
+    "%s still retires both relays without touching an unverified instance",
+    async (action) => {
+      const engine = new FakeEngine();
+      const sandbox = withEgress(engine);
+      await sandbox.provision("office");
+      const github = vi.spyOn(GithubComputerProvisioning.prototype, "retire");
+      const gar = vi.spyOn(GarComputerProvisioning.prototype, "retire");
+      engine.failures.set("inspect", Error("inspection unavailable"));
+      const shutdown = action === "idle" ? sandbox.stopIdle(-1) : sandbox[action]("office");
+      await expect(shutdown).rejects.toThrow("inspection unavailable");
+      expect(github).toHaveBeenCalledWith("office");
+      expect(gar).toHaveBeenCalledWith("office");
+      expect(engine.callsOf("stop")).toEqual([]);
+      expect(engine.callsOf("rm")).toEqual([]);
+    },
+  );
+
+  test("a failed GitHub revocation keeps the partially retired computer unavailable", async () => {
+    const engine = new FakeEngine();
+    const sandbox = withEgress(engine);
+    const signal = new AbortController().signal;
+    const revoke = vi.fn(async () => {
+      throw Error("revocation unconfirmed");
+    });
+    vi.spyOn(GithubComputerProvisioning.prototype, "owner").mockReturnValue({
+      signal,
+      current: () => true,
+      linked: () => true,
+      grant: async () => ({
+        signal,
+        current: () => true,
+        api: async ({ trackRevoke }) => {
+          let pending: Promise<void> | undefined;
+          trackRevoke(() => (pending ??= revoke()));
+          return { status: 200, body: Buffer.from("{}") };
+        },
+      }),
+    });
+    await sandbox.provision("office");
+    const bound = sandbox.bindGithubEnv("office");
+    await bound?.();
+    const gar = vi.spyOn(GarComputerProvisioning.prototype, "retire");
+    await expect(sandbox.stopIdle(-1)).rejects.toThrow("revocation unconfirmed");
+    expect(gar).toHaveBeenCalledWith("office");
+    expect(engine.callsOf("stop")).toEqual([]);
+    expect(sandbox.isRunning("office")).toBe(false);
+    expect(() => sandbox.retain("office")).toThrow(/retired/i);
+    const desktop = new OfficeDesktop(sandbox, { execFile: engine.exec });
+    await expect(desktop.start("office")).resolves.toBe("stopped");
+    await expect(sandbox.stopIdle(-1)).rejects.toThrow("revocation unconfirmed");
+    await sandbox.provision("office");
+    await expect(bound?.()).rejects.toThrow("GitHub account changed");
+    await expect(desktop.start("office")).resolves.toBe("ready");
+    await expect(sandbox.stopIdle(-1)).rejects.toThrow("revocation unconfirmed");
+    expect(revoke).toHaveBeenCalledOnce();
+  });
+
+  test("a fresh provision admits desktop viewers only after relay setup completes", async () => {
+    const engine = new FakeEngine();
+    const sandbox = withEgress(engine);
+    await sandbox.provision("office");
+    const desktop = new OfficeDesktop(sandbox, { execFile: engine.exec });
+    vi.spyOn(GithubComputerProvisioning.prototype, "retire").mockRejectedValueOnce(
+      Error("retirement failed"),
+    );
+    await expect(sandbox.stopIdle(-1)).rejects.toThrow("retirement failed");
+    engine.failures.set("inspect", Error("engine unavailable"));
+    await expect(sandbox.provision("office")).rejects.toThrow("engine unavailable");
+    await expect(desktop.start("office")).resolves.toBe("stopped");
+    const setup = createDeferred<void>();
+    const gar = vi
+      .spyOn(GarComputerProvisioning.prototype, "ensure")
+      .mockReturnValueOnce(setup.promise);
+    const provision = sandbox.provision("office");
+    await vi.waitFor(() => expect(gar).toHaveBeenCalledOnce());
+    await expect(desktop.start("office")).resolves.toBe("stopped");
+    setup.resolve();
+    await provision;
+    await expect(desktop.start("office")).resolves.toBe("ready");
+    expect(engine.callsOf("exec")).toHaveLength(1);
+    await sandbox.stopIdle(-1);
+    expect(engine.callsOf("stop")).toHaveLength(1);
+  });
+
   test("exec runs a command in the office's container without provisioning it", async () => {
     const engine = new FakeEngine();
     const sandbox = manager(engine);
 
     engine.seed("mikan-sandbox-slack-u111", "slack-u111");
-    await sandbox.exec("slack-u111", ["sh", "-c", "true"]).catch(() => undefined);
+    await expect(sandbox.exec("slack-u111", ["sh", "-c", "true"])).resolves.toEqual({ stdout: "" });
 
     expect(engine.callsOf("exec")).toEqual([
       ["exec", hash("mikan-sandbox-slack-u111"), "sh", "-c", "true"],

@@ -19,7 +19,7 @@ import {
   pinGlobalSettings,
 } from "../settings/index.js";
 import type { OnboardLlmChoice, SettingsStore } from "../settings/types.js";
-import { assertStateDirOutsideWorkspace, atomicWritePrivateFile } from "../file-guards.js";
+import { atomicWritePrivateFile } from "../file-guards.js";
 import {
   MINIMAL_SANDBOX_IMAGE,
   PM2_ECOSYSTEM_FILENAME,
@@ -30,6 +30,8 @@ import { publishedSandboxImage } from "../sandbox/published-image.js";
 import type { OnboardIo } from "./types.js";
 import {
   createSlackApp,
+  SLACK_APP_CUSTOMIZATION_FILE,
+  SLACK_CONFIG_TOKEN_FILE,
   slackAppApi,
   slackAppCustomizationProblem,
   slackBotNameProblem,
@@ -88,6 +90,10 @@ function terminalIo(): OnboardIo {
 async function askRequired(io: OnboardIo, query: string, secret = false): Promise<string> {
   for (;;) {
     const value = (secret ? await io.askSecret(query) : await io.ask(query)).trim();
+    if (secret && /[\r\n]/.test(value)) {
+      io.print("  Enter a single line.");
+      continue;
+    }
     if (value) return value;
     io.print("  (required)");
   }
@@ -174,15 +180,20 @@ async function askAdapter(
     env[spec.name] = await askRequired(io, `  ${spec.name} (${spec.doc}): `, spec.secret);
   }
   if (group.key !== "github") return {};
-  const repos = await askRequired(io, "  Repositories (owner/repo or owner/*, comma-separated): ");
-  return { githubRepos: commaSeparatedValues(repos) };
+  return {
+    githubRepos: await askList(io, "  Repositories (owner/repo or owner/*, comma-separated): "),
+  };
 }
 
-function commaSeparatedValues(value: string) {
-  return value
-    .split(",")
-    .map((entry) => entry.trim())
-    .filter(Boolean);
+async function askList(io: OnboardIo, query: string) {
+  for (;;) {
+    const values = (await io.ask(query))
+      .split(",")
+      .map((entry) => entry.trim())
+      .filter(Boolean);
+    if (values.length) return values;
+    io.print("  Enter at least one value.");
+  }
 }
 
 async function askLlm(
@@ -207,7 +218,7 @@ async function askLlm(
   const provider = (await io.ask("  Provider name [custom]: ")).trim() || "custom";
   const baseUrl = await askRequired(io, "  Base URL (e.g. http://host:8080/v1): ");
   const apiKey = (await io.askSecret("  API key (empty if none): ")).trim();
-  const ids = commaSeparatedValues(await askRequired(io, "  Model ids (comma-separated): "));
+  const ids = await askList(io, "  Model ids (comma-separated): ");
   const modelsJson = JSON.stringify(
     {
       providers: {
@@ -240,23 +251,23 @@ async function askSandboxSpec(io: OnboardIo): Promise<string> {
 }
 
 export function renderEnvFile(existing: string | undefined, vars: Record<string, string>): string {
-  const pending = new Map(Object.entries(vars));
+  const pending = new Map<string, string>();
+  for (const [key, value] of Object.entries(vars)) {
+    const literal = /^['"]/.test(value) ? `"${value}"` : value;
+    pending.set(key, `${key}=${literal}`);
+  }
   const lines: string[] = [];
   for (const line of existing ? existing.split("\n") : []) {
-    const rendered = rewriteEnvLine(line, pending);
-    if (rendered.trim() || lines.length > 0) lines.push(rendered);
+    const eq = line.indexOf("=");
+    const key = eq > 0 ? line.slice(0, eq).trim() : "";
+    if (Object.hasOwn(vars, key)) {
+      const replacement = pending.get(key);
+      if (replacement) lines.push(replacement);
+      pending.delete(key);
+    } else if (line.trim() || lines.length > 0) lines.push(line);
   }
   while (lines.at(-1) === "") lines.pop();
-  for (const [key, value] of pending) lines.push(`${key}=${value}`);
-  return `${lines.join("\n")}\n`;
-}
-
-function rewriteEnvLine(line: string, pending: Map<string, string>): string {
-  const key = /^([A-Za-z_][A-Za-z0-9_]*)=/.exec(line)?.[1];
-  if (key === undefined || !pending.has(key)) return line;
-  const value = pending.get(key);
-  pending.delete(key);
-  return `${key}=${value}`;
+  return `${[...lines, ...pending.values()].join("\n")}\n`;
 }
 
 export async function runOnboardWizard(
@@ -394,32 +405,29 @@ export async function runOnboardCommand(
 
 export async function onboardInstallation(stateDir: string, workingDir: string): Promise<number> {
   try {
-    assertStateDirOutsideWorkspace(stateDir, workingDir);
-    const onboarding = beginOnboarding(stateDir, workingDir, () =>
-      listRegisteredOffices(stateDir).map(officeKey),
+    using pins = new DisposableStack();
+    const onboarding = beginOnboarding(
+      stateDir,
+      workingDir,
+      () => listRegisteredOffices(stateDir).map(officeKey),
+      [SLACK_APP_CUSTOMIZATION_FILE, SLACK_CONFIG_TOKEN_FILE],
     );
-    try {
-      onboarding.recordFreshBaseline();
-      ensureSecureStateDir(stateDir);
-      const root = operatorInstallation(stateDir, pinOperatorInstallation);
-      const settings = pinGlobalSettings(stateDir);
-      try {
-        const workspace = workingDir === join(stateDir, "workspace") ? undefined : workingDir;
-        return await runOnboardCommand(
-          settings,
-          () => {
-            onboarding.assertUnchanged();
-            return root.inspectSettings();
-          },
-          workspace,
-        );
-      } finally {
-        settings.close();
-        root.close();
-      }
-    } finally {
-      onboarding.release();
-    }
+    pins.defer(onboarding.release);
+    onboarding.recordFreshBaseline();
+    ensureSecureStateDir(stateDir);
+    const root = operatorInstallation(stateDir, pinOperatorInstallation);
+    pins.defer(root.close);
+    const settings = pinGlobalSettings(stateDir);
+    pins.defer(settings.close);
+    const workspace = workingDir === join(stateDir, "workspace") ? undefined : workingDir;
+    return await runOnboardCommand(
+      settings,
+      () => {
+        onboarding.assertUnchanged();
+        return root.inspectSettings();
+      },
+      workspace,
+    );
   } catch (error) {
     console.error(errorMessage(error));
     return 1;

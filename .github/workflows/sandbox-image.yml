@@ -6,12 +6,12 @@ on:
   push:
     branches: [main]
     paths:
-      - deploy/docker/mikan-sandbox.Dockerfile
+      - deploy/docker/**
       - scripts/smoke-sandbox-image.sh
       - .github/workflows/sandbox-image.yml
   pull_request:
     paths:
-      - deploy/docker/mikan-sandbox.Dockerfile
+      - deploy/docker/**
       - scripts/smoke-sandbox-image.sh
       - .github/workflows/sandbox-image.yml
   workflow_dispatch:
@@ -41,6 +41,7 @@ jobs:
           image="ghcr.io/${owner}/mikan-sandbox"
           version=$(node -p "require('./package.json').version")
 
+          inputs=$(git rev-parse --verify HEAD:deploy/docker)
           tags=("${image}:${version}")
           if [[ "${version}" != *-* ]]; then
             tags+=("${image}:latest")
@@ -49,7 +50,7 @@ jobs:
           {
             echo "image=${image}"
             echo "version=${version}"
-            echo "inputs=$(sha256sum deploy/docker/mikan-sandbox.Dockerfile | cut -d' ' -f1)"
+            echo "inputs=${inputs}"
             echo "tags<<EOF"
             printf '%s\n' "${tags[@]}"
             echo "EOF"
@@ -61,7 +62,7 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      - name: Reuse the published image when its Dockerfile is unchanged and fresh
+      - name: Reuse a fresh published image when its build inputs are unchanged
         id: reuse
         shell: bash
         env:
@@ -81,7 +82,7 @@ jobs:
           age_days=$(( ( $(date +%s) - created ) / 86400 ))
 
           if [[ "${inputs}" == "${INPUTS}" && "${age_days}" -lt "${MAX_AGE_DAYS}" ]]; then
-            echo "Reusing ${IMAGE}@${digest}: same Dockerfile, built ${age_days} days ago"
+            echo "Reusing ${IMAGE}@${digest}: same build inputs, built ${age_days} days ago"
             echo "digest=${digest}" >> "${GITHUB_OUTPUT}"
           else
             echo "Building: published inputs '${inputs:-none}' vs '${INPUTS}', built ${age_days} days ago"

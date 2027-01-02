@@ -1,3 +1,4 @@
+import "../cli/startup.js";
 import * as Sentry from "@sentry/node";
 import { readEnv } from "../env-manifest.js";
 import { initializeOpenTelemetry, resolveOpenTelemetryConfiguration } from "./otel.js";

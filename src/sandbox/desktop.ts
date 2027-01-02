@@ -39,6 +39,7 @@ export class OfficeDesktop {
 
   async start(containerKey: string): Promise<DesktopStart> {
     if (!this.containers.isRunning(containerKey)) return "stopped";
+    const release = this.containers.retain(containerKey);
     try {
       await this.execFile(this.containers.engine, [
         "exec",
@@ -55,17 +56,27 @@ export class OfficeDesktop {
         return "outdated-image";
       }
       throw error;
+    } finally {
+      release();
     }
   }
 
   connect(containerKey: string): DesktopStream {
+    if (!this.containers.isRunning(containerKey))
+      throw Error("Conversation computer is not running");
     const container = DockerContainerManager.containerName(containerKey);
-    const child = this.spawn(
-      this.containers.engine,
-      ["exec", "-i", container, DESKTOP_COMMAND, "connect"],
-      { stdio: ["pipe", "pipe", "ignore"] },
-    );
     const retained = this.containers.retain(containerKey);
+    let child: DesktopProcess;
+    try {
+      child = this.spawn(
+        this.containers.engine,
+        ["exec", "-i", container, DESKTOP_COMMAND, "connect"],
+        { stdio: ["pipe", "pipe", "ignore"] },
+      );
+    } catch (error) {
+      retained();
+      throw error;
+    }
     let released = false;
     const release = () => {
       if (released) return;

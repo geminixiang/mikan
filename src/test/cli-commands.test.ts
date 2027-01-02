@@ -16,7 +16,8 @@ import { join } from "node:path";
 import { GithubClient } from "../adapters/github/client.js";
 import { pinOperatorInstallation } from "../env-manifest.js";
 import { operatorOffices, openGithubOperator } from "../office/operator-view.js";
-import { runOfficeCommand } from "../cli/office.js";
+import * as stateFiles from "../cli/state-files.js";
+import { runLocalOfficeCommand, runOfficeCommand } from "../cli/office.js";
 import { officeKey, createOfficeAddress } from "../office/index.js";
 import { officeInstallations } from "../office/installations.js";
 import { installSessionStorage } from "../sessions/session-store.js";
@@ -105,6 +106,23 @@ test.each(["approve", "ID changed", "renamed", "decline", "office added"])(
     }
   },
 );
+
+test("a refused operator installation releases the registry pin", async () => {
+  const stateDir = tempRoot();
+  const alias = join(tempRoot(), "linked");
+  symlinkSync(stateDir, alias);
+  const registry = stateFiles.pinRegistryFiles(alias);
+  const close = vi.spyOn(registry, "close");
+  vi.spyOn(stateFiles, "pinRegistryFiles").mockReturnValueOnce(registry);
+  const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    expect(await runLocalOfficeCommand(alias, ["rebind-github"], undefined)).toBe(1);
+    expect(error).toHaveBeenCalledWith(expect.stringContaining("symbolic link"));
+    expect(close).toHaveBeenCalledOnce();
+  } finally {
+    registry.close();
+  }
+});
 
 test("a different UID cannot start a GitHub rebind or fetch a login", async () => {
   const stateDir = homeStateDir(tempRoot());

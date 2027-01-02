@@ -2,6 +2,9 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  renameSync,
+  unlinkSync,
+  rmdirSync,
   rmSync,
   chmodSync,
   symlinkSync,
@@ -10,10 +13,32 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { officeDir } from "../office/index.js";
 import { createOfficeAddress, OfficeRegistry } from "../office/index.js";
 import { createWorkspace, writableRegistry } from "./workspace-fixture.js";
+
+const beforeOwnerWrite = vi.hoisted(() => vi.fn<() => void>());
+const beforeOwnerUnlink = vi.hoisted(() => vi.fn<(path: string) => void>());
+const beforeRmdir = vi.hoisted(() => vi.fn<() => void>());
+vi.mock("node:fs", async (original) => {
+  const fs = await original<typeof import("node:fs")>();
+  return {
+    ...fs,
+    unlinkSync(path: string) {
+      if (path.endsWith("/owner")) beforeOwnerUnlink(path);
+      fs.unlinkSync(path);
+    },
+    rmdirSync(path: string) {
+      if (path.endsWith("/.office-registry.lock")) beforeRmdir();
+      fs.rmdirSync(path);
+    },
+    writeFileSync(...args: Parameters<typeof fs.writeFileSync>) {
+      if (typeof args[0] === "string" && args[0].endsWith("/owner")) beforeOwnerWrite();
+      fs.writeFileSync(...args);
+    },
+  };
+});
 
 const temporaryDirectories: string[] = [];
 
@@ -39,12 +64,164 @@ function makeFixture(): {
 }
 
 afterEach(() => {
+  beforeOwnerWrite.mockReset();
+  beforeOwnerUnlink.mockReset();
+  beforeRmdir.mockReset();
   for (const directory of temporaryDirectories.splice(0)) {
     rmSync(directory, { recursive: true, force: true });
   }
 });
 
 describe("OfficeRegistry", () => {
+  test.each(["workspace", "owner", "extra"])(
+    "stale lock recovery preserves unrelated %s contents",
+    (name) => {
+      const { stateDir } = makeFixture();
+      const lock = join(stateDir, ".office-registry.lock");
+      mkdirSync(lock);
+      if (name === "extra") writeFileSync(join(lock, "owner"), "invalid");
+      const file = join(lock, name);
+      writeFileSync(file, "keep");
+      const old = new Date(Date.now() - 120_000);
+      utimesSync(lock, old, old);
+      expect(() =>
+        writableRegistry(stateDir, { lockTimeoutMs: 0 }).recordOffice(
+          createOfficeAddress("slack", "C123"),
+        ),
+      ).toThrow(/registry lock/);
+      expect(readFileSync(file, "utf8")).toBe("keep");
+      expect(existsSync(join(stateDir, "office-registry.json"))).toBe(false);
+    },
+  );
+
+  test.each(["0123456789abcdef\n", "0123456789abcdef", "0123", ""])(
+    "a legacy lease with suffix %j is reclaimed only when its owner is gone",
+    (suffix) => {
+      const { stateDir } = makeFixture();
+      const lock = join(stateDir, ".office-registry.lock");
+      mkdirSync(lock);
+      writeFileSync(join(lock, "owner"), `123:${suffix}`);
+      const check = vi.spyOn(process, "kill").mockImplementation(() => {
+        throw Object.assign(new Error("gone"), { code: "ESRCH" });
+      });
+      try {
+        check.mockReturnValueOnce(true);
+        const registry = writableRegistry(stateDir, { lockTimeoutMs: 0 });
+        const address = createOfficeAddress("slack", "C123");
+        expect(() => registry.recordOffice(address)).toThrow(
+          /Timed out acquiring office registry lock/,
+        );
+        registry.recordOffice(address);
+        expect(check).toHaveBeenCalledWith(123, 0);
+        expect(existsSync(lock)).toBe(false);
+      } finally {
+        check.mockRestore();
+      }
+    },
+  );
+
+  test("a delayed stale rmdir cannot remove a fresh claim before owner publication", () => {
+    const { stateDir } = makeFixture();
+    const lock = join(stateDir, ".office-registry.lock");
+    mkdirSync(lock);
+    const old = new Date(Date.now() - 120_000);
+    utimesSync(lock, old, old);
+    beforeOwnerWrite.mockImplementationOnce(() => {
+      if (existsSync(lock)) rmdirSync(lock);
+    });
+    writableRegistry(stateDir).recordOffice(createOfficeAddress("slack", "C123"));
+    expect(beforeOwnerWrite).toHaveBeenCalledOnce();
+    expect(writableRegistry(stateDir).getOffices()).toHaveLength(1);
+    expect(existsSync(lock)).toBe(false);
+  });
+
+  test("two cleaners see the dead owner but the delayed unlink cannot reach the new owner", () => {
+    const { stateDir } = makeFixture();
+    const owner = join(stateDir, ".office-registry.lock", "owner");
+    mkdirSync(join(stateDir, ".office-registry.lock"));
+    writeFileSync(owner, "123:0123456789abcdef\n");
+    const check = vi.spyOn(process, "kill").mockImplementation(() => {
+      throw Object.assign(new Error("gone"), { code: "ESRCH" });
+    });
+    beforeOwnerUnlink.mockImplementationOnce((stalePath) => {
+      const second = new OfficeRegistry(stateDir, {
+        write: (content) => {
+          expect(check).toHaveBeenCalledTimes(2);
+          const fresh = readFileSync(owner, "utf8");
+          expect(() => unlinkSync(stalePath)).toThrow(/ENOENT/);
+          expect(readFileSync(owner, "utf8")).toBe(fresh);
+          writeFileSync(join(stateDir, "office-registry.json"), content, { mode: 0o600 });
+        },
+      });
+      second.recordOffice(createOfficeAddress("slack", "C456"));
+    });
+    try {
+      const first = writableRegistry(stateDir);
+      first.recordOffice(createOfficeAddress("slack", "C123"));
+      expect(first.getOffices()).toHaveLength(2);
+    } finally {
+      check.mockRestore();
+    }
+  });
+
+  test("a contender publishing just before stale rmdir keeps its fresh owner", () => {
+    const { stateDir } = makeFixture();
+    const lock = join(stateDir, ".office-registry.lock");
+    mkdirSync(lock);
+    const old = new Date(Date.now() - 120_000);
+    utimesSync(lock, old, old);
+    const fresh = `${process.pid}:abcdef0123456789\n`;
+    beforeRmdir.mockImplementationOnce(() => {
+      rmdirSync(lock);
+      const staged = join(stateDir, "other");
+      mkdirSync(staged);
+      writeFileSync(join(staged, "owner"), fresh);
+      renameSync(staged, lock);
+    });
+    const registry = writableRegistry(stateDir, { lockTimeoutMs: 0 });
+    expect(() => registry.recordOffice(createOfficeAddress("slack", "C123"))).toThrow(
+      /Timed out acquiring office registry lock/,
+    );
+    expect(readFileSync(join(lock, "owner"), "utf8")).toBe(fresh);
+    expect(existsSync(join(stateDir, "office-registry.json"))).toBe(false);
+  });
+
+  test("an interrupted legacy claim with an empty owner recovers only after its grace period", () => {
+    const { stateDir } = makeFixture();
+    const lock = join(stateDir, ".office-registry.lock");
+    mkdirSync(lock);
+    writeFileSync(join(lock, "owner"), "");
+    const registry = writableRegistry(stateDir, { lockTimeoutMs: 0 });
+    const address = createOfficeAddress("slack", "C123");
+    expect(() => registry.recordOffice(address)).toThrow(
+      /Timed out acquiring office registry lock/,
+    );
+    const old = new Date(Date.now() - 120_000);
+    utimesSync(lock, old, old);
+    registry.recordOffice(address);
+    expect(existsSync(lock)).toBe(false);
+  });
+
+  test("an abandoned empty lock can still be reclaimed", () => {
+    const { stateDir } = makeFixture();
+    const lock = join(stateDir, ".office-registry.lock");
+    mkdirSync(lock);
+    const old = new Date(Date.now() - 120_000);
+    utimesSync(lock, old, old);
+    writableRegistry(stateDir).recordOffice(createOfficeAddress("slack", "C123"));
+    expect(existsSync(lock)).toBe(false);
+  });
+
+  test.each(["owner", "extra"])("release reports and preserves foreign %s data", (name) => {
+    const { stateDir } = makeFixture();
+    const file = join(stateDir, ".office-registry.lock", name);
+    const registry = new OfficeRegistry(stateDir, { write: () => writeFileSync(file, "keep") });
+    expect(() => registry.recordOffice(createOfficeAddress("slack", "C123"))).toThrow(
+      /registry lock/,
+    );
+    expect(readFileSync(file, "utf8")).toBe("keep");
+  });
+
   test("does not reclaim an old lock while its owner process is alive", () => {
     const fixture = makeFixture();
     const lockDir = join(fixture.stateDir, ".office-registry.lock");

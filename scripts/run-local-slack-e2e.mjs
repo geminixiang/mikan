@@ -1,7 +1,6 @@
 import {
   chmodSync,
   existsSync,
-  mkdirSync,
   mkdtempSync,
   openSync,
   closeSync,
@@ -10,15 +9,16 @@ import {
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { parseEnv } from "node:util";
+import { setTimeout as delay } from "node:timers/promises";
 import { spawn, spawnSync } from "node:child_process";
+import { readMikanEnvFile } from "../dist/env-file.js";
 
 const repo = new URL("../", import.meta.url).pathname;
 const source = process.env.SLACK_QA_CONFIG_DIR ?? join(homedir(), ".mikan");
 const envFile = join(source, "mikan.env");
 const env = {
   ...process.env,
-  ...(existsSync(envFile) ? parseEnv(readFileSync(envFile, "utf8")) : {}),
+  ...(existsSync(envFile) ? readMikanEnvFile(envFile) : {}),
 };
 for (const key of [
   "SLACK_APP_TOKEN",
@@ -28,6 +28,25 @@ for (const key of [
 ]) {
   if (!env[key]) throw new Error(`Missing ${key}; set it before running real Slack E2E`);
 }
+const disabled = new Set([
+  "LINK_PORT",
+  "LINK_URL",
+  "GITHUB_TOKEN",
+  "GITHUB_AGENT_TOKEN",
+  "GITHUB_WEBHOOK_SECRET",
+  "DISCORD_BOT_TOKEN",
+  "TELEGRAM_BOT_TOKEN",
+]);
+for (const key of Object.keys(env)) {
+  const name = key.replace(/^MIKAN_/, "");
+  if (/^export\s/.test(key) || /^(SENTRY_|OTEL_|OTLP_)/.test(name) || disabled.has(name))
+    delete env[key];
+}
+const settings = JSON.parse(readFileSync(join(source, "settings.json"), "utf8"));
+delete settings.sandbox;
+delete settings.sentry;
+const modelsJson = join(source, "models.json");
+const models = existsSync(modelsJson) ? readFileSync(modelsJson) : undefined;
 async function identity(token) {
   const response = await fetch("https://slack.com/api/auth.test", {
     headers: { Authorization: `Bearer ${token}` },
@@ -44,32 +63,21 @@ if (botAuth.team_id !== userAuth.team_id || botAuth.user_id === userAuth.user_id
 const base = mkdtempSync(join(tmpdir(), "mikan-slack-e2e-"));
 chmodSync(base, 0o700);
 const stateDir = join(base, ".mikan");
-const settings = JSON.parse(readFileSync(join(source, "settings.json"), "utf8"));
-delete settings.sandbox;
-delete settings.sentry;
-const onboard = spawnSync(process.execPath, ["dist/main.js", "onboard"], {
+const workspace = join(base, "workspace");
+Object.assign(env, {
+  HOME: base,
+  SLACK_QA_BOT_USER_ID: botAuth.user_id,
+  SLACK_QA_WORKING_DIR: workspace,
+  SLACK_QA_TIMEOUT_MS: env.SLACK_QA_TIMEOUT_MS ?? "60000",
+});
+const onboard = spawnSync(process.execPath, ["dist/main.js", "onboard", workspace], {
   cwd: repo,
-  env: { ...env, HOME: base },
+  env,
   stdio: ["ignore", "ignore", "inherit"],
 });
 if (onboard.status !== 0) throw new Error("Could not initialize the QA state directory");
 writeFileSync(join(stateDir, "settings.json"), JSON.stringify(settings), { mode: 0o600 });
-const modelsJson = join(source, "models.json");
-if (existsSync(modelsJson)) {
-  writeFileSync(join(stateDir, "models.json"), readFileSync(modelsJson), { mode: 0o600 });
-}
-mkdirSync(join(base, "workspace"));
-for (const key of Object.keys(env)) if (/^(SENTRY_|OTEL_|OTLP_)/.test(key)) delete env[key];
-Object.assign(env, {
-  HOME: base,
-  LINK_PORT: "",
-  GITHUB_TOKEN: "",
-  DISCORD_BOT_TOKEN: "",
-  TELEGRAM_BOT_TOKEN: "",
-  SLACK_QA_BOT_USER_ID: botAuth.user_id,
-  SLACK_QA_WORKING_DIR: join(base, "workspace"),
-  SLACK_QA_TIMEOUT_MS: env.SLACK_QA_TIMEOUT_MS ?? "60000",
-});
+if (models) writeFileSync(join(stateDir, "models.json"), models, { mode: 0o600 });
 console.log(
   JSON.stringify({ workspace: botAuth.team_id, artifacts: base, model: settings.llm?.model }),
 );
@@ -83,24 +91,23 @@ function launch(args, log) {
   });
   return { child, exited };
 }
-const daemon = launch(["dist/main.js", join(base, "workspace"), "--sandbox", "oci"], "daemon.log");
+const daemon = launch(["dist/main.js", workspace, "--sandbox", "oci"], "daemon.log");
 let tests;
-const stop = () => {
-  tests?.child.kill("SIGTERM");
-  daemon.child.kill("SIGTERM");
-};
+const interrupt = Promise.withResolvers();
+const stop = () => interrupt.reject(new Error("Slack QA interrupted"));
 process.once("SIGINT", stop);
 process.once("SIGTERM", stop);
+const aborted = Promise.race([daemon.exited, interrupt.promise]).then(() => {
+  throw new Error("Test daemon exited; inspect private daemon.log");
+});
 try {
   let connected = false;
   for (let attempt = 0; attempt < 60; attempt++) {
+    await Promise.race([aborted, delay(1000, undefined, { ref: false })]);
     if (readFileSync(join(base, "daemon.log"), "utf8").includes("connected to Slack")) {
       connected = true;
       break;
     }
-    if (daemon.child.exitCode !== null)
-      throw new Error("Test daemon exited; inspect private daemon.log");
-    await new Promise((resolve) => setTimeout(resolve, 1000));
   }
   if (!connected) throw new Error("Slack connection timeout; inspect private daemon.log");
   const filters = process.argv.slice(2);
@@ -114,13 +121,17 @@ try {
     ],
     "tests.log",
   );
-  const code = await tests.exited;
+  const code = await Promise.race([aborted, tests.exited]);
   console.log(JSON.stringify({ testExitCode: code, testLog: join(base, "tests.log") }));
   process.exitCode = code ?? 1;
 } finally {
-  stop();
-  const deadline = setTimeout(() => daemon.child.kill("SIGKILL"), 30000);
-  await daemon.exited;
+  tests?.child.kill("SIGTERM");
+  daemon.child.kill("SIGTERM");
+  const deadline = setTimeout(() => {
+    tests?.child.kill("SIGKILL");
+    daemon.child.kill("SIGKILL");
+  }, 30000);
+  await Promise.allSettled([daemon.exited, tests?.exited]);
   clearTimeout(deadline);
   process.removeListener("SIGINT", stop);
   process.removeListener("SIGTERM", stop);

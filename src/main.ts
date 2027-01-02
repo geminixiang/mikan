@@ -53,14 +53,12 @@ import {
   slackGitHubBinding,
   slackMetabaseBinding,
   loadGlobalSettings,
-  MissingGlobalSettingsError,
   pinGlobalSettings,
 } from "./settings/index.js";
 import { assertStateDirOutsideWorkspace, ensureDirExists } from "./file-guards.js";
 import {
   assertStateMigrated,
   envReport,
-  loadMikanEnv,
   noPlatformsMessage,
   platformIsActive,
   readEnv,
@@ -74,9 +72,9 @@ import { defaultModelsJsonPath, MikanModels } from "./harness/models.js";
 import { RunEventHub } from "./harness/run-events.js";
 import { doctor } from "./cli/doctor.js";
 import { packageVersion } from "./package-version.js";
-import { SandboxError } from "./sandbox/utils.js";
 import { validateSandbox } from "./sandbox/registry.js";
-import { helpText, resolveBoot } from "./cli/boot.js";
+import { helpText } from "./cli/boot.js";
+import { handleStartupError, plan, startup } from "./cli/startup.js";
 import { onboardInstallation } from "./cli/onboard.js";
 import { ensureSecureStateDir, pinWorkspaceFiles } from "./cli/state-files.js";
 import { bindOwnedFiles } from "./infrastructure/owned-files.js";
@@ -124,20 +122,6 @@ import { createConversationRuntime, publicFileReceipt } from "./runtime/conversa
 import { captureError, shutdownObservability } from "./observability/index.js";
 import { errorMessage, rejectionReasons } from "./unknown-values.js";
 
-function startup<T>(run: () => T): T {
-  try {
-    return run();
-  } catch (error) {
-    handleStartupError(error);
-  }
-}
-
-const plan = startup(() => {
-  const resolved = resolveBoot();
-  if (resolved.mode === "run" && resolved.envFile) loadMikanEnv(resolved.envFile);
-  return resolved;
-});
-
 const SLACK_APP_TOKEN = readEnv("SLACK_APP_TOKEN");
 const SLACK_BOT_TOKEN = readEnv("SLACK_BOT_TOKEN");
 const TELEGRAM_BOT_TOKEN = readEnv("TELEGRAM_BOT_TOKEN");
@@ -150,26 +134,6 @@ const LINK_BASE_URL = resolveLinkBaseUrl();
 const LINK_PORT_RAW = readEnv("LINK_PORT");
 const LINK_PORT = LINK_PORT_RAW ? parseInt(LINK_PORT_RAW, 10) : LINK_BASE_URL ? 8181 : undefined;
 const portalBaseUrl = LINK_BASE_URL || (LINK_PORT ? `http://localhost:${LINK_PORT}` : undefined);
-
-function handleStartupError(error: unknown): never {
-  if (error instanceof SandboxError) {
-    for (const line of error.formatForCli()) {
-      console.error(line);
-    }
-    process.exit(1);
-  }
-  if (error instanceof MissingGlobalSettingsError) {
-    console.error(`Missing global settings: ${error.settingsPath}`);
-    console.error("");
-    console.error("Run onboarding to create it:");
-    console.error(`  mikan onboard`);
-    console.error("");
-    console.error("Then review the generated settings.json and start mikan again.");
-    process.exit(1);
-  }
-  console.error(error instanceof Error ? `Error: ${error.message}` : String(error));
-  process.exit(1);
-}
 
 if (plan.mode === "doctor") {
   console.log(doctor(plan.stateDir));

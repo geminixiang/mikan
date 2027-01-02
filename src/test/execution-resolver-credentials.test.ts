@@ -1,5 +1,13 @@
 import { withAdmittedProjection } from "./fixtures/admitted-projection.js";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -70,6 +78,16 @@ describe("ActorExecutionResolver gives no run any credential", () => {
       );
     },
   );
+
+  test("startup does not scrub through a linked credential directory", () => {
+    const workspace = join(stateDir, "workspace");
+    const office = join(workspace, "office");
+    mkdirSync(office);
+    writeFileSync(join(office, "keep"), "synthetic");
+    symlinkSync(workspace, join(stateDir, "run-credentials"));
+    expect(() => scrubRunCredentials(stateDir)).toThrow(/symbolic link/);
+    expect(readdirSync(office)).toEqual(["keep"]);
+  });
 
   test("startup still scrubs credential files staged by an earlier version", () => {
     const staged = join(stateDir, "run-credentials", "slack-d1-abc", "run-1");

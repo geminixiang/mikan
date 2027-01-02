@@ -1,5 +1,9 @@
 import { describe, expect, test, vi } from "vitest";
-import { createProcessShutdownHandler, runShutdownSteps } from "../cli/process-lifecycle.js";
+import {
+  createProcessShutdownHandler,
+  drainConversationWork,
+  runShutdownSteps,
+} from "../cli/process-lifecycle.js";
 
 function createDeferred(): { promise: Promise<void>; resolve: () => void } {
   let resolve!: () => void;
@@ -23,6 +27,22 @@ function createOptions(
     exit: vi.fn(),
   };
 }
+
+test("intake and runtime share the five-minute drain budget", async () => {
+  vi.useFakeTimers();
+  try {
+    const intake = createDeferred();
+    const shutdown = vi.fn(async () => {});
+    const draining = drainConversationWork(intake.promise, { shutdown });
+    await vi.advanceTimersByTimeAsync(120_000);
+    intake.resolve();
+    await draining;
+    expect(shutdown).toHaveBeenCalledWith(180_000);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 describe("runShutdownSteps", () => {
   test("continues through later phases and reports every failure", async () => {

@@ -66,6 +66,24 @@ describe("OfficeDesktop", () => {
     expect(execFile).not.toHaveBeenCalled();
   });
 
+  test("connect does not spawn a stream if the computer has begun shutting down", () => {
+    const { office, containers, spawn } = desktop();
+    containers.retain.mockImplementation(() => {
+      throw Error("not running");
+    });
+    expect(() => office.connect("office")).toThrow("not running");
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
+  test("connect releases the computer if spawning the stream throws", () => {
+    const { office, spawn, release } = desktop();
+    spawn.mockImplementation(() => {
+      throw Error("spawn failed");
+    });
+    expect(() => office.connect("office")).toThrow("spawn failed");
+    expect(release).toHaveBeenCalledOnce();
+  });
+
   test("connect streams through engine exec and retains the container until it closes", () => {
     const { office, containers, release, spawn, child } = desktop();
 

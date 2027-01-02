@@ -4,11 +4,15 @@ import {
   fstatSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
   readdirSync,
   realpathSync,
+  renameSync,
+  rmdirSync,
   rmSync,
   statSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { join, resolve } from "node:path";
@@ -298,7 +302,7 @@ import type { IncomingAttachment } from "./types.js";
 
 const REGISTRY_VERSION = 1;
 import { REGISTRY_FILENAME } from "./registry-file.js";
-const REGISTRY_LOCK_FILENAME = ".office-registry.lock";
+export const REGISTRY_LOCK_FILENAME = ".office-registry.lock";
 const REGISTRY_LOCK_RETRY_MS = 25;
 const REGISTRY_LOCK_TIMEOUT_MS = 5_000;
 const REGISTRY_LOCK_STALE_MS = 60_000;
@@ -508,66 +512,84 @@ function registryRoot(stateDir: string): string {
   return root;
 }
 
-function claimRegistryLock(lockPath: string, token: string): void {
-  mkdirSync(lockPath, { mode: 0o700 });
+function lockOccupied(error: unknown) {
+  const code = errorCode(error);
+  return code === "EEXIST" || code === "ENOTEMPTY";
+}
+
+function publishRegistryLock(staged: string, lockPath: string): boolean {
+  if (lstatSync(lockPath, { throwIfNoEntry: false })) return false;
   try {
-    writeFileSync(join(lockPath, "owner"), `${token}\n`, { mode: 0o600 });
+    renameSync(staged, lockPath);
+    return true;
   } catch (error) {
-    rmSync(lockPath, { recursive: true, force: true });
+    if (lockOccupied(error)) return false;
     throw error;
   }
 }
 
 function acquireRegistryLease(lockPath: string, timeoutMs: number): () => void {
   const deadline = Date.now() + timeoutMs;
-  const token = `${process.pid}:${randomBytes(8).toString("hex")}`;
-  for (;;) {
-    try {
-      claimRegistryLock(lockPath, token);
-      return () => releaseRegistryLease(lockPath, token);
-    } catch (error) {
-      if (errorCode(error) !== "EEXIST") throw error;
-      if (registryLockIsStale(lockPath)) {
-        rmSync(lockPath, { recursive: true, force: true });
-        continue;
-      }
+  const token = `${process.pid}:${randomBytes(8).toString("hex")}\n`;
+  const staged = mkdtempSync(`${lockPath}.`);
+  const owner = join(staged, "owner");
+  try {
+    writeFileSync(owner, token, { mode: 0o600, flag: "wx" });
+    while (!publishRegistryLock(staged, lockPath)) {
+      if (removeRegistryLock(lockPath)) continue;
       if (Date.now() >= deadline)
-        throw new Error(`Timed out acquiring office registry lock: ${lockPath}`, { cause: error });
+        throw new Error(`Timed out acquiring office registry lock: ${lockPath}`);
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, REGISTRY_LOCK_RETRY_MS);
     }
-  }
-}
-
-function releaseRegistryLease(lockPath: string, token: string): void {
-  try {
-    if (readFileSync(join(lockPath, "owner"), "utf8").trim() === token) {
-      rmSync(lockPath, { recursive: true, force: true });
-    }
   } catch (error) {
-    if (errorCode(error) !== "ENOENT") throw error;
+    rmSync(owner, { force: true });
+    rmdirSync(staged);
+    throw error;
+  }
+  return () => removeRegistryLock(lockPath, token);
+}
+
+function registryOwnerDead(owner: string): boolean {
+  if (!/^[1-9]\d*:(?:[0-9a-f]{16}\n|[0-9a-f]{0,16})$/.test(owner)) return false;
+  const pid = Number(owner.split(":", 1)[0]);
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (error) {
+    return errorCode(error) === "ESRCH";
   }
 }
 
-function registryLockIsStale(lockPath: string): boolean {
-  let ownerDead: boolean | undefined;
+function removeRegistryLock(lockPath: string, token?: string): boolean {
+  const unsafe = () => new Error(`Unexpected office registry lock contents: ${lockPath}`);
   try {
-    const owner = readFileSync(join(lockPath, "owner"), "utf8").trim();
-    const pid = Number(owner.split(":", 1)[0]);
-    if (Number.isInteger(pid) && pid > 0) {
-      ownerDead = true;
-      try {
-        process.kill(pid, 0);
-        ownerDead = false;
-      } catch (error) {
-        if (errorCode(error) === "EPERM") ownerDead = false;
+    return disk.withDirectory(lockPath, (fd, stat) => {
+      const dir = disk.descriptorDirectory(fd);
+      if (!disk.safeStateDirectory(stat) || readdirSync(dir).some((name) => name !== "owner"))
+        throw unsafe();
+      const path = join(dir, "owner");
+      const owner = disk.withReaderIfPresent(path, (reader) => {
+        const info = fstatSync(reader);
+        if (!disk.safeStateFile(info) || info.size > 32) throw unsafe();
+        return readFileSync(reader, "utf8");
+      });
+      if (token !== undefined) {
+        if (owner !== token) throw unsafe();
+      } else if (owner) {
+        if (!registryOwnerDead(owner)) return false;
+      } else if (Date.now() - Number(stat.mtimeMs) < REGISTRY_LOCK_STALE_MS) return false;
+      if (!disk.sameInode(stat, lstatSync(lockPath, { bigint: true }))) {
+        if (token === undefined) return false;
+        throw unsafe();
       }
-    }
-  } catch {}
-  try {
-    const oldEnough = Date.now() - statSync(lockPath).mtimeMs >= REGISTRY_LOCK_STALE_MS;
-    return ownerDead ?? oldEnough;
-  } catch {
-    return false;
+      if (owner !== undefined) unlinkSync(path);
+      rmdirSync(lockPath);
+      return true;
+    });
+  } catch (error) {
+    if (token === undefined && errorCode(error) === "ENOENT") return true;
+    if (token === undefined && lockOccupied(error)) return false;
+    throw error;
   }
 }
 

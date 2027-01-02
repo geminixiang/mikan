@@ -173,18 +173,13 @@ export async function runLocalOfficeCommand(
   argv: string[],
   token: string | undefined,
 ) {
+  using pins = new DisposableStack();
   const code = await runOfficeCommand(argv, operatorOffices(stateDir, pinOperatorInstallation), {
     token,
     open: () => {
       const files = pinRegistryFiles(stateDir);
-      const operator = openGithubOperator(stateDir, pinOperatorInstallation, files.files);
-      return {
-        ...operator,
-        close() {
-          operator.close();
-          files.close();
-        },
-      };
+      pins.defer(files.close);
+      return openGithubOperator(stateDir, pinOperatorInstallation, files.files);
     },
   });
   await new Promise<void>((resolve, reject) => {

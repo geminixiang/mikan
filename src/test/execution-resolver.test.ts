@@ -164,26 +164,34 @@ describe("ActorExecutionResolver", () => {
     expect(JSON.stringify(decision.projection)).not.toContain(workspaceDir);
   });
 
-  test("rejects path-bearing conversation ids before reading or creating directories", () => {
+  test("path-bearing ids cannot be addresses or reuse an admitted projection", async () => {
     createGlobalSettingsFile(settingsStore(stateDir));
     const resolver = new ActorExecutionResolver(undefined);
 
-    for (const conversationId of [
-      "",
-      ".",
-      "..",
-      "../events",
-      "/tmp/escape",
-      "nested/id",
-      "nested\\id",
-    ]) {
-      expect(() =>
-        resolver.resolve({
-          userId: "U123",
-          address: createOfficeAddress("slack", conversationId),
-        }),
-      ).toThrow(/Conversation id|Unsupported platform/);
-    }
+    await withAdmittedProjection(
+      workspace(),
+      createOfficeAddress("slack", "C123"),
+      async (projection) => {
+        for (const conversationId of [
+          "",
+          ".",
+          "..",
+          "../events",
+          "/tmp/escape",
+          "nested/id",
+          "nested\\id",
+        ]) {
+          expect(() => createOfficeAddress("slack", conversationId)).toThrow(/Conversation id/);
+          await expect(
+            resolver.resolve({
+              userId: "U123",
+              address: { platform: "slack", conversationId },
+              projection,
+            }),
+          ).rejects.toThrow("Foreign office projection");
+        }
+      },
+    );
   });
 
   test("materializes the conversation office directory on resolve", async () => {

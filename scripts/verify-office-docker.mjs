@@ -55,7 +55,7 @@ try {
   assert.equal(runOffice('test "$(cat /workspace/office-a/own.txt)" = office-a; echo ok'), "ok");
   assert.equal(
     runOffice(
-      "test ! -e /workspace/office-b && test ! -e /workspace/MEMORY.md && test ! -e /workspace/events; echo isolated",
+      "test ! -e /workspace/office-b; test ! -e /workspace/MEMORY.md; test ! -e /workspace/events; echo isolated",
     ),
     "isolated",
   );
@@ -80,9 +80,7 @@ try {
 
   assert.equal(lstatSync(relativeLeak).isSymbolicLink(), true);
 
-  const network = runOffice(
-    "if command -v wget >/dev/null 2>&1; then wget -q -T 10 -O /dev/null https://example.com; fi; echo outbound",
-  );
+  const network = runOffice("wget -q -T 10 -O /dev/null https://example.com; echo outbound");
   assert.equal(network, "outbound");
 
   console.log("PASS: isolated office cannot see sibling/shared roots");

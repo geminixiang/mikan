@@ -20,7 +20,8 @@ import {
   loadMikanEnv,
   pinOperatorInstallation,
 } from "../env-manifest.js";
-import { operatorInstallation } from "../office/operator-view.js";
+import * as operatorView from "../office/operator-view.js";
+import * as globalSettings from "../settings/index.js";
 import * as prompts from "@clack/prompts";
 import {
   onboardInstallation,
@@ -58,7 +59,7 @@ async function runOnboardWizard(
   paths?: { envFilePath: string },
   deps?: { slackApps: SlackAppApi },
 ) {
-  const root = operatorInstallation(dir, pinOperatorInstallation);
+  const root = operatorView.operatorInstallation(dir, pinOperatorInstallation);
   try {
     return await onboard(settingsStore(dir), root.inspectSettings, io, paths, deps);
   } finally {
@@ -124,6 +125,33 @@ describe("renderEnvFile", () => {
     expect(renderEnvFile(undefined, { A: "1", B: "2" })).toBe("A=1\nB=2\n");
   });
 
+  test("updating duplicate assignments replaces the effective value", () => {
+    const state = join(dir, ".mikan");
+    mkdirSync(state);
+    const file = join(state, "mikan.env");
+    const next = renderEnvFile(
+      "A=first\nKEEP=other\nQUOTE='\n A = stale\nSLACK_BOT_TOKEN = old\nexport SLACK_BOT_TOKEN=ignored\n",
+      { A: "new # value", SLACK_BOT_TOKEN: "new", B: '"foo"' },
+    );
+    writeFileSync(file, next);
+    const env = {};
+    loadMikanEnv(file, env);
+    expect(env).toMatchObject({
+      A: "new # value",
+      KEEP: "other",
+      QUOTE: "'",
+      SLACK_BOT_TOKEN: "new",
+      B: '"foo"',
+    });
+    expect(next).not.toContain("stale");
+    const pm2 = execFileSync(
+      process.execPath,
+      ["-p", 'JSON.stringify(require("./deploy/pm2/ecosystem.config.cjs").apps[0].env)'],
+      { env: { HOME: dir }, encoding: "utf8" },
+    );
+    expect(JSON.parse(pm2)).toEqual(env);
+  });
+
   test("updates existing keys in place and keeps unrelated lines", () => {
     const existing = "# comment\nA=old\nKEEP=x\n";
     expect(renderEnvFile(existing, { A: "new", C: "3" })).toBe("# comment\nA=new\nKEEP=x\nC=3\n");
@@ -147,15 +175,36 @@ describe("first installation", () => {
     };
   });
 
-  test.each([".onboarding.lock/team", "migrations.json", "settings.json/sub", "mikan.env"])(
-    "rejects a workspace colliding with %s before creating any state",
-    async (path) => {
-      const state = join(dir, ".mikan");
-      expect(await onboardInstallation(state, join(state, path))).toBe(1);
-      expect(existsSync(state)).toBe(false);
-      expect(await onboardInstallation(state, join(state, "workspace"))).toBe(0);
-    },
-  );
+  test("a failed settings pin releases the installation and onboarding lock", async () => {
+    const state = join(dir, ".mikan");
+    const workspace = join(dir, "work");
+    const close = vi.fn();
+    vi.spyOn(operatorView, "operatorInstallation").mockReturnValueOnce({ close });
+    vi.spyOn(globalSettings, "pinGlobalSettings").mockImplementationOnce(() => {
+      throw new Error("unavailable");
+    });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(await onboardInstallation(state, workspace)).toBe(1);
+    expect(close).toHaveBeenCalledOnce();
+    expect(await onboardInstallation(state, workspace)).toBe(0);
+  });
+
+  test.each([
+    ".onboarding.lock/team",
+    "migrations.json",
+    "settings.json/sub",
+    "mikan.env",
+    "slack.json",
+    "slack-config-token.json",
+    "run-credentials/work",
+    ".office-registry.lock",
+    "slack-blockkit",
+  ])("rejects a workspace colliding with %s before creating any state", async (path) => {
+    const state = join(dir, ".mikan");
+    expect(await onboardInstallation(state, join(state, path))).toBe(1);
+    expect(existsSync(state)).toBe(false);
+    expect(await onboardInstallation(state, join(state, "workspace"))).toBe(0);
+  });
   test.each([
     ".MIKAN/settings.json",
     ".mikan/ſettings.json",
@@ -167,6 +216,16 @@ describe("first installation", () => {
     expect(existsSync(state)).toBe(false);
     expect(existsSync(join(dir, path))).toBe(false);
   });
+  test("cancelling the first prompt leaves an external workspace ready to retry", async () => {
+    const state = join(dir, ".mikan");
+    const workspace = join(dir, "work");
+    vi.mocked(prompts.select).mockResolvedValueOnce(prompts.CANCEL_SYMBOL);
+    expect(await onboardInstallation(state, workspace)).toBe(1);
+    expect(existsSync(join(state, "settings.json"))).toBe(false);
+    expect(await onboardInstallation(state, workspace)).toBe(0);
+    assertStateMigrated(state, workspace, () => []).close();
+  });
+
   test.each(["workspace", "nested/workspace", "../external/workspace"])(
     "cancelling before save lets a first-time user retry and start with %s",
     async (path) => {
@@ -362,6 +421,21 @@ describe("runOnboardWizard", () => {
     expect(transcript).not.toContain("xapp-123");
   });
 
+  test("requires a usable first model", async () => {
+    const io = scriptedIo(["2", "chat", "3", "", "http://localhost:8080/v1", "", ", ,", "m1", "1"]);
+    expect(await runOnboardWizard(dir, io)).toBe(0);
+    expect(JSON.parse(readFileSync(join(dir, "settings.json"), "utf8")).llm.model).toBe("m1");
+  });
+
+  test("a pasted line break cannot add a variable and literal quotes survive startup", async () => {
+    const io = scriptedIo(["2", "1", "1"]);
+    io.askSecret = scriptedIo(["bad\nOTHER=added", "good", "'example'"]).askSecret;
+    expect(await runOnboardWizard(dir, io)).toBe(0);
+    const env = {};
+    loadMikanEnv(join(dir, "mikan.env"), env);
+    expect(env).toEqual({ TELEGRAM_BOT_TOKEN: "good", ANTHROPIC_API_KEY: "'example'" });
+  });
+
   test("custom endpoint writes models.json and points settings at it", async () => {
     const envFile = join(dir, "mikan.env");
     const modelsFile = join(dir, "models.json");
@@ -436,7 +510,16 @@ describe("runOnboardWizard", () => {
 
   test("github adapter asks the agent token, webhook secret, and repositories", async () => {
     const envFile = join(dir, "mikan.env");
-    const io = scriptedIo(["4", "github_pat_x", "hush", "acme/*, tools/cli", "2", "sk-oai", "1"]);
+    const io = scriptedIo([
+      "4",
+      "github_pat_x",
+      "hush",
+      ", ,",
+      "acme/*, tools/cli",
+      "2",
+      "sk-oai",
+      "1",
+    ]);
     const code = await runOnboardWizard(dir, io, { envFilePath: envFile });
     expect(code).toBe(0);
     const envContent = readFileSync(envFile, "utf-8");

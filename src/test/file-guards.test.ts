@@ -348,7 +348,49 @@ describe("assertStateDirOutsideWorkspace", () => {
     expect(() => assertStateDirOutsideWorkspace("/work", "/work")).toThrow();
   });
 
-  test("containment is lexical and slash-aware", () => {
+  test("the filesystem root contains every state directory", () => {
+    expect(() => assertStateDirOutsideWorkspace("/work/.mikan", "/")).toThrow(/must not be inside/);
+  });
+
+  test("resolves aliases of existing parents even before state exists", () => {
+    const dir = mkdtempSync(join(tmpdir(), "mikan-alias-"));
+    try {
+      const alias = join(dir, "alias");
+      symlinkSync(dir, alias);
+      const state = join(dir, "future", "state");
+      expect(() => assertStateDirOutsideWorkspace(state, join(alias, "future"))).toThrow(
+        /must not be inside/,
+      );
+      expect(() =>
+        assertStateDirOutsideWorkspace(join(alias, "future", "state"), join(dir, "future")),
+      ).toThrow(/must not be inside/);
+      expect(() => assertStateDirOutsideWorkspace(state, join(alias, "other"))).not.toThrow();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("uses the actual filesystem for case aliases of existing parents", () => {
+    const dir = mkdtempSync(join(tmpdir(), "mikan-case-"));
+    try {
+      const state = join(dir, "Project", ".mikan");
+      expect(() => assertStateDirOutsideWorkspace(state, join(dir, "PROJECT"))).toThrow(
+        /must not be inside/,
+      );
+      mkdirSync(state, { recursive: true });
+      const alias = join(dir, "PROJECT");
+      const check = () => assertStateDirOutsideWorkspace(state, alias);
+      if (existsSync(alias)) expect(check).toThrow(/must not be inside/);
+      else {
+        mkdirSync(alias);
+        expect(check).not.toThrow();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("containment respects path boundaries", () => {
     expect(() => assertStateDirOutsideWorkspace("/work-state", "/work")).not.toThrow();
     expect(() => assertStateDirOutsideWorkspace("/elsewhere", "/work")).not.toThrow();
   });

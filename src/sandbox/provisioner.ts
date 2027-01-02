@@ -21,6 +21,7 @@ type DriftReason = "binds" | "mount-content" | "network" | "image";
 
 interface ContainerState {
   running: boolean;
+  retired?: boolean;
   lastUsed: number;
 }
 
@@ -194,7 +195,12 @@ export class DockerContainerManager {
       throw err;
     }
 
-    this.state.set(containerKey, { running: true, lastUsed: Date.now() });
+    const state = {
+      running: true,
+      lastUsed: Date.now(),
+      retired: this.state.get(containerKey)?.retired ?? false,
+    };
+    this.state.set(containerKey, state);
     await this.applyResourceLimits(containerKey);
     if (!oci.isInstanceId(id)) throw Error("Missing provisioned container ID");
     await this.attachGithub(containerKey, id, options);
@@ -205,6 +211,7 @@ export class DockerContainerManager {
         `Personal package reads are unavailable in ${containerKey}; other work continues`,
       );
     }
+    state.retired = false;
     return id;
   }
 
@@ -249,10 +256,13 @@ export class DockerContainerManager {
   }
 
   isRunning(containerKey: string): boolean {
-    return this.state.get(containerKey)?.running === true;
+    const state = this.state.get(containerKey);
+    return state?.running === true && !state.retired;
   }
 
   retain(containerKey: string): () => void {
+    if (this.state.get(containerKey)?.retired)
+      throw Error("Conversation computer retired; provision it again");
     this.retained.set(containerKey, (this.retained.get(containerKey) ?? 0) + 1);
     let released = false;
     return () => {
@@ -272,51 +282,56 @@ export class DockerContainerManager {
   }
 
   stop(containerKey: string): Promise<void> {
-    return this.serialize(containerKey, () => this.stopInner(containerKey));
-  }
-
-  private async stopInner(containerKey: string): Promise<void> {
-    if (isSnapshotKey(containerKey)) return this.removeInner(containerKey);
-    this.gar?.retire(containerKey);
-    await this.github?.retire(containerKey);
-    const containerName = DockerContainerManager.containerName(containerKey);
-    const snapshot = await this.inspectContainer(containerKey);
-    if (!snapshot) return;
-    try {
-      await this.run(["stop", snapshot.id]);
-      this.state.set(containerKey, { running: false, lastUsed: Date.now() });
-      this.overrideLimits.delete(containerKey);
-      log.logInfo(`Container ${containerName} stopped (idle)`);
-    } catch (err) {
-      log.logWarning(`Failed to stop container ${containerName}`, errorMessage(err));
-    }
+    return this.serialize(containerKey, () => this.shutdown(containerKey, "stop"));
   }
 
   remove(containerKey: string): Promise<void> {
-    return this.serialize(containerKey, () => this.removeInner(containerKey));
+    return this.serialize(containerKey, () => this.shutdown(containerKey, "remove"));
   }
 
-  private async removeInner(containerKey: string): Promise<void> {
-    this.gar?.retire(containerKey);
-    await this.github?.retire(containerKey);
-    const containerName = DockerContainerManager.containerName(containerKey);
-    const snapshot = await this.inspectContainer(containerKey);
-    if (snapshot) await this.removeInstance(snapshot.id, containerName);
-    await this.bridges.remove(containerKey);
-    this.state.delete(containerKey);
-    this.overrideLimits.delete(containerKey);
+  private async shutdown(key: string, action: "stop" | "remove", stillIdle?: () => boolean) {
+    if (stillIdle && !stillIdle()) return;
+    const inspected = stillIdle
+      ? await this.inspectContainer(key).catch((error: unknown) => ({ error }))
+      : undefined;
+    if (stillIdle && !stillIdle()) return;
+    const state = this.state.get(key);
+    if (state) state.retired = true;
+    this.gar?.retire(key);
+    await this.github?.retire(key);
+    if (inspected && "error" in inspected) throw inspected.error;
+    const snapshot = stillIdle ? inspected : await this.inspectContainer(key);
+    const name = DockerContainerManager.containerName(key);
+    if (action === "remove" || isSnapshotKey(key)) {
+      if (snapshot) await this.removeInstance(snapshot.id, name);
+      await this.bridges.remove(key);
+      this.state.delete(key);
+      this.overrideLimits.delete(key);
+      return;
+    }
+    if (!snapshot) return;
+    try {
+      await this.run(["stop", snapshot.id]);
+      this.state.set(key, { running: false, lastUsed: Date.now() });
+      this.overrideLimits.delete(key);
+      log.logInfo(`Container ${name} stopped (idle)`);
+    } catch (err) {
+      log.logWarning(`Failed to stop container ${name}`, errorMessage(err));
+    }
   }
 
   async stopIdle(maxIdleMs: number): Promise<void> {
     const now = Date.now();
-    const toStop: string[] = [];
-    for (const [containerKey, containerState] of this.state) {
-      if (this.retained.has(containerKey)) continue;
-      if (containerState.running && now - containerState.lastUsed > maxIdleMs) {
-        toStop.push(containerKey);
-      }
+    const stops: Promise<void>[] = [];
+    for (const [key, state] of this.state) {
+      const stillIdle = () =>
+        this.state.get(key) === state &&
+        state.running &&
+        !this.retained.has(key) &&
+        now - state.lastUsed > maxIdleMs;
+      if (stillIdle()) stops.push(this.serialize(key, () => this.shutdown(key, "stop", stillIdle)));
     }
-    await Promise.all(toStop.map((containerKey) => this.stop(containerKey)));
+    await Promise.all(stops);
   }
 
   async reconcile(workspaceRoot: string): Promise<void> {

@@ -81,6 +81,7 @@ export async function drainConversationWork(
   intakeStop: Promise<void>,
   runtime: Pick<ConversationRuntime, "shutdown">,
 ): Promise<void> {
+  const deadline = performance.now() + CONVERSATION_DRAIN_TIMEOUT_MS;
   const drain = Promise.allSettled([intakeStop]);
   let timeout: NodeJS.Timeout | undefined;
   const intake = await Promise.race([
@@ -91,7 +92,7 @@ export async function drainConversationWork(
   ]);
   clearTimeout(timeout);
   const result = await Promise.allSettled([
-    runtime.shutdown(intake ? CONVERSATION_DRAIN_TIMEOUT_MS : 0),
+    runtime.shutdown(intake ? Math.max(0, Math.ceil(deadline - performance.now())) : 0),
   ]);
   const failures = intake
     ? rejectionReasons(intake)

@@ -125,6 +125,7 @@ export function instanceTransport(
         if (ended) return;
         ended = true;
         clearTimeout(timer);
+        lease?.removeEventListener("abort", end);
         child.stdin.destroy();
         child.kill();
         refuse(Error("Sandbox helper connection closed"));
@@ -132,6 +133,7 @@ export function instanceTransport(
       };
       const timer = setTimeout(end, 10000);
       timer.unref();
+      lease?.addEventListener("abort", end, { once: true });
       child.on("error", end);
       child.on("close", end);
       child.stdin.on("error", end);
@@ -140,6 +142,7 @@ export function instanceTransport(
         try {
           if (handshake.receive(chunk)) {
             clearTimeout(timer);
+            lease?.removeEventListener("abort", end);
             confirm();
           }
         } catch {
