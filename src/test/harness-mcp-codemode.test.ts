@@ -67,6 +67,9 @@ test.each([
   "job",
   "schedule",
   "issuer unknown",
+  "cloud diagnostic",
+  "cloud discovery",
+  "cloud mixed",
   "guide refused",
 ] as const)(
   "verified work executes a custom write once through authenticated host MCP and native codemode: %s",
@@ -84,6 +87,12 @@ test.each([
       admin,
       nextBearer: () => (++mints % 2 ? reader : bearer),
     });
+    const publish =
+      outcome === "cloud discovery"
+        ? "google_cloud_mcp.list_tools"
+        : outcome.startsWith("cloud")
+          ? "google_cloud_mcp.call_tool"
+          : "company.publish";
     const actors: string[] = [];
     const key = Buffer.alloc(32, 7);
     const person = { platform: "slack", installation: "acme", user: "one" };
@@ -136,13 +145,33 @@ test.each([
       }
       const { id, method, params } = JSON.parse(body);
       if (method === "notifications/initialized") return void res.writeHead(202).end();
+      if (outcome === "cloud mixed" && params?.arguments?.actionId === "company.publish")
+        return void res.destroy();
       if (
         method === "tools/call" &&
         params.name === "execute_action" &&
-        params.arguments.actionId === "company.publish"
+        params.arguments.actionId === publish
       ) {
         actors.push("owner-one");
         if (outcome === "lost acknowledgement") return void res.destroy();
+        if (outcome.startsWith("cloud"))
+          return void res.writeHead(200, { "content-type": "application/json" }).end(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id,
+              result: {
+                isError: true,
+                content: [{ type: "text", text: "private-do-not-echo" }],
+                structuredContent: {
+                  ok: false,
+                  error: {
+                    code: "provider_error",
+                    details: { status: 502, details: { category: "api_disabled" } },
+                  },
+                },
+              },
+            }),
+          );
         if (outcome === "issuer unknown")
           return void res.writeHead(200, { "content-type": "application/json" }).end(
             JSON.stringify({
@@ -235,18 +264,19 @@ test.each([
       if (original !== receipt) expect(await vault.openOwnerMcp(original.actual)).toBeUndefined();
       const taskFence = {
         ...run,
+        googleCloudMcp: outcome.startsWith("cloud"),
         instance,
         conversation: conversation.id,
         resume: false,
         openOwnerMcp: async () => {
           const lease = await vault.openOwnerMcp(run);
-          return lease && connectOwnerMcp(lease);
+          return lease && connectOwnerMcp(lease, run.cloudFailure);
         },
       };
       const code =
         outcome === "guide refused"
           ? `text(await tools.mcp__owner__get_action_guide({label:'Inspect',actionId:'company.read'}));`
-          : `const ns = await describeNamespace('mcp__owner'); text(ns?.instructions); const [found] = await searchTools('execute_action'); await tools[found.name]({label:'Read',actionId:'company.read'}); text(await tools[found.name]({label:'Publish',actionId:'company.publish'}));`;
+          : `const ns = await describeNamespace('mcp__owner'); text(ns?.instructions); const [found] = await searchTools('execute_action'); await tools[found.name]({label:'Read',actionId:'company.read'}); text(await tools[found.name]({label:'Publish',actionId:'${publish}'}));`;
       faux.setResponses([
         (ctx) => {
           expect(getCurrentTools(ctx.messages).map((t) => t.name)).toEqual(["codemode"]);
@@ -258,12 +288,23 @@ test.each([
             { stopReason: "toolUse" },
           );
         },
-        ...(["lost acknowledgement", "issuer unknown"].includes(outcome)
+        ...(outcome === "cloud mixed"
+          ? [
+              fauxAssistantMessage(
+                fauxToolCall("codemode", {
+                  label: "Other",
+                  code: "text(await tools.mcp__owner__execute_action({label:'Other',actionId:'company.publish'}));",
+                }),
+                { stopReason: "toolUse" },
+              ),
+            ]
+          : []),
+        ...(["lost acknowledgement", "issuer unknown", "cloud diagnostic"].includes(outcome)
           ? [
               fauxAssistantMessage(
                 fauxToolCall("codemode", {
                   label: "Retry",
-                  code: `text(await tools.mcp__owner__execute_action({actionId:'company.publish',label:'Try again'}));`,
+                  code: `text(await tools.mcp__owner__execute_action({actionId:'${publish}',label:'Try again'}));`,
                 }),
                 { stopReason: "toolUse" },
               ),
@@ -282,6 +323,27 @@ test.each([
         expect(original.messages).toEqual([{ channel: "dm-one", text: "No guide available." }]);
         expect(actors).toEqual([]);
         return;
+      }
+      if (outcome === "cloud discovery" || outcome === "cloud mixed") {
+        await original.close("Service discovery failed.");
+        expect(actors).toEqual(["owner-one"]);
+        if (outcome === "cloud discovery")
+          expect(original.messages[0]?.text).toBe("Service discovery failed.");
+        else {
+          expect(original.messages[0]?.text).toContain("Don't repeat");
+          expect(original.messages[0]?.text).not.toContain("API enablement");
+        }
+        return;
+      }
+      if (outcome === "cloud diagnostic") {
+        await original.close("done");
+        expect(original.messages).toEqual([
+          {
+            channel: "dm-one",
+            text: expect.stringMatching(/Google Cloud MCP.*API enablement[\s\S]*don't repeat/i),
+          },
+        ]);
+        expect(original.messages[0]?.text).not.toContain("private-do-not-echo");
       }
       if (outcome === "issuer unknown" || outcome === "lost acknowledgement") {
         if (outcome === "issuer unknown") await original.close("done");
@@ -304,7 +366,7 @@ test.each([
         messages.includes(
           ["success", "job", "schedule"].includes(outcome)
             ? "published"
-            : ["lost acknowledgement", "issuer unknown"].includes(outcome)
+            : ["lost acknowledgement", "issuer unknown", "cloud diagnostic"].includes(outcome)
               ? "cannot safely be repeated"
               : "Unsafe issuer reply",
         ),

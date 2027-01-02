@@ -158,6 +158,16 @@ const ownerDiscoveryTools = new Set([
   "mcp__owner__get_action_guide",
 ]);
 
+function ownerDiscovery(name: string, params: unknown, fence: TaskFence) {
+  if (ownerDiscoveryTools.has(name)) return true;
+  if (!fence.googleCloudMcp || name !== "mcp__owner__execute_action" || !isRecord(params))
+    return false;
+  return (
+    params.actionId === "google_cloud_mcp.list_servers" ||
+    params.actionId === "google_cloud_mcp.list_tools"
+  );
+}
+
 function ownerDispatchConfirmed(
   tool: string,
   result: Awaited<ReturnType<ToolRegistration["execute"]>>,
@@ -353,7 +363,7 @@ export class MikanAgentSession {
             !current()
           )
             throw new Error("Tool invocation is not owned by current work");
-          if (!ownerMcp || ownerDiscoveryTools.has(tool.name)) {
+          if (!ownerMcp || ownerDiscovery(tool.name, args[0], claim)) {
             const result = await tool.execute(...args);
             if (!claim.current() || !current())
               throw new Error("Work retired during tool dispatch");

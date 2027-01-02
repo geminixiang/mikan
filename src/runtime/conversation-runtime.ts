@@ -86,6 +86,7 @@ import {
   admittedEventSchedule,
   InterruptedReceiptExecution,
   mountLiveReceipts,
+  withCloudMcpLogin,
 } from "./live-receipts.js";
 import { SessionStore } from "../sessions/session-store.js";
 
@@ -441,7 +442,9 @@ class ConversationRuntimeImpl implements ConversationRuntime {
           actual.fileInputOnly || !this.options.openOwnerMcp
             ? undefined
             : () => this.options.openOwnerMcp!(actual),
-        personalTools,
+        personalTools: context?.googleCloudMcp
+          ? personalTools?.map(withCloudMcpLogin)
+          : personalTools,
         schedule: personalTools && admittedEventSchedule(actual),
         personalContext: context?.personalContext,
         googleCloudMcp: context?.googleCloudMcp,

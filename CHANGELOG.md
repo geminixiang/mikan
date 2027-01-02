@@ -13,6 +13,8 @@ change in a minor release.
 
 ### Fixed
 
+- Discover Google Cloud MCP tools in one session without refetching prior pages. Use `list_tools` with `server` and, optionally, an exact `tool` instead of the unreleased page cursor. Only eligible turns advertise the separate login. Cloud errors retain safe diagnostic hints without authorizing a retry. Upgrade the paired connector before enabling access.
+
 - Retry a cancelled first setup with the same workspace. Check existing pairs before prompting, keep custom workspace paths in startup instructions and PM2, and check for the local state directory before rotating a Slack configuration token.
 - In DMs, use the sole verified connection for GitHub, Workspace and Sentry when no name is supplied. Require a name for ambiguous or unsigned connections, including operator-provided defaults. Show numeric Sentry IDs for confirmation. An expired login no longer indefinitely blocks unrelated confirmed services.
 - Explain that the Google Cloud link is for Artifact Registry, not general `gcloud` access. Mark job completions as `[JOB]` in the model input and return public job results to the originating Telegram topic or Discord reply.

@@ -49,6 +49,12 @@ function upstream(accessToken: string) {
       return reply({
         tools: [tool, "new_tool"].map((name) => ({ name, inputSchema: { type: "object" } })),
       });
+    if (method === "tools/call" && params.arguments.filter === "invalid")
+      return reply({
+        isError: true,
+        content: [{ type: "text", text: "private-reason" }],
+        structuredContent: { error: { status: "INVALID_ARGUMENT", message: "private-detail" } },
+      });
     if (method === "tools/call") return reply({ content });
     throw Error("Unexpected Cloud MCP method");
   };
@@ -184,7 +190,8 @@ async function confirmedOwner() {
   await dm.loginSlash("one", command);
   const lease = await vault.openOwnerMcp(dm.actual);
   if (!lease) throw Error("No owner lease");
-  const client = await connectOwnerMcp(lease);
+  const diagnostic = vi.fn();
+  const client = await connectOwnerMcp(lease, diagnostic);
   onTestFinished(client.close);
   const [grant] = await oc.database.runtimeTokenStore.list();
   expect(grant.expectedAccounts).toEqual([
@@ -194,6 +201,7 @@ async function confirmedOwner() {
   if (!action) throw Error("No OC action");
   return {
     oc,
+    diagnostic,
     execute: (name: string, input: object) =>
       runTestTool(action, { label: "Cloud", actionId: `${service}.${name}`, input }),
     async forget() {
@@ -255,4 +263,13 @@ test("a registered job cannot reopen Cloud MCP or reuse its parent DM's action",
   await expect(execute("call_tool", { server, tool, arguments: args })).rejects.toThrow();
   expect(oc.calls).toEqual([]);
   expect(await oc.database.runtimeTokenStore.list()).toHaveLength(0);
+});
+
+test("only the classified tool failure reaches the Cloud diagnostic callback, with no replay", async () => {
+  const { oc, execute, diagnostic } = await confirmedOwner();
+  const result = await execute("call_tool", { server, tool, arguments: { filter: "invalid" } });
+  expect(result.structuredOutput).toMatchObject({ structuredContent: { ok: false } });
+  expect(JSON.stringify(result)).not.toMatch(/private-reason|private-detail/);
+  expect(diagnostic).toHaveBeenCalledExactlyOnceWith("invalid_arguments", expect.any(Number));
+  expect(oc.calls).toHaveLength(1);
 });

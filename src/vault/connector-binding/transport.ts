@@ -692,12 +692,19 @@ function publicDeployment(
   contracts: Awaited<ReturnType<typeof detectContracts>>,
 ) {
   const runTeamAction = teamActions(endpoint, journal);
-  async function localConfigs(signal: AbortSignal) {
-    const reply = await endpoint.admin("GET", "/api/oauth/configs", undefined, signal);
+  async function localConfigs(signal: AbortSignal, service?: string) {
+    let query = "";
+    if (service !== undefined) {
+      if (!validConnectorId(service)) throw Error("Invalid provider name");
+      query = `?service=${service}`;
+      if (service !== googleCloudService) query += "&view=status";
+    }
+    const reply = await endpoint.admin("GET", `/api/oauth/configs${query}`, undefined, signal);
     const configs = await json(reply, "OAuth services", signal);
     if (!Array.isArray(configs)) throw Error("Invalid OAuth services");
     return configs.flatMap((config: unknown) =>
       isRecord(config) &&
+      (service === undefined || config.service === service) &&
       config.configured === true &&
       isRecord(config.oauthSource) &&
       config.oauthSource.mode === "local" &&
@@ -712,13 +719,11 @@ function publicDeployment(
   }
   return Object.freeze({
     [deploymentBrand]: true as const,
-    async localOAuthServices(signal = AbortSignal.timeout(10000)) {
-      return (await localConfigs(signal)).map(({ service }) => service).toSorted();
+    async localOAuthServices(signal = AbortSignal.timeout(10000), service?: string) {
+      return (await localConfigs(signal, service)).map((config) => config.service).toSorted();
     },
     async garRoots(signal: AbortSignal) {
-      const configs = (await localConfigs(deadline(signal))).filter(
-        ({ service }) => service === googleCloudService,
-      );
+      const configs = await localConfigs(deadline(signal), googleCloudService);
       const value = schemaField(configs[0]?.extra, "garRepositories");
       if (configs.length !== 1 || typeof value !== "string" || value.includes(options.adminToken))
         return [];

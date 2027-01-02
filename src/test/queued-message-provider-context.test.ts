@@ -1469,7 +1469,7 @@ test.each(["unlinked", "linked", "recovery", "job"])(
           personalContext: (run, tools) =>
             cloudContext(run, journal, tools, {
               cloudDownloads: true,
-              cloudMcpConfigured: async () => false,
+              cloudMcpConfigured: async () => true,
               cloudAccount,
               loginState: (_, service) =>
                 service === "github" && done.mock.calls.length ? "linked" : "not linked",
@@ -1567,8 +1567,10 @@ test.each(["unlinked", "linked", "recovery", "job"])(
       expect(prompt).not.toContain("propose_install");
       expect(names).toContain("bash");
       expect.soft(prompt).not.toContain("For GitHub sign-in");
+      const login = tools.find((t) => t.name === "request_login");
+      expect(login?.description).not.toContain("google_cloud_mcp");
       expect
-        .soft(tools.find((t) => t.name === "request_login")?.parameters)
+        .soft(login?.parameters)
         .toMatchObject({ properties: { service: { const: "google_cloud" } } });
       expect
         .soft(cloudAccount)
@@ -1667,6 +1669,7 @@ test("Pi shows current Cloud capabilities before acting and limits lookup to the
   workspace.office(createOfficeAddress("slack", "D2")).ensure();
   let cloudReads = false;
   let cloudDownloads = true;
+  const cloudMcpConfigured = vi.fn(async () => true);
   const slack = await personalSlack();
   const journal = startTurnJournal(
     join(stateDir, "lookup.sqlite"),
@@ -1707,7 +1710,7 @@ test("Pi shows current Cloud capabilities before acting and limits lookup to the
       personalContext: (run, tools) =>
         cloudContext(run, journal, tools, {
           cloudDownloads,
-          cloudMcpConfigured: async () => true,
+          cloudMcpConfigured,
           cloudAccount,
           loginState: () => (linked && run.conversationId === "D1" ? "linked" : "not linked"),
         }),
@@ -1766,6 +1769,9 @@ test("Pi shows current Cloud capabilities before acting and limits lookup to the
   }
   try {
     const first = await beforeAction("100.1");
+    expect(first.request_login).toContain("google_cloud_mcp");
+    expect(first.request_login).toContain("google_cloud for Artifact Registry packages only");
+    expect(cloudMcpConfigured).toHaveBeenCalledOnce();
     expect(first.currentStatus).toContain("GitHub: not linked");
     expect([...slack.replies.values()]).toEqual(["OK"]);
     expect(first.currentStatus).toContain("no confirmed link");
@@ -1774,7 +1780,10 @@ test("Pi shows current Cloud capabilities before acting and limits lookup to the
     expect(first.currentStatus).toContain("After Google Cloud confirmation");
     expect(first.currentStatus).not.toContain("propose_install");
     linked = true;
+    cloudMcpConfigured.mockResolvedValueOnce(false);
     const legacy = await beforeAction("100.15");
+    expect(legacy.request_login).not.toContain("google_cloud_mcp");
+    expect(legacy.currentStatus).toContain("Google Cloud MCP: unavailable");
     expect(legacy.currentStatus).toContain("computer access needs confirmation");
     expect(legacy.currentStatus).toContain("service=google_cloud");
     computerReads = true;
@@ -1792,6 +1801,7 @@ test("Pi shows current Cloud capabilities before acting and limits lookup to the
     expect(second.currentStatus).toContain("gcloud");
     expect(second.currentStatus).toContain("list_connections");
     expect(second).not.toHaveProperty(tool);
+    expect(second.request_login).toContain("google_cloud_mcp");
     expect(second.request_login).not.toContain("google_cloud for gcloud");
     expect(second.currentStatus).toContain("Artifact Registry only");
     expect(second.currentStatus).toContain("uv and npm");

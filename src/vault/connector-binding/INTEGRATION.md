@@ -19,3 +19,7 @@ Keep the private mint journal with its matching state and issuer. Its random int
 ## Moving from 1.8
 
 The old runner generated a broad runtime token, persisted its Authorization header in conversation MCP settings and passed resolved settings to the host MCP session. Separate shared profiles, guest environment files, caches and copied or renamed entries may also have consumers. None proves personal ownership. Follow the manual [cutover and rollback procedure](../../content/docs/upgrade-2.0.0.md#3-retire-shared-access-and-review-settings) before enabling personal accounts. There is no automatic legacy retirement.
+
+Use the paired OC revision for single-pass Cloud discovery. The previous unreleased `list_tools` numeric cursor was a page offset, not a resumable Google cursor. The operator must drain sessions before upgrading OC and then Mikan. Omit that field and pass `server`, optionally with an exact `tool` or a `prefix`. Check `schemasOmitted` and `prefixes`; `list_servers` still supports its own cursor. Discovery is authenticated and may refresh credentials even when searching configured server names locally.
+
+For a single provider, `GET /api/oauth/configs?service=google_cloud_mcp&view=status` returns only matching readiness fields. The caller checks service identity even with an older OC that returns the entire array. Keep fresh verification before and after provider actions. Do not parallelize a post-call identity read with a delayed configuration check: it can return the previous subject before the configuration check finishes.

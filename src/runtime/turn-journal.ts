@@ -677,6 +677,11 @@ function mutationClaims({ sql, work, current, commit, fence }: BoundWorkState) {
     hasUnconfirmedDispatch() {
       return current() && (inheritedUncertainty || pending());
     },
+    onlyUnconfirmed(step: number) {
+      if (!current() || inheritedUncertainty) return false;
+      const rows = sql.all`SELECT step FROM effects WHERE work=${work} AND outcome IN ('claimed','unknown') LIMIT 2`;
+      return rows.length === 1 && rows[0]?.step === step;
+    },
     claimMutation(step: number, digest: string) {
       if (!Number.isSafeInteger(step) || step < 0 || !digest) return "refused";
       return commit("refused", () => {

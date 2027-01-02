@@ -283,6 +283,8 @@ describe("host conversation and access", () => {
     for (const action of ["list_servers", "list_tools", "call_tool"])
       expect(prompt).toContain(`google_cloud_mcp.${action}`);
     expect(prompt).toContain("exact server key");
+    expect(prompt).toContain("schemasOmitted");
+    expect(prompt).toContain("no cursor");
     expect(prompt).not.toContain("googleapis.com");
     expect(prompt).toContain("structuredContent.ok");
     expect(prompt).toContain("Do not reconnect for IAM denial");

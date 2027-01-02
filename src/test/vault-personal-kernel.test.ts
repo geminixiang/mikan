@@ -151,6 +151,7 @@ async function fixture(
   let appId = ownerA.id;
   const initialFamily = family;
   const configured = new Set([family]);
+  const configReads: string[] = [];
   let now = 100_000;
   let connectionStatus = "connected";
   let verified = true;
@@ -162,7 +163,8 @@ async function fixture(
     | undefined;
   const fetch: typeof globalThis.fetch = async (input, init) => {
     issuerRequests++;
-    const path = new URL(String(input)).pathname;
+    const url = new URL(String(input));
+    const path = url.pathname;
     if (init?.method === "DELETE" && path.startsWith("/api/runtime-tokens/"))
       tokenDeletes.push(path.slice("/api/runtime-tokens/".length));
     if (path === heldIssuer?.path) {
@@ -171,16 +173,23 @@ async function fixture(
     }
     if (disabled === "provider" && path === "/v1/providers/github/setup")
       return new Response(null, { status: 404 });
-    if (path === "/api/oauth/configs")
+    if (path === "/api/oauth/configs") {
+      configReads.push(url.search);
+      const statusOnly = url.searchParams.get("view") === "status";
       return Response.json(
-        [...configured].map((service) => ({
-          service,
-          configured: disabled !== "client",
-          missingFields: [],
-          extra: { garRepositories: gar.roots, garReadRepositories: npmRoot + "-read" },
-          oauthSource: { mode: "local" },
-        })),
+        [...configured]
+          .filter((id) => !statusOnly || id === url.searchParams.get("service"))
+          .map((service) => ({
+            service,
+            configured: disabled !== "client",
+            missingFields: [],
+            extra: statusOnly
+              ? undefined
+              : { garRepositories: gar.roots, garReadRepositories: npmRoot + "-read" },
+            oauthSource: { mode: "local" },
+          })),
       );
+    }
     if (path === "/openapi.json" && schemas === null) return new Response(null, { status: 404 });
     if (path === "/openapi.json")
       return Response.json({ paths: { ...githubGitSpec, ...cloudSpec }, components: { schemas } });
@@ -476,6 +485,7 @@ async function fixture(
       disabled = setting;
     },
     configured,
+    configReads,
     requestLogin: (candidate: object = work) => k.requestLogin(candidate, "github"),
     loginTool: (name = "request_github_login") => {
       const occurrence = {};
@@ -766,6 +776,27 @@ async function restorePriorConsent(
 const mcpService = "google_cloud_mcp";
 const cloudRisk = /cloud-platform.*read.*writ.*IAM.*cost/i;
 
+test("Cloud MCP checks only its local OAuth config on each side of an owner call", async () => {
+  const f = await fixture(undefined, undefined, undefined, mcpService);
+  f.configured.add("google_cloud");
+  const query = `?service=${mcpService}&view=status`;
+  await f.enroll();
+  expect(f.configReads.splice(0)).toEqual([query, query]);
+  expect(await f.currentPrompt()).toContain("Google Cloud MCP: linked");
+  expect(f.configReads.splice(0)).toEqual([query]);
+  const lease = await f.openMcp();
+  if (!lease) throw Error("Missing Cloud MCP lease");
+  expect(f.configReads.splice(0)).toEqual([query]);
+  const hold = f.holdReply();
+  const pending = lease.post(actionBody(undefined, mcpService + ".list_servers"));
+  await hold.submitted;
+  f.configured.delete(mcpService);
+  hold.release();
+  await expect(pending).rejects.toThrow("no longer verified");
+  expect(f.configReads).toEqual([query, query]);
+  expect(f.oc.dispatches).toEqual(["alice"]);
+});
+
 test("Cloud MCP requires fresh explicit Slack consent and pins the verified subject, alias and email", async () => {
   const f = await fixture(undefined, undefined, undefined, mcpService);
   const link = await f.enroll(false);
@@ -810,8 +841,11 @@ test("Cloud MCP warns on Slack and in the browser, and discards a reply after a 
   const hold = f.holdReply();
   const pending = lease.post(actionBody(undefined, mcpService + ".list_servers"));
   await hold.submitted;
-  f.accounts.get("account-a")!.providerAccountId = "changed";
+  const config = f.holdIssuer("/api/oauth/configs");
   hold.release();
+  await config.entered;
+  f.accounts.get("account-a")!.providerAccountId = "changed";
+  config.release();
   await expect(pending).rejects.toThrow("no longer verified");
   expect(f.oc.dispatches).toEqual(["alice"]);
 });
@@ -984,10 +1018,12 @@ test("only the verified Slack computer can open a confirmed GAR generation with 
   expect(f.notices.at(-1)).toContain("Cached packages may remain after you unlink");
   await f.confirm();
   expect(f.vault.garOwnerFor(f.work)).toBeUndefined();
+  f.configured.add(mcpService);
   const owner = f.garOwner()!;
   const signal = new AbortController().signal;
   const grant = (await owner.open(signal))!;
   expect(grant.roots).toEqual([npmRoot, pyRoot]);
+  expect(f.configReads).toEqual(["?service=google_cloud"]);
   for (const path of [
     npmRoot + "-read/pkg",
     npmRoot + "/../pkg",

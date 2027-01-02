@@ -377,6 +377,14 @@ export function cloudReadTools(
   ];
 }
 
+export function withCloudMcpLogin(tool: ToolRegistration): ToolRegistration {
+  if (tool.name !== "request_login") return tool;
+  return {
+    ...tool,
+    description: `${tool.description} For Google Cloud MCP use service=${cloudMcpService}, separate from Artifact Registry.`,
+  };
+}
+
 export async function cloudContext(
   run: ReceiptRun,
   journal: Journal,
@@ -501,6 +509,7 @@ interface ReceiptContext {
   recovered: boolean;
 }
 interface AdmittedReceipt extends ReceiptContext {
+  cloudHint?: { task: number; text: string };
   reply?: LiveDelivery["reply"];
   unconfirmed?: string;
   failureFallback?: string;
@@ -781,6 +790,11 @@ async function consumeReceipt(receipt: AdmittedReceipt) {
           : undefined,
       finalSuggestions: work.finalSuggestions,
       ...liveOutput,
+      cloudFailure(category: unknown, task: number) {
+        const text = cloudHints.get(category);
+        if (text && current() && receipt.directMessage && !recovered && owner.platform === "slack")
+          receipt.cloudHint = { task, text };
+      },
       unboundJobExitCode: work.unboundJobExitCode,
       fileInputOnly: work.anchor.fileInputOnly,
       attachBytes: work.attachBytes,
@@ -858,6 +872,30 @@ import { incompleteAttachmentNotice, startFailureNotice } from "./turn-start-err
 export class InterruptedReceiptExecution extends Error {}
 
 type ConnectedOutbox = ReturnType<Journal["connectOutbox"]>;
+const cloudHints = new Map<unknown, string>([
+  ["authentication", "Check the linked account."],
+  ["scope", "Check the OAuth scope."],
+  ["access", "Check IAM, OAuth scopes, organization policy and API enablement."],
+  ["iam", "Check IAM permissions for this resource."],
+  ["api_disabled", "Check API enablement and MCP availability in the consumer project."],
+  ["quota_project", "Check the quota project and serviceusage.services.use."],
+  ["billing", "Check billing in the consumer project."],
+  ["quota", "Check rate limits and quota."],
+  ["invalid_arguments", "Check the tool arguments against the current schema."],
+  ["not_found", "Check the endpoint, tool name and resource."],
+  ["input_required", "The tool requested additional input."],
+  ["tool_error", "Check the tool arguments and access."],
+  ["protocol", "Check MCP protocol support."],
+  ["interrupted", "The request was interrupted."],
+  ["invalid_output", "Check the result size and format."],
+  ["request_failed", "Check the configured server and service status."],
+]);
+function uncertainReply(receipt: AdmittedReceipt) {
+  return receipt.cloudHint && receipt.work.onlyUnconfirmed(receipt.cloudHint.task)
+    ? `Google Cloud MCP: ${receipt.cloudHint.text}\n\n${unconfirmedActionNotice}`
+    : unconfirmedActionNotice;
+}
+
 const unconfirmedActionNotice =
   "I couldn't confirm the outcome. Don't repeat the action yet. Look here for a completion notice or result, and check the affected service. If you're still unsure, ask an operator.";
 async function finishExecution(receipt: AdmittedReceipt) {
@@ -872,14 +910,14 @@ async function finishExecution(receipt: AdmittedReceipt) {
       work.settle(
         unconfirmed ??
           (work.hasUnconfirmedDispatch()
-            ? unconfirmedActionNotice
+            ? uncertainReply(receipt)
             : startFailureNotice(error, failureFallback)),
       )
     )
       await outbox.send(work.replyId, reply);
     throw error;
   }
-  if (work.hasUnconfirmedDispatch()) result = unconfirmed ?? unconfirmedActionNotice;
+  if (work.hasUnconfirmedDispatch()) result = unconfirmed ?? uncertainReply(receipt);
   else if (result !== undefined) await work.captureAnswer();
   else result = unconfirmed;
   if (work.settle(result) && result !== undefined) await outbox.send(work.replyId, reply);

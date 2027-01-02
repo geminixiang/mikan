@@ -169,6 +169,7 @@ export interface ReceiptOffice {
   slackBlockKitStore(): SlackBlockKitScope;
 }
 export interface ReceiptRun extends ReceiptOffice {
+  cloudFailure?(category: unknown, task: number): void;
   readonly eventName?: string;
   readonly sessionKey: string;
   messagingInfo?: () => Promise<MessagingInfo | undefined>;

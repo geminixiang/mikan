@@ -544,7 +544,10 @@ async function loginSetup(kernel: Kernel, service: string) {
       : "OAuth setup could not be verified. Ask the operator to check OpenConnector.";
   try {
     if (service === cloudMcpService && !kernel.deployment.accountBindings) return unavailable;
-    const configured = await kernel.deployment.localOAuthServices();
+    const configured = await kernel.deployment.localOAuthServices(
+      undefined,
+      service === cloudMcpService ? service : undefined,
+    );
     if (
       configured.includes(service) &&
       (await kernel.deployment.enrollment(service)).includes("oauth2")
@@ -986,7 +989,8 @@ function actionReconnect(
     const detail = await intents.boundConnection(service, record.account, signal);
     if (detail?.status !== "reauth_required" || !record.matchesEmail(detail.identity) || !valid())
       return;
-    if ((await kernel.deployment.localOAuthServices(signal)).includes(service) && valid())
+    const filter = service === cloudMcpService ? service : undefined;
+    if ((await kernel.deployment.localOAuthServices(signal, filter)).includes(service) && valid())
       await reconnect.send(service, valid);
   };
 }
@@ -1009,7 +1013,9 @@ function endedEnrollment(kernel: Kernel, scope: string, family: string, phase: u
 
 async function cloudMcpConfigured(kernel: Kernel, signal: AbortSignal) {
   if (!kernel.deployment.accountBindings) return false;
-  const enabled = await kernel.deployment.localOAuthServices(signal).catch(() => undefined);
+  const enabled = await kernel.deployment
+    .localOAuthServices(signal, cloudMcpService)
+    .catch(() => undefined);
   return enabled?.includes(cloudMcpService) === true;
 }
 

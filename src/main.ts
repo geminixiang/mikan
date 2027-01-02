@@ -499,7 +499,7 @@ const handler: ConversationRuntime = createConversationRuntime(
       localWorkTools(run).concat(cloudReadTools(run, journal, personalEngine, vault.current)),
     openOwnerMcp: async (run) => {
       const lease = await vault.current?.openOwnerMcp(run);
-      return lease && connectOwnerMcp(lease);
+      return lease && connectOwnerMcp(lease, run.cloudFailure);
     },
     runnerFactory: ({ address, ...input }) =>
       createRunner({

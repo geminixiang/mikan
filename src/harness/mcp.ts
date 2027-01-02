@@ -1,3 +1,4 @@
+import { cloudMcpService } from "../cloud-mcp-consent.js";
 import type { McpServerConfig, McpServerSummary, McpLoadError, McpToolsResult } from "./types.js";
 import {
   McpClient,
@@ -192,7 +193,15 @@ type Reconnect = (service: string, alias?: string, signal?: AbortSignal) => Prom
 async function connectServer(
   name: string,
   transport: McpTransport,
-  { signal, reauth }: { signal?: AbortSignal; reauth?: Reconnect } = {},
+  {
+    signal,
+    reauth,
+    cloudFailure,
+  }: {
+    signal?: AbortSignal;
+    reauth?: Reconnect;
+    cloudFailure?: (category: unknown, task: number) => void;
+  } = {},
 ): Promise<{ client: McpClient; tools: ToolRegistration[]; instructions?: string }> {
   const client = new McpClient({
     name: "mikan",
@@ -222,6 +231,18 @@ async function connectServer(
             signal: context.abortSignal,
           });
           const data = result.structuredContent;
+          if (
+            cloudFailure &&
+            mcpTool.name === "execute_action" &&
+            result.isError &&
+            args.actionId === cloudMcpService + ".call_tool" &&
+            isRecord(data) &&
+            data.ok === false &&
+            isRecord(data.error) &&
+            isRecord(data.error.details) &&
+            isRecord(data.error.details.details)
+          )
+            cloudFailure(data.error.details.details.category, api.taskId);
           if (
             reauth &&
             mcpTool.name === "execute_action" &&
@@ -260,11 +281,14 @@ async function connectServer(
   }
 }
 
-export async function connectOwnerMcp(lease: {
-  reauth?: Reconnect;
-  post(body: string, signal?: AbortSignal): Promise<Response>;
-  revoke(): Promise<void>;
-}) {
+export async function connectOwnerMcp(
+  lease: {
+    reauth?: Reconnect;
+    post(body: string, signal?: AbortSignal): Promise<Response>;
+    revoke(): Promise<void>;
+  },
+  cloudFailure?: (category: unknown, task: number) => void,
+) {
   try {
     const server = await connectServer(
       "owner",
@@ -278,7 +302,7 @@ export async function connectOwnerMcp(lease: {
           return lease.post(init.body, init.signal ?? undefined);
         },
       }),
-      { reauth: lease.reauth },
+      { reauth: lease.reauth, cloudFailure },
     );
     return {
       tools: server.tools,
