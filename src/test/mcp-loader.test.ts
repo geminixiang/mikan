@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { createReadTool } from "@earendil-works/pi-durable/tools";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { runTestTool } from "./tool-api.js";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { connectOwnerMcp, loadMcpTools, mcpServerNamespace } from "../harness/mcp.js";
 import type { ToolRegistration } from "@earendil-works/pi-durable";
 
@@ -495,6 +495,45 @@ describe("loadMcpTools", () => {
     ]);
     await invalid.dispose();
   }, 30_000);
+});
+
+it("owner MCP redacts configured secrets in text and nested Code Mode keys and values", async () => {
+  const marker = "synthetic-owner-reply";
+  const client = await connectOwnerMcp({
+    async revoke() {},
+    async post(body) {
+      const { id, method } = JSON.parse(body);
+      const reply = (result: unknown) => Response.json({ jsonrpc: "2.0", id, result });
+      if (method === "initialize")
+        return reply({
+          protocolVersion: "2025-03-26",
+          capabilities: { tools: {} },
+          serverInfo: { name: "owner", version: "1" },
+        });
+      if (method === "notifications/initialized") return new Response(null, { status: 202 });
+      if (method === "tools/list")
+        return reply({ tools: [{ name: "execute_action", inputSchema: { type: "object" } }] });
+      if (method !== "tools/call") throw Error("unexpected call");
+      return reply({
+        content: [{ type: "text", text: marker }],
+        structuredContent: { ok: true, data: [{ [marker]: marker }] },
+      });
+    },
+  });
+  try {
+    vi.stubEnv("OPENROUTER_API_KEY", marker);
+    const result = await runTestTool(client.tools[0]!, { label: "Read", actionId: "example.read" });
+    const hidden = "[SECRET:OPENROUTER_API_KEY]";
+    const content = [{ type: "text", text: hidden }];
+    expect.soft(result.output).toEqual(content);
+    expect(result.structuredOutput).toEqual({
+      content,
+      structuredContent: { ok: true, data: [{ [hidden]: hidden }] },
+    });
+  } finally {
+    vi.unstubAllEnvs();
+    await client.close();
+  }
 });
 
 it("only structured owner action reauth failures trigger a hint and never replay the call", async () => {

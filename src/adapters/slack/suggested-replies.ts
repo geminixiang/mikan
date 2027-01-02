@@ -11,13 +11,10 @@ const BUTTON_VALUE_LIMIT = 2000;
 const ELLIPSIS = "…";
 
 function buttonLabel(suggestion: string): string {
-  if (suggestion.length <= BUTTON_LABEL_LIMIT) return suggestion;
-  let label = "";
-  for (const character of suggestion) {
-    if (label.length + character.length > BUTTON_LABEL_LIMIT - ELLIPSIS.length) break;
-    label += character;
-  }
-  return `${label}${ELLIPSIS}`;
+  const characters = [...suggestion];
+  return characters.length <= BUTTON_LABEL_LIMIT
+    ? suggestion
+    : characters.slice(0, BUTTON_LABEL_LIMIT - 1).join("") + ELLIPSIS;
 }
 
 export function withSuggestedReplies<T extends { blocks: KnownBlock[] }>(
@@ -25,7 +22,7 @@ export function withSuggestedReplies<T extends { blocks: KnownBlock[] }>(
   suggestions: readonly string[] | undefined,
 ): T {
   const sendable = (suggestions ?? []).filter(
-    (suggestion) => suggestion.length <= BUTTON_VALUE_LIMIT,
+    (suggestion) => [...suggestion].length <= BUTTON_VALUE_LIMIT,
   );
   if (sendable.length === 0 || !hasRoomForSlackBlock(message.blocks)) return message;
   const block: KnownBlock = {

@@ -23,7 +23,7 @@ Channel permission overrides は引き続き適用されます。インストー
 Adapter は次を処理します：
 
 - DMs、guild channels、Discord thread channels の `messageCreate`
-- slash commands：`login`、`session`、`stop`、`model`、`sandbox`
+- slash commands：`login`、`session`、`desktop`、`model`、`stop`、`compact`、`admin`
 - message attachments
 
 DM は直接起動します。Guild messages には通常、mention または mikan が処理する reply/thread context が必要です。Stop commands は通常の trigger gate より先に確認されます。
@@ -52,7 +52,7 @@ Discord も他のアダプターと同様に `resolveChatSessionKey()` を使い
 | Guild channel 内の reply | channel ID        | `<channelId>:<referencedMessageId>`   |
 | Slash command            | 上と同じ          | interaction の context から解決       |
 
-つまり thread と reply は自分の session を分岐させ、通常の channel でのやり取りは channel の
+Guild 内の thread と reply はそれぞれ独立した session を使い、通常の channel でのやり取りは channel の
 永続 session を継続します。reply は、Discord が通常の channel reply には提供しない thread root
 ではなく、直接参照しているメッセージに scope 化されます。DM は例外です。DM はすでにプライベートな
 conversation なので、reply ごとに分岐せず、そのままの channel key に留まります。

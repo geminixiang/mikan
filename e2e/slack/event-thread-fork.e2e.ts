@@ -74,9 +74,7 @@ describe.skipIf(!ctx || !ctx.env.mikanBotUserId)("Slack event thread fork", () =
     });
 
     expect(threadReply, `no event thread reply containing ${followupToken}`).not.toBeNull();
-    expect(String(threadReply!.thread_ts ?? anchorTs), "reply not anchored to event thread").toBe(
-      anchorTs,
-    );
+    expect(threadReply!.thread_ts, "reply not anchored to event thread").toBe(anchorTs);
     expect(String(threadReply!.ts), "thread reply should not be the top-level anchor").not.toBe(
       anchorTs,
     );

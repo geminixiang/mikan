@@ -154,3 +154,63 @@ test("an installation directory writable by others is refused", () => {
   chmodSync(join(dir, "slack-receipts", "T1"), 0o777);
   expect(() => open()).toThrow();
 });
+
+test("failed appends do not consume a claim or publish its decision", () => {
+  let full = true;
+  const receipts = bindSlackReceiptJournal({
+    ...pin.files,
+    append(ref, bytes) {
+      if (full) throw Error("full");
+      pin.files.append(ref, bytes);
+    },
+  }).open("T1", "C0123456789", nowMs);
+  const claim = () => receipts.claim({ id: id(10), ts: ts(10) }, nowMs);
+  expect(claim).toThrow("full");
+  expect(receipts.resumeFrom(0)).toBeUndefined();
+  full = false;
+  expect(claim()).toBe("new");
+  full = true;
+  expect(() => receipts.decide(id(10), "stop", "C0123456789")).toThrow("full");
+  expect(receipts.decisionOf(id(10))).toBeUndefined();
+  expect(open().decisionOf(id(10))).toBeUndefined();
+});
+
+test("failed compaction keeps earlier receipts and leaves the next claim available", () => {
+  const receipts = bindSlackReceiptJournal({
+    ...pin.files,
+    append() {},
+    writeAtomic() {
+      throw Error("full");
+    },
+  }).open("T1", "C0123456789", nowMs);
+  for (let n = 1; n < 1000; n++) receipts.claim({ id: id(n), ts: ts(n) }, nowMs);
+  receipts.finish(id(100), "record");
+  const claim = () => receipts.claim({ id: id(0), ts: ts(0) }, nowMs + 8 * DAY * 1000);
+  expect(claim).toThrow("full");
+  expect(receipts.decisionOf(id(100))).toBe("record");
+  expect(claim()).toBe("new");
+});
+
+test.each([true, false])(
+  "a torn line cannot swallow the next stop decision (restart: %s)",
+  (restart) => {
+    let torn = false;
+    const first = bindSlackReceiptJournal({
+      ...pin.files,
+      append(ref, bytes) {
+        if (!torn) return pin.files.append(ref, bytes);
+        pin.files.append(ref, bytes.subarray(0, 5));
+        throw Error("partial");
+      },
+    }).open("T1", "C0123456789", nowMs);
+    const facts = { id: id(10), ts: ts(10) };
+    first.claim(facts, nowMs);
+    torn = true;
+    expect(() => first.claim({ id: id(20), ts: ts(20) }, nowMs)).toThrow("partial");
+    torn = false;
+    const next = restart ? open() : first;
+    if (restart) expect(next.claim(facts, nowMs)).toBe("resumed");
+    next.decide(facts.id, "stop", "C0123456789");
+    expect(open().claim(facts, nowMs)).toBeUndefined();
+  },
+);

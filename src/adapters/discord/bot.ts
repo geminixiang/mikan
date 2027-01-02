@@ -1,4 +1,4 @@
-import { privateResponseParts, discordTypingRefreshMs } from "../response-parts.js";
+import { privateResponseParts, discordTypingRefreshMs, responseParts } from "../response-parts.js";
 import { createChatIntake } from "../chat-intake.js";
 import { publicEventFields } from "../public-occurrence.js";
 import { nativeOwnerButton, nativeButtonValue } from "../owner-button.js";
@@ -44,7 +44,7 @@ import * as log from "../../log.js";
 import { createOfficeAddress } from "../../office/index.js";
 import { resolveChatSessionKey } from "../../sessions/session-key.js";
 import { formatNothingRunning } from "../messages.js";
-import { downloadUrlToFile, shortNameToUnicodeEmoji, withRetry } from "../shared.js";
+import { downloadUrlToFile, shortNameToUnicodeEmoji, splitText, withRetry } from "../shared.js";
 import type { NativeRecovery, NativeDelivery } from "../types.js";
 import type { IncomingAttachment } from "../../office/types.js";
 import { enrollmentCommandOf } from "../enrollment-commands.js";
@@ -55,7 +55,7 @@ import {
   isRetiredNewCommand,
 } from "../commands/manifest.js";
 import { stopTargetWithFallback } from "../intake.js";
-import { createDiscordResponder, DiscordLookupFailed } from "./context.js";
+import { createDiscordResponder, DiscordLookupFailed, discordNoticeFailure } from "./context.js";
 import { connectReceiptOffice } from "./receipt-office.js";
 import { errorMessage } from "../../unknown-values.js";
 
@@ -106,6 +106,7 @@ export class DiscordMessagingBot implements MessagingBot {
   private client: DiscordClient;
   private handler: MessagingEventHandler;
   readonly #claimInteraction: DiscordMessagingBotOptions["claimInteraction"];
+  readonly #isDirectChannel: DiscordMessagingBotOptions["isDirectChannel"];
   readonly #connect: DiscordMessagingBotOptions["connectLive"];
   #capture: Awaited<ReturnType<typeof connectNativeReceipts>> | undefined;
   private token: string;
@@ -131,6 +132,7 @@ export class DiscordMessagingBot implements MessagingBot {
     this.handler = handler;
     this.#connect = options.connectLive;
     this.#claimInteraction = options.claimInteraction;
+    this.#isDirectChannel = options.isDirectChannel;
     this.token = options.token;
     this.#office = connectReceiptOffice(options.installOffice, installed);
     this.client =
@@ -249,8 +251,10 @@ export class DiscordMessagingBot implements MessagingBot {
               installation: this.botUserId,
               locateFile: this.#fileRoute(this.botUserId),
               deliverSharedFailure: async (channel, thread, occurrence, text) => {
-                if (thread) await this.postInThread(channel, thread, text);
-                else await this.postReply(channel, occurrence, text);
+                const send = thread
+                  ? this.postInThread(channel, thread, text)
+                  : this.postReply(channel, occurrence, text);
+                await send.catch(discordNoticeFailure);
               },
               locate: this.privateRoute(signal),
             });
@@ -312,7 +316,10 @@ export class DiscordMessagingBot implements MessagingBot {
   }
 
   conversationKindOf(conversationId: string): ConversationKind {
-    return conversationId.startsWith("DM") ? "direct" : "shared";
+    if (conversationId.startsWith("DM")) return "direct";
+    return this.botUserId && this.#isDirectChannel?.(this.botUserId, conversationId)
+      ? "direct"
+      : "shared";
   }
 
   getMessagingInfo(): MessagingInfo {
@@ -345,7 +352,7 @@ export class DiscordMessagingBot implements MessagingBot {
     return discordRetry(async () => {
       const ch = await this.fetchTextChannel(channelId);
       const replyTarget = await ch.messages.fetch(replyToId).catch(lookupFailed);
-      signal.throwIfAborted();
+      if (signal.aborted) throw new DiscordLookupFailed("Discord stopped");
       if (direct && (ch.type !== ChannelType.DM || ch.recipientId !== direct.peer))
         throw Error("Discord DM no longer matches");
       if (replyTarget.id !== replyToId || replyTarget.channelId !== channelId)
@@ -358,10 +365,12 @@ export class DiscordMessagingBot implements MessagingBot {
   }
 
   async postInThread(channelId: string, threadId: string, text: string): Promise<string> {
+    const signal = this.#chat.signal;
     const thread = await this.client.channels.fetch(threadId).catch(lookupFailed);
     if (!thread?.isThread() || thread.parentId !== channelId || thread.id !== threadId)
       throw new DiscordLookupFailed("Discord reply thread does not match its channel");
     return discordRetry(async () => {
+      if (signal.aborted) throw new DiscordLookupFailed("Discord stopped");
       const sent = await thread.send(discordTextPayload(text));
       return confirmedMessageId(threadId, sent);
     });
@@ -480,20 +489,28 @@ export class DiscordMessagingBot implements MessagingBot {
     conversationId: string,
   ): ConversationResponder {
     const ephemeral = interaction.inGuild();
-    const respondPrivately = async (content: string, replace = false) => {
-      if (!interaction.replied && !interaction.deferred)
-        await interaction.reply({ content, ephemeral });
-      else if (replace) await interaction.editReply({ content });
-      else await interaction.followUp({ content, ephemeral });
+    const respondPrivately = async (text: string, mode?: "replace" | "notice") => {
+      const parts = splitText(text, 2000, responseParts.discord.formatContinuation);
+      for (const [index, content] of parts.entries()) {
+        try {
+          if (index === 0 && !interaction.replied && !interaction.deferred)
+            await interaction.reply({ content, ephemeral });
+          else if (index === 0 && mode === "replace") await interaction.editReply({ content });
+          else await interaction.followUp({ content, ephemeral });
+        } catch (error) {
+          if (index === 0 && mode === "notice") discordNoticeFailure(error);
+          throw error;
+        }
+      }
     };
     const respond = async (text: string) => {
       await respondPrivately(text);
     };
     return {
-      postNotice: respondPrivately,
+      postNotice: (text) => respondPrivately(text, "notice"),
       respond,
       replaceResponse: async (text) => {
-        await respondPrivately(text, true);
+        await respondPrivately(text, "replace");
       },
       respondDiagnostic: respond,
       setTyping: async () => {},
@@ -510,10 +527,11 @@ export class DiscordMessagingBot implements MessagingBot {
 
   private setupEventHandlers(): void {
     this.client.on(Events.InteractionCreate, (interaction) => {
-      void this.#chat.run(() => this.#handleInteractionCreate(interaction));
+      if (!this.#chat.stopped)
+        void this.#chat.run(() => this.#handleInteractionCreate(interaction));
     });
     this.client.on(Events.MessageCreate, (message) => {
-      void this.#chat.run(() => this.#handleMessageCreate(message));
+      if (!this.#chat.stopped) void this.#chat.run(() => this.#handleMessageCreate(message));
     });
   }
 

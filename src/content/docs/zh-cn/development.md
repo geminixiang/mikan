@@ -61,18 +61,20 @@ npm test -- src/test/office-layout.test.ts src/test/workspace-projection.test.ts
 npm run test:office:docker
 ```
 
-这一项不属于 `npm test`：它需要可用的 Docker daemon。它会创建两个办公室目录并把它们挂载进真实容器，以证明一间办公室无法读取其自身 mount 之外的内容，包括通过 symlink。设置 `MIKAN_OFFICE_TEST_IMAGE` 可以使用 `alpine:3.21` 以外的镜像。
+这项检查不属于 `npm test`，需要可用的 Docker daemon。它会创建两个办公室目录，只挂载其中一个，验证写入的内容会保留，并且无法通过符号链接读取未挂载的文件。容器还必须能用 `wget` 获取 `https://example.com`。设置 `MIKAN_OFFICE_TEST_IMAGE` 可以使用 `alpine:3.21` 以外的镜像。缺少 `wget` 或请求失败都会导致检查失败。
 
 ## 本地运行时
 
-使用独立的 state directory，避免开发环境覆盖生产实例：
+使用独立的主目录，避免开发环境覆盖生产实例的状态。全新安装时，让 `onboard` 创建工作区，启动守护进程时指定同一路径：
 
 ```bash
-HOME="$HOME/mikan-dev" ./dist/main.js onboard
-HOME="$HOME/mikan-dev" ./dist/main.js --sandbox=oci /path/to/workspace
+dev_home="$HOME/mikan-dev"
+mkdir -p "$dev_home"
+HOME="$dev_home" ./dist/main.js onboard "$dev_home/workspace"
+HOME="$dev_home" ./dist/main.js --env-file "$dev_home/.mikan/mikan.env" --sandbox=oci "$dev_home/workspace"
 ```
 
-正常 bot 模式仍至少需要一套完整的平台凭证。
+正常 bot 模式至少需要一套完整的平台凭证。shell 中的环境变量优先于 `--env-file` 中的同名变量，请确认使用的是测试账号。
 
 该工作区中的对话目录按 office key 命名，而不是按原始平台 id。`HOME="$HOME/mikan-dev" ./dist/main.js office list` 会打印注册表——每间办公室属于哪个平台和哪个原始对话 id。
 

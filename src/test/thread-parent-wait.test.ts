@@ -236,10 +236,12 @@ test("stop in a thread that is still waiting cancels that turn and leaves the ma
 });
 
 test("a top-level stop ends the main run and lets the waiting thread turn start", async () => {
-  const { runtime, bot, say, started, turn } = await channel();
+  const { runtime, bot, say, started, turn, waiting } = await channel();
   const main = say("long main task");
   await started("long main task");
   const thread = say("thread question", "3000.1");
+  await waiting("3000.1");
+  expect(turn("thread question")).toBeUndefined();
 
   const stop = runtime.handleStop(address, "C123", bot);
   await vi.waitFor(() => expect(turn("long main task")?.signal.aborted).toBe(true));

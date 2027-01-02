@@ -9,6 +9,7 @@ import {
   type Tool as McpTool,
 } from "@earendil-works/pi-mcp";
 import { defineTool, type ToolNamespace, type ToolRegistration } from "@earendil-works/pi-durable";
+import { withSecretRedaction } from "./tools/secret-redaction.js";
 import { guardMcpToolResult } from "./mcp-result.js";
 import { withLabelParameter, withoutLabel } from "./tools/host-fn-tool.js";
 import { Type, type TSchema } from "typebox";
@@ -270,7 +271,11 @@ async function connectServer(
       });
     });
     const instructions = client.instructions?.trim();
-    return { client, tools, instructions: instructions || undefined };
+    return {
+      client,
+      tools: tools.map(withSecretRedaction),
+      instructions: instructions || undefined,
+    };
   } catch (error) {
     try {
       await client.close();

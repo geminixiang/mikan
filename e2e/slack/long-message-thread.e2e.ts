@@ -1,7 +1,8 @@
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WebClient } from "@slack/web-api";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import { SlackMessagingBot } from "../../src/adapters/slack/bot.js";
 import { createSlackResponder } from "../../src/adapters/slack/context.js";
 import type { SlackResponderBot } from "../../src/adapters/slack/types.js";
@@ -25,7 +26,8 @@ const unusedHandler: MessagingEventHandler = {
 const unused = () => Promise.reject(new Error("not used by the long-message E2E"));
 
 function createRealSlackResponderBot(botClient: WebClient): SlackResponderBot {
-  const stateDir = join(tmpdir(), "mikan-slack-long-message-e2e");
+  const stateDir = mkdtempSync(join(tmpdir(), "mikan-slack-long-message-e2e-"));
+  onTestFinished(() => rmSync(stateDir, { recursive: true, force: true }));
   const realBot = new SlackMessagingBot(unusedHandler, {
     appToken: "xapp-unused",
     botToken: "xoxb-unused",

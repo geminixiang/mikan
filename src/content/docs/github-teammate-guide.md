@@ -26,13 +26,13 @@ Below, `acme` is your organization, `acme-agent` is the account, and `https://mi
 
 As an owner, invite `acme-agent` at `https://github.com/orgs/acme/people`, then accept the invitation while signed in as the account. Then give it a role in the repositories where mikan works, through a team or directly:
 
-| Role       | What mikan can do there                                     |
-| ---------- | ----------------------------------------------------------- |
-| **Read**   | Be mentioned and assigned, comment, react, read code and CI |
-| **Triage** | Also manage labels, assignees, and close issues             |
-| **Write**  | Also push branches and open pull requests                   |
+| Role       | What mikan can do there                                    |
+| ---------- | ---------------------------------------------------------- |
+| **Read**   | Be mentioned and assigned, comment, react, read CI results |
+| **Triage** | Also manage labels, assignees, and close issues            |
+| **Write**  | Also open PRs from existing branches                       |
 
-The role is an upper bound. mikan's own settings (step 5) decide what it actually does.
+The role is an upper bound. mikan's own settings (step 6) decide what it actually does.
 
 ## 3. Create a fine-grained PAT
 
@@ -47,7 +47,7 @@ Do every step **signed in as the account**.
 
    | Permission          | Access         | Used for                                 |
    | ------------------- | -------------- | ---------------------------------------- |
-   | **Contents**        | Read and write | Cloning and pushing from the sandbox     |
+   | **Contents**        | Read and write | Host token only; no sandbox Git access   |
    | **Issues**          | Read and write | Comments, reactions, labels, assignees   |
    | **Pull requests**   | Read and write | PR comments, review replies, opening PRs |
    | **Actions**         | Read-only      | CI jobs and their logs                   |
@@ -121,7 +121,7 @@ GitHub bot started as @acme-agent, answering in acme/*
 
 An invalid token makes startup fail.
 
-mikan itself never runs git. Runs triggered from GitHub get no credentials in the sandbox: a GitHub sender has no direct message with the bot, so a personal `/login` does not apply, and there is no shared token ([ADR 0037](https://github.com/geminixiang/mikan/blob/main/docs/adr/0037-credentials-follow-the-sender.md)). The agent can still read public repositories and answers through the adapter, whose tokens stay on the host. Protect the default branch so that changes land only through reviewed pull requests.
+The `push` capability lets `github_pr` open a PR from a branch already on GitHub. It does not push that branch or grant Git credentials. Runs triggered from GitHub get no credentials in the sandbox: a GitHub sender has no direct message with the bot, so a personal `/login` does not apply, and there is no shared token ([ADR 0037](https://github.com/geminixiang/mikan/blob/main/docs/adr/0037-credentials-follow-the-sender.md)). The agent can still read public repositories and answers through the adapter, whose tokens stay on the host. Protect the default branch so that changes land only through reviewed pull requests.
 
 ## 7. Try it
 
@@ -139,7 +139,7 @@ Use an account with the required permission on the repository.
 | Webhook deliveries show a red cross with 401          | `GITHUB_WEBHOOK_SECRET` differs from the webhook's secret                                                             | Set the same secret on both sides                                 |
 | Webhook deliveries fail to connect                    | mikan's `LINK_URL` is not reachable from the internet                                                                 | Check the reverse proxy and `LINK_PORT`                           |
 | Deliveries succeed but mikan stays silent             | Repository not in `github.repos`, public repository, trigger or user disabled, or sender below the minimum permission | Check the settings in step 6; mikan logs why it ignored a trigger |
-| Cloning or commenting fails with 404                  | Token pending approval, wrong resource owner, or the account lacks access                                             | Recheck steps 2 and 3                                             |
+| Posting a comment fails with 404                      | Token pending approval, wrong resource owner, or the account lacks access                                             | Recheck steps 2 and 3                                             |
 | The account is missing from autocomplete or Assignees | The account has no access to that repository                                                                          | Adjust as in step 2                                               |
 
 mikan does not replay missed deliveries. If it was down when someone mentioned it, mention it again.

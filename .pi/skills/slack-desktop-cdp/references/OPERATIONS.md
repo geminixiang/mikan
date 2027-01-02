@@ -36,7 +36,7 @@ there?" produced nothing; two files answered it immediately.
 
 Resolve the conversation's `Office` through the office registry (`src/office/README.md`); do not construct paths from raw conversation IDs. Two records answer it:
 
-- `log.jsonl` in the office directory: what mikan actually sent to the platform.
+- `Office.logPath` (the host-side `log.jsonl` under office State): what mikan recorded. Check the Slack thread for actual delivery.
 - The office's session storage in its State dir (`src/sessions/README.md`): the raw model turn, before any platform truncation. Read it through Session View or a copy; another process must not open the live storage.
 
 Diffing those two is the single highest-value move in this whole workflow. It

@@ -157,7 +157,7 @@ test.each(["create", "start", "kill"])(
   },
 );
 
-test("a script interrupted by a restart continues without rerunning its finished calls", async () => {
+test.each(["safe", "default"])("restart of a nested call (%s replay)", async (replay) => {
   const env = setup();
   let lookups = 0;
   let release: (() => void) | undefined;
@@ -165,6 +165,7 @@ test("a script interrupted by a restart continues without rerunning its finished
     release = resolve;
   });
   let restarted = false;
+  let attempts = 0;
   const lookup: ToolRegistration = {
     name: "lookup",
     description: "Looks something up",
@@ -178,8 +179,9 @@ test("a script interrupted by a restart continues without rerunning its finished
     name: "wait",
     description: "Waits for an external job",
     parameters: Type.Object({}),
-    replay: "safe",
+    replay: replay === "safe" ? "safe" : undefined,
     execute: async (_params, _api, { abortSignal: signal }) => {
+      attempts++;
       if (restarted) return { output: [{ type: "text" as const, text: "job done" }], details: {} };
       release?.();
       await new Promise((_resolve, reject) =>
@@ -212,8 +214,14 @@ test("a script interrupted by a restart continues without rerunning its finished
   await reopened.close();
 
   expect(lookups).toBe(1);
-  expect(seen).toContain("looked up 1");
-  expect(seen).toContain("job done");
+  expect(attempts).toBe(replay === "safe" ? 2 : 1);
+  if (replay === "safe") {
+    expect(seen).toContain("looked up 1");
+    expect(seen).toContain("job done");
+  } else {
+    expect(seen).toContain("may have partially run");
+    expect(seen).not.toContain("job done");
+  }
 });
 
 test("a script reads bash's exit code and output, with secrets redacted", async () => {

@@ -54,6 +54,7 @@ export class SlackReceipts {
   private readonly receipts = new Map<string, Receipt>();
   private readonly unfinished = new Set<string>();
   private claims = 0;
+  private needsSeparator = false;
 
   private constructor(
     private readonly files: JournalFiles,
@@ -74,10 +75,15 @@ export class SlackReceipts {
     if (this.receipts.has(facts.id)) {
       return this.unfinished.delete(facts.id) ? "resumed" : undefined;
     }
-    this.write({ id: facts.id, ts: facts.ts, thread: facts.thread });
     this.claims += 1;
     if (this.claims % PRUNE_EVERY_CLAIMS === 0) this.prune(now);
+    this.write({ id: facts.id, ts: facts.ts, thread: facts.thread });
     return "new";
+  }
+
+  releaseBeforeAdmission(id: string): void {
+    const receipt = this.receipts.get(id);
+    if (receipt && !receipt.done && receipt.decision !== "stop") this.unfinished.add(id);
   }
 
   decide(id: string, decision: SlackReceiptDecision, session: string): void {
@@ -121,14 +127,18 @@ export class SlackReceipts {
   }
 
   private write(line: ReceiptLine): void {
-    if (!this.merge(line)) return;
-    this.files.append(this.ref, Buffer.from(`${JSON.stringify(line)}\n`));
+    if (line.ts === undefined && !this.receipts.has(line.id)) return;
+    const bytes = Buffer.from(`${this.needsSeparator ? "\n" : ""}${JSON.stringify(line)}\n`);
+    this.needsSeparator = true;
+    this.files.append(this.ref, bytes);
+    this.needsSeparator = false;
+    this.merge(line);
   }
 
-  private merge(line: ReceiptLine): boolean {
+  private merge(line: ReceiptLine): void {
     const known = this.receipts.get(line.id);
     const ts = line.ts ?? known?.ts;
-    if (ts === undefined) return false;
+    if (ts === undefined) return;
     this.receipts.set(line.id, {
       id: line.id,
       ts,
@@ -137,13 +147,13 @@ export class SlackReceipts {
       session: line.session ?? known?.session,
       done: line.done ?? known?.done,
     });
-    return true;
   }
 
   private load(): void {
     const bytes = this.files.read(this.ref);
     if (bytes === undefined) return;
     const raw = Buffer.from(bytes).toString("utf8");
+    this.needsSeparator = raw.length > 0 && !raw.endsWith("\n");
     for (const [index, text] of raw.split("\n").entries()) {
       if (!text.trim()) continue;
       try {
@@ -160,19 +170,21 @@ export class SlackReceipts {
   private prune(now: number): void {
     const oldest = now / 1000 - RETENTION_SECONDS;
     const { newest } = this.bounds();
-    let dropped = 0;
+    const dropped: string[] = [];
+    const kept: Receipt[] = [];
     for (const receipt of this.receipts.values()) {
-      if (Number(receipt.ts) >= oldest || receipt.ts === newest) continue;
-      this.receipts.delete(receipt.id);
-      this.unfinished.delete(receipt.id);
-      dropped += 1;
+      if (Number(receipt.ts) >= oldest || receipt.ts === newest) kept.push(receipt);
+      else dropped.push(receipt.id);
     }
-    if (dropped === 0) return;
+    if (!dropped.length) return;
     this.files.writeAtomic(
       this.ref,
-      Buffer.from(
-        [...this.receipts.values()].map((receipt) => `${JSON.stringify(receipt)}\n`).join(""),
-      ),
+      Buffer.from(kept.map((receipt) => `${JSON.stringify(receipt)}\n`).join("")),
     );
+    this.needsSeparator = false;
+    for (const id of dropped) {
+      this.receipts.delete(id);
+      this.unfinished.delete(id);
+    }
   }
 }

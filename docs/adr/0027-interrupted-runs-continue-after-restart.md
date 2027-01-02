@@ -34,7 +34,7 @@ A prototype inside mikan on a local Slack workspace, killing the daemon during `
 
 1. **The system prompt says what an interrupted tool means**: check what it already did, rerun it if that is safe, and finish.
 2. **A platform declares that it continues interrupted runs** (`MessagingInfo.continuesInterruptedRuns`). Slack opts in. Detaching on shutdown leaves work available to resume.
-3. **Bind before resuming.** [Session storage](../../src/sessions/session-store.ts) separates inspection from recovery and coordinates continuation across the office. A pending task must still match its conversation and session instance. A session still unbound after 60 seconds is aborted so the others can continue.
+3. **Bind before resuming.** [Session storage](../../src/sessions/session-store.ts) separates inspection from recovery and coordinates continuation across the office. A pending task must still match its conversation and session instance. An unpinned session still unbound after 60 seconds is aborted so the others can continue. For pinned work, [ADR 0063](0063-recovery-and-delivery.md) pauses the office instead: resolve the failed binding and restart to retry recovery.
 4. **Check the original submission.** The outcome of a later turn or an idle session is not evidence that this request finished. See [the continuation tests](../../src/test/run-continuation.test.ts).
 
 ## Considered Options

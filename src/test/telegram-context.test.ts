@@ -27,25 +27,42 @@ function makeTelegramMessagingBot(overrides: Partial<TelegramResponseBot> = {}) 
   };
 }
 
-test("failed setup notice stays in its thread and is retried without posting transport details", async () => {
-  const send = vi
-    .fn()
-    .mockRejectedValueOnce(new Error("private-transport-canary"))
-    .mockResolvedValue(101);
-  const bot = makeTelegramMessagingBot({ postReply: send });
-  const event = makeEvent({ thread_ts: "1001" });
-  const responder = createTelegramResponder(event, bot);
-  await replayFailedNotice("telegram", event.address.conversationId, "1001", responder);
-  expect(bot.postPlainMessage).not.toHaveBeenCalled();
-  expect(bot.postMessageRaw).not.toHaveBeenCalled();
-  expect(send.mock.calls).toEqual(
-    Array.from({ length: 2 }, () => [
-      123456,
-      1001,
-      "Couldn't start. Try again once. If it still fails, tell the operator which platform you used and when it happened.",
-    ]),
-  );
-});
+test.each([
+  [
+    "rate limit",
+    new GrammyError(
+      "rate limited",
+      { ok: false, error_code: 429, description: "private-transport-canary" },
+      "sendRichMessage",
+      {},
+    ),
+    2,
+  ],
+  ["lost acknowledgement", new Error("private-transport-canary"), 1],
+  [
+    "ambiguous rate limit",
+    Object.assign(new Error("private-transport-canary"), { ok: false, error_code: 429 }),
+    1,
+  ],
+] as const)(
+  "setup notice stays in its thread and retries only a confirmed refusal: %s",
+  async (_, failure, attempts) => {
+    const send = vi.fn().mockRejectedValueOnce(failure).mockResolvedValue(101);
+    const bot = makeTelegramMessagingBot({ postReply: send });
+    const event = makeEvent({ thread_ts: "1001" });
+    const responder = createTelegramResponder(event, bot);
+    await replayFailedNotice("telegram", event.address.conversationId, "1001", responder);
+    expect(bot.postPlainMessage).not.toHaveBeenCalled();
+    expect(bot.postMessageRaw).not.toHaveBeenCalled();
+    expect(send.mock.calls).toEqual(
+      Array.from({ length: attempts }, () => [
+        123456,
+        1001,
+        "Couldn't start. Try again once. If it still fails, tell the operator which platform you used and when it happened.",
+      ]),
+    );
+  },
+);
 
 function makeEvent(overrides: Partial<TelegramEvent> = {}): TelegramEvent {
   return {

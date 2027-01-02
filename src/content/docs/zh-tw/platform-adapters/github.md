@@ -11,7 +11,7 @@ GitHub 接入目前是實驗性功能。它的設定和對話的儲存方式，�
 
 逐步設定請見[讓 mikan 成為 GitHub 隊友](/zh-tw/github-teammate-guide/)。
 
-Conversation id 是 `GH_<owner>_<repo>_<number>`，其中 owner 與 repo 都轉為小寫。它避開 `/` 與 `:`，因為 id 會原樣當成單一路徑片段使用，也會出現在 docker 的 `-v source:target` 語法中；它以 `_` 而非 `-` 分隔，是因為 GitHub owner 可能含有 `-`（那會讓 owner/repo 的界線變得有歧義），但絕不會含有 `_`。和每個平台一樣，raw id 只停留在 GitHub API 邊界上：在磁碟上，該對話位於一個以 office key 命名的 office 目錄中。
+對話 ID 為 `GH_<owner>_<repo>_<number>`，其中 owner 和 repo 都轉為小寫。GitHub owner 可包含 `-`，但不能包含 `_`，所以用 `_` 分隔 owner 和 repo。主機上的工作區與狀態目錄以 office key 而非原始 ID 命名。
 
 ## 主要程式碼
 
@@ -30,7 +30,7 @@ Conversation id 是 `GH_<owner>_<repo>_<number>`，其中 owner 與 repo 都轉�
 
 ## 需要準備
 
-- **一個 agent 帳號**：給 mikan 用的一般 GitHub 帳號，對它要工作的 repo 有存取權。它在各 repo 的角色是外層上限：只需要對話的 repo 給 read，要推 branch 的 repo 給 write。
+- **一個 agent 帳號**：給 mikan 用的一般 GitHub 帳號，對它要工作的 repo 有存取權。它在各 repo 的角色是外層上限：只需要對話的 repo 給 read，要從既有 branch 開 PR 的 repo 給 write。
 - **該帳號的 fine-grained personal access token**：resource owner 選組織，repository permissions 為 **Contents**、**Issues**、**Pull requests** 讀寫，**Actions** 與 **Commit statuses** 唯讀。組織要求核准時，由 owner 核准。
 - **一個 webhook**：送到 `<LINK_URL>/github/webhook`，設定 secret，訂閱 **Issues**、**Issue comments**、**Pull requests**、**Pull request review comments**。組織 webhook 最簡單；GitHub App 的 webhook 也可以，mikan 不使用任何 App 憑證。
 - **Link server**（`LINK_PORT` 與公開的 `LINK_URL`），用來接收 webhook。

@@ -385,10 +385,11 @@ export async function assertNoAdditionalBotReply(
   const seen = new Set([String(rootTs), String(afterTs)]);
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    const threadMessages = await fetchThreadMessages(client, channel, rootTs).catch(
-      () => [] as SlackMessage[],
-    );
-    const unexpected = threadMessages
+    const [thread, recent] = await Promise.all([
+      fetchThreadMessages(client, channel, rootTs),
+      fetchRecentMessages(client, channel, after),
+    ]);
+    const unexpected = [...thread, ...recent]
       .filter((message) => !seen.has(String(message.ts)))
       .filter((message) => Number(message.ts) > after)
       .find((message) => botUserIds.some((botUserId) => isTargetBotMessage(message, botUserId)));
@@ -410,17 +411,5 @@ export interface AssertNoBotReplyToRootOptions {
 export async function assertNoBotReplyToRoot(
   opts: AssertNoBotReplyToRootOptions,
 ): Promise<SlackMessage | null> {
-  const { client, channel, rootTs, botUserIds, timeoutMs, pollMs } = opts;
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    const threadMessages = await fetchThreadMessages(client, channel, rootTs).catch(
-      () => [] as SlackMessage[],
-    );
-    const unexpected = threadMessages
-      .filter((message) => String(message.ts) !== rootTs)
-      .find((message) => botUserIds.some((botUserId) => isTargetBotMessage(message, botUserId)));
-    if (unexpected) return unexpected;
-    await sleep(pollMs);
-  }
-  return null;
+  return assertNoAdditionalBotReply({ ...opts, afterTs: opts.rootTs });
 }

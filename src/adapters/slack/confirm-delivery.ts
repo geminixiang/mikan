@@ -1,3 +1,4 @@
+import { NoticeRefused } from "../types.js";
 import {
   WebAPIPlatformError,
   WebAPIRateLimitedError,
@@ -70,6 +71,11 @@ export function rejectedWrite(
   if (payload === "text-reply") return replyRefusals.has(code);
   if (payload === "dm-card") return cardRefusals.has(code);
   return rendererRefusals.has(code) || replyRefusals.has(code) || cardRefusals.has(code);
+}
+
+export function noticeFailure(error: unknown): never {
+  if (rejectedWrite(error)) throw new NoticeRefused("Slack refused the notice");
+  throw error;
 }
 
 export function confirmedPost(

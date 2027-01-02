@@ -107,6 +107,26 @@ describe("createEventTool", () => {
     },
   );
 
+  test("same-millisecond creates from separate sessions in an office keep both reminders", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(1700000000001);
+    const { tool, own } = officeTool();
+    const other = officeTool(own);
+    other.setEventContext({ ...context, userId: "U456", thread: "1000.1" });
+    const once = { type: "one-shot", at: "2099-01-01T09:00:00Z" };
+    const results = await Promise.all([
+      callableTool(tool).execute("first", { ...once, text: "First" }),
+      callableTool(other.tool).execute("second", { ...once, text: "Second" }),
+    ]);
+    const records = await new OfficeEventStore(own.eventFiles()).list();
+    expect(records).toHaveLength(2);
+    for (const [index, text] of ["First", "Second"].entries()) {
+      const record = records.find((entry) => entry.payload?.text === text)!;
+      expect(firstText(results[index]!)).toContain(record.filename);
+      expect(record.payload?.userId).toBe(index === 0 ? "U123" : "U456");
+      expect(record.payload?.thread).toBe(index === 0 ? undefined : "1000.1");
+    }
+  });
+
   test("writes a top-level Slack event into the office's host-only events dir", async () => {
     vi.spyOn(Date, "now").mockReturnValue(1700000000000);
     const { tool, own } = officeTool();
@@ -155,7 +175,7 @@ describe("createEventTool", () => {
       text: "Check",
     });
 
-    setEventContext({ ...context, thread: "3000.3" });
+    setEventContext({ ...context, userId: "U456", thread: "3000.3" });
     const { filename } = record;
     const update = await event.execute("update", {
       action: "update",
@@ -170,6 +190,7 @@ describe("createEventTool", () => {
     expect(JSON.parse(firstText(read)).payload).toMatchObject({
       type: "periodic",
       thread: "1000.1",
+      userId: context.userId,
       text: "Check again",
     });
   });

@@ -1,3 +1,4 @@
+import { noticeFailure } from "./confirm-delivery.js";
 import type { ConversationResponder } from "../../runtime/types.js";
 import type { SlackEvent, SlackAdapterOptions, SlackResponderBot } from "./types.js";
 import { createSlackResponseContext } from "./response-lifecycle.js";
@@ -8,11 +9,12 @@ export function createSlackResponder(
   slack: SlackResponderBot,
   adapterOptions: SlackAdapterOptions = {},
 ): ConversationResponder {
-  return createSlackResponseContext({
+  const responder = createSlackResponseContext({
     event,
     slack,
     sessionPlan: planSlackAdapterSession(event, adapterOptions),
     history: adapterOptions.history,
     replyMode: adapterOptions.replyMode ?? "top-level",
   });
+  return { ...responder, postNotice: (text) => responder.postNotice!(text).catch(noticeFailure) };
 }

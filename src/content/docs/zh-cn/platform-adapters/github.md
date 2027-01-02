@@ -9,7 +9,7 @@ GitHub 适配器目前是实验性功能。它的设置和对话的存储方式�
 
 每个 GitHub issue 或 pull request 都是一个 mikan 对话。mikan 以你绑定的普通 GitHub 账号行动，所以大家可以像对待队友一样，用自动补全 @ 它、把 issue 和 PR assign 给它、请它 review。GitHub 通过带签名的 webhook 通知 mikan 发生了什么。设计理由见 [ADR 0015](https://github.com/geminixiang/mikan/blob/main/docs/adr/0015-github-agent-account-and-webhooks.md)。
 
-Conversation id 是 `GH_<owner>_<repo>_<number>`，其中 owner 与 repo 都转为小写。它避开 `/` 与 `:`，因为 id 会原样作为单一路径片段使用，也会出现在 docker 的 `-v source:target` 语法中；它以 `_` 而非 `-` 分隔，是因为 GitHub owner 可能含有 `-`（那会让 owner/repo 的边界产生歧义），但绝不会含有 `_`。和每个平台一样，原始 id 只停留在 GitHub API 边界上：在磁盘上，该对话位于以 office key 命名的 office 目录中。
+对话 ID 为 `GH_<owner>_<repo>_<number>`，其中 owner 和 repo 都转为小写。GitHub owner 可以包含 `-`，但不能包含 `_`，因此用 `_` 分隔 owner 和 repo。主机上的工作区和状态目录以 office key 而非原始 ID 命名。
 
 ## 主要代码
 
@@ -28,7 +28,7 @@ Conversation id 是 `GH_<owner>_<repo>_<number>`，其中 owner 与 repo 都转�
 
 ## 需要准备
 
-- **一个 agent 账号**：给 mikan 用的普通 GitHub 账号，对它要工作的仓库有访问权限。它在各仓库的角色是外层上限：只需要对话的仓库给 read，要推 branch 的仓库给 write。
+- **一个 agent 账号**：给 mikan 用的普通 GitHub 账号，对它要工作的仓库有访问权限。它在各仓库的角色是外层上限：只需要对话的仓库给 read，要从已有 branch 创建 PR 的仓库给 write。
 - **该账号的 fine-grained personal access token**：resource owner 选组织，repository permissions 为 **Contents**、**Issues**、**Pull requests** 读写，**Actions** 与 **Commit statuses** 只读。组织要求审批时由 owner 审批。
 - **一个 webhook**：发送到 `<LINK_URL>/github/webhook`，设置 secret，订阅 **Issues**、**Issue comments**、**Pull requests**、**Pull request review comments**。组织 webhook 最简单；GitHub App 的 webhook 也可以，mikan 不使用任何 App 凭证。
 - **Link server**（`LINK_PORT` 与公开的 `LINK_URL`），用于接收 webhook。

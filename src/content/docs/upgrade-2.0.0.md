@@ -10,6 +10,12 @@ Using Workspace or Sentry? [Upgrade all OpenConnector workers first](/sandbox/va
 
 Schedule downtime. This is a manual cutover, not a rolling upgrade. Do not install or start 2.0 until the steps below say to do so.
 
+## Upgrading an earlier 2.0 beta: interrupted work and notices
+
+Stop writers and take a matched backup of state, workspace, configuration and OpenConnector before upgrading. On the first start, mikan holds back older setup-failure notices whose delivery cannot be verified. If you see `Setup notice unconfirmed`, check the original conversation and the work outcome. A missing notice does not mean the request never ran. Do not delete the attempt or resend the request just to test it.
+
+If a Slack office is paused because interrupted work could not resume, resolve the binding error and restart mikan within the 24-hour recovery window. Do not open the upgraded journal with an older binary: it may resend a notice. To roll back, first reconcile external effects and restore the matching pre-upgrade backup with its binaries.
+
 ## Review office events
 
 [Office events](/events/) now share the originating session’s history. Files without `thread` still target the top level. For Slack Metabase reports, run `mikan office schedules` with the new binary and [review each destination and definition](https://github.com/geminixiang/mikan/blob/main/docs/testing/team-metabase.md#allow-a-recurring-schedule) before approving its v2 hash. Even top-level schedules with old hashes run without Metabase access.

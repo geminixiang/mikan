@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Api, Model } from "@earendil-works/pi-ai";
@@ -71,6 +71,33 @@ describe("generate_image tool", () => {
     expect(bytes).toEqual(image);
     expect(filename).toMatch(/^generated-.+\.png$/);
     expect(await readFile(join(outputDir, filename))).toEqual(image);
+  });
+
+  test("a provider response arriving after cancellation does not create a file", async () => {
+    const outputDir = await mkdtemp(join(tmpdir(), "mikan-image-test-"));
+    dirs.push(outputDir);
+    const controller = new AbortController();
+    const { tool, setUploadFunction } = createGenerateImageTool({
+      model,
+      getApiKey: async () => "test-token",
+      outputDir,
+      fetch: async () => {
+        controller.abort();
+        return Response.json({ data: [{ b64_json: "YWJj" }] });
+      },
+    });
+    const upload = vi.fn();
+    setUploadFunction(upload);
+    await expect(
+      callableTool(tool).execute(
+        "call-1",
+        { label: "draw", prompt: "a robot" },
+        controller.signal,
+        undefined,
+      ),
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(upload).not.toHaveBeenCalled();
+    expect(await readdir(outputDir)).toEqual([]);
   });
 
   test("reports the HTTP status when a failing provider returns a non-JSON body", async () => {

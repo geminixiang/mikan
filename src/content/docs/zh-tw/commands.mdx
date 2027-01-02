@@ -22,8 +22,8 @@ import { Aside, Badge, Card, CardGrid, Steps } from "@astrojs/starlight/componen
 | 指令                                               | 用途與範圍                                                                                                              |
 | -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
 | `/login` / `/pi-login`                             | 在 DM 查看個人帳號連結方式。                                                                                            |
-| `session` / `/session` / `/pi-session`             | 開啟目前的工作階段檢視器。僅限 DM。                                                                                     |
-| `/desktop` / `/pi-desktop`                         | 私下取得這個對話桌面的 24 小時連結：查看或操作 sandbox 的桌面、開終端機。需要 `oci:*`。                                 |
+| `session` / `/session` / `/pi-session`             | 開啟目前的工作階段檢視器。連結僅私下傳送。在支援私人回覆的共享頻道中請用斜線指令。                                      |
+| `/desktop` / `/pi-desktop`                         | 私下取得這個對話桌面的 24 小時連結：查看或操作 sandbox 的桌面、開終端機。預設 `oci` 映像包含 `mikan-desktop`。          |
 | `/compact [instructions]` / `/pi-compact`          | 摘要較早的訊息以騰出上下文；DM 與頻道都能使用。instructions 指定摘要要保留的內容。較早的訊息仍留在工作階段歷史中。      |
 | `/model` / `/pi-model [provider/model[:thinking]]` | 顯示或切換目前對話的模型。Thinking levels：`off`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`。                  |
 | `stop` / `/stop`                                   | 停止相符的執行中工作。在 Slack 上建議使用文字形式，讓 thread-local routing 保持準確。                                   |
@@ -49,7 +49,7 @@ Slack 的原生指令是 `/pi-login`，Discord 是 `/login`。在頻道裡只會
 
 ## Web portals
 
-Admin、login/vault 與 session portals 使用同一個 HTTP server。Production 環境請設定公開 base URL：
+Admin、login/vault、session 與桌面 portals 使用同一個 HTTP server。Production 環境請設定公開 base URL：
 
 <Steps>
 

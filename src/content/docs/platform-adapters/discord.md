@@ -23,7 +23,7 @@ Channel permission overrides still apply. A successful installation does not gua
 The adapter handles:
 
 - `messageCreate` in DMs, guild channels, and Discord thread channels
-- slash commands: `login`, `session`, `stop`, `model`, `sandbox`, and `admin`
+- slash commands: `login`, `session`, `desktop`, `model`, `stop`, `compact`, `admin`
 - message attachments
 
 DMs trigger directly. Guild messages normally require a mention or a reply/thread context that mikan handles. Stop commands are checked before the normal trigger gate.
@@ -52,7 +52,7 @@ Like other adapters, Discord uses `resolveChatSessionKey()` to keep one main ses
 | Reply in a guild channel | channel ID        | `<channelId>:<referencedMessageId>`     |
 | Slash command            | same as above     | resolved from the interaction's context |
 
-So threads and replies fork their own session, while ordinary channel chatter continues the
+Guild threads and replies use separate sessions, while ordinary channel chatter continues the
 channel's persistent one. A reply scopes to the message it directly references, not to a thread
 root that Discord does not provide for plain channel replies. DM replies are the exception: a DM is
 already a private conversation, so it stays on the bare channel key rather than forking per reply.

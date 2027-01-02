@@ -22,8 +22,8 @@ import { Aside, Badge, Card, CardGrid, Steps } from "@astrojs/starlight/componen
 | Command                                            | Purpose and scope                                                                                                                                         |
 | -------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `/login` / `/pi-login`                             | Show how to link a personal account in your DM.                                                                                                           |
-| `session` / `/session` / `/pi-session`             | Open the current session viewer. DM only.                                                                                                                 |
-| `/desktop` / `/pi-desktop`                         | Open a 24-hour private link to this conversation's desktop: watch or use the sandbox's desktop and open a terminal. Needs `oci:*`.                        |
+| `session` / `/session` / `/pi-session`             | Open the current session viewer. Links are sent privately. In shared channels with private replies, use the slash command.                                |
+| `/desktop` / `/pi-desktop`                         | Get a private 24-hour link to view or use this conversation's desktop and terminal. The default `oci` image includes `mikan-desktop`.                     |
 | `/compact [instructions]` / `/pi-compact`          | Summarize older messages to free up context; DMs and channels. The instructions say what the summary keeps. Earlier messages stay in the session history. |
 | `/model` / `/pi-model [provider/model[:thinking]]` | Show or switch the current conversation model. Thinking levels: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`.                                |
 | `stop` / `/stop`                                   | Stop the matching active run. On Slack, prefer text form so thread-local routing stays accurate.                                                          |
@@ -51,7 +51,7 @@ Slack uses `/pi-login` and Discord uses `/login` for the native command. In a ch
 
 ## Web portals
 
-The admin, login/vault, and session portals use the same HTTP server. Configure a public base URL for production:
+The admin, login/vault, session, and desktop portals use the same HTTP server. Configure a public base URL for production:
 
 <Steps>
 

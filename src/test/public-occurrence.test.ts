@@ -1,3 +1,4 @@
+import { NoticeRefused } from "../adapters/types.js";
 import { installSessionStorage } from "../sessions/session-store.js";
 import { officeInstallations } from "../office/installations.js";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
@@ -242,7 +243,7 @@ test.each(["slack", "telegram", "discord"] as const)(
     const execute = vi.fn(async (turn: RunSessionOptions) => {
       if (turn.event.address.conversationId === "C2")
         vi.mocked(turn.context.responder.postNotice!).mockRejectedValueOnce(
-          new Error("transport offline"),
+          new NoticeRefused("transport offline"),
         );
       throw new Error("/private/setup token=secret");
     });
@@ -326,6 +327,64 @@ function stagingJournal(platform: "discord" | "telegram" | "slack" = "discord") 
     deliverSharedFailure,
   };
 }
+
+test("upgrade fences old setup replies before promoting staged notices, even after interrupted startup", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "public-upgrade-"));
+  cleanupAfterTest(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, "journal");
+  const open = () => startTurnJournal(path, connectOfficeRecords);
+  open().close();
+  const old = 'public-start:["slack","original","C1","9"]';
+  const native = 'public-start:native-only:["slack","original","C2","9"]';
+  const staged = 'public-start:native-only:["slack","original","C3","9"]';
+  const db = new DatabaseSync(path);
+  cleanupAfterTest(() => db.close());
+  db.exec(`DROP TABLE IF EXISTS reply_outbox_features;
+    INSERT INTO legacy_notice_attempts VALUES ('private'), ('legacy-file:held');`);
+  const insert = db.prepare(
+    "INSERT INTO replies VALUES(?,'slack','original',?,'shared','thread','9','notice')",
+  );
+  insert.run(old, "C1");
+  insert.run(native, "C2");
+  insert.run("private", "D1");
+  insert.run("legacy-file:held", "D2");
+  db.prepare(
+    "INSERT INTO public_staging VALUES(?,'slack','original','C3','shared','thread','9','staged')",
+  ).run(staged);
+  db.exec(
+    `CREATE TRIGGER interrupt BEFORE DELETE ON public_staging BEGIN SELECT RAISE(ABORT,'interrupted promotion'); END`,
+  );
+  const attempts = () =>
+    db
+      .prepare("SELECT id FROM legacy_notice_attempts ORDER BY id")
+      .all()
+      .map((row) => row.id);
+  expect(open).toThrow("interrupted promotion");
+  expect(attempts()).toEqual(["legacy-file:held", "private"]);
+  expect(db.prepare("SELECT id FROM public_staging").get()?.id).toBe(staged);
+  db.exec("DROP TRIGGER interrupt");
+  const live = vi.fn(async () => {});
+  const deliverSharedFailure = vi.fn(async () => {});
+  for (let generation = 0; generation < 2; generation++) {
+    const journal = open();
+    try {
+      const outbox = journal.connectOutbox({
+        platform: "slack",
+        installation: "original",
+        deliverSharedFailure,
+        locate: vi.fn(),
+      });
+      await outbox.send(old, live);
+      await outbox.retry();
+      await outbox.send(native, live);
+    } finally {
+      journal.close();
+    }
+    expect(attempts()).toEqual(["legacy-file:held", "private", old, native]);
+    expect(live).not.toHaveBeenCalled();
+    expect(deliverSharedFailure).toHaveBeenCalledExactlyOnceWith("C3", "thread", "9", "staged");
+  }
+});
 
 test.each([true, false])(
   "interrupted shared staging keeps only the original route (redelivery: %s)",
@@ -423,13 +482,58 @@ test.each(["discord", "telegram"] as const)(
   },
 );
 
+test.each(["slack", "discord", "telegram"] as const)(
+  "a recovered %s setup notice with a lost acknowledgement is never sent again",
+  async (platform) => {
+    const { boot, reopen, route, deliverSharedFailure } = stagingJournal(platform);
+    const live = boot();
+    await expect(
+      live.receipt("C1", "thread", {
+        nativeHumanInput: true,
+        hasAttachments: true,
+        materialize: async () => {
+          throw Error("inactive");
+        },
+      })(),
+    ).rejects.toThrow("inactive");
+    reopen();
+    deliverSharedFailure.mockRejectedValueOnce(Error("lost acknowledgement"));
+    await route().retry();
+    await route().retry();
+    reopen();
+    await route().retry();
+    expect(deliverSharedFailure).toHaveBeenCalledOnce();
+  },
+);
+
+test.each(["slack", "discord", "telegram"] as const)(
+  "a restart during a live %s setup notice cannot send the same notice through recovery",
+  async (platform) => {
+    const { boot, reopen, route, deliverSharedFailure } = stagingJournal(platform);
+    const live = boot();
+    live.postNotice.mockImplementationOnce(async () => {
+      reopen();
+      await route().retry();
+      throw Error("lost acknowledgement");
+    });
+    await live.receipt("C1", "thread", {
+      nativeHumanInput: true,
+      hasAttachments: true,
+      materialize: async () => undefined,
+    })();
+    await route().retry();
+    expect(live.postNotice).toHaveBeenCalledOnce();
+    expect(deliverSharedFailure).not.toHaveBeenCalled();
+  },
+);
+
 test("a staged Slack maintenance reply survives a failed send, replay, and restart only on its original thread", async () => {
   const { path, boot, reopen, route, deliverSharedFailure } = stagingJournal("slack");
   const execute = vi.fn(async () => {
     throw new ComputerProvisioningFailure({ cause: Error("fixture-resource-id") });
   });
   const live = boot(execute);
-  live.postNotice.mockRejectedValueOnce(Error("offline"));
+  live.postNotice.mockRejectedValueOnce(new NoticeRefused("offline"));
   const batch = {
     nativeHumanInput: true as const,
     hasAttachments: true,
@@ -488,7 +592,7 @@ test("a rejected batch survives reopening before the original notice is delivere
   live.postNotice.mockImplementation(
     () =>
       new Promise<void>((_, reject) => {
-        offline = () => reject(Error("offline"));
+        offline = () => reject(new NoticeRefused("offline"));
       }),
   );
   const original = live.receipt("C1", "thread", {
@@ -497,13 +601,13 @@ test("a rejected batch survives reopening before the original notice is delivere
     materialize: async () => undefined,
   })();
   await vi.waitFor(() => expect(live.postNotice).toHaveBeenCalledOnce());
+  offline();
+  await original;
   reopen();
   await route("replacement").retry();
   expect(deliverSharedFailure).not.toHaveBeenCalled();
   const originalRoute = route();
   await originalRoute.retry();
-  offline();
-  await original;
   await originalRoute.retry();
   expect(deliverSharedFailure).toHaveBeenCalledExactlyOnceWith(
     "C1",

@@ -95,13 +95,23 @@ export class MessagingIntakeTracker {
 
 const MAX_PENDING_EVENTS = 5;
 
+interface PendingWork {
+  run: () => Promise<void>;
+  next?: PendingWork;
+}
+
 export class MessagingEventQueue {
-  private queue: Array<() => Promise<void>> = [];
+  private first?: PendingWork;
+  private last?: PendingWork;
+  private pending = 0;
   private processing = false;
   private accepting = true;
   private drainWaiters: Array<() => void> = [];
 
-  constructor(private readonly name: string = "") {}
+  constructor(
+    private readonly name: string = "",
+    private readonly retire?: () => void,
+  ) {}
 
   enqueue(work: () => Promise<void>): boolean {
     return this.admit(work) !== "closed";
@@ -110,7 +120,11 @@ export class MessagingEventQueue {
   admit(work: () => Promise<void>): QueueAdmission {
     if (!this.accepting) return "closed";
     if (this.processing) {
-      this.queue.push(work);
+      const entry = { run: work };
+      if (this.last) this.last.next = entry;
+      else this.first = entry;
+      this.last = entry;
+      this.pending++;
       return "waiting";
     }
     void this.drain(work);
@@ -119,7 +133,7 @@ export class MessagingEventQueue {
 
   offerNotice(commit: () => Promise<void>) {
     if (!this.accepting) return "closed" as const;
-    if (this.queue.length >= MAX_PENDING_EVENTS) return "full" as const;
+    if (this.pending >= MAX_PENDING_EVENTS) return "full" as const;
     this.enqueue(commit);
     return "accepted" as const;
   }
@@ -130,9 +144,18 @@ export class MessagingEventQueue {
     return new Promise((resolve) => this.drainWaiters.push(resolve));
   }
 
+  private take() {
+    const entry = this.first;
+    if (!entry) return;
+    this.first = entry.next;
+    if (!this.first) this.last = undefined;
+    this.pending--;
+    return entry.run;
+  }
+
   private async drain(first: () => Promise<void>): Promise<void> {
     this.processing = true;
-    for (let work: typeof first | undefined = first; work; work = this.queue.shift()) {
+    for (let work: typeof first | undefined = first; work; work = this.take()) {
       try {
         await work();
       } catch {
@@ -140,6 +163,10 @@ export class MessagingEventQueue {
       }
     }
     this.processing = false;
+    if (this.retire) {
+      this.accepting = false;
+      this.retire();
+    }
     for (const resolve of this.drainWaiters.splice(0)) resolve();
   }
 }
@@ -162,11 +189,14 @@ export class MessagingQueueMap {
       const { thread, sessionKey, parentMessageId } = route;
       if ((thread && !postInThread) || (parentMessageId && !postReply)) return undefined;
       const channel = route.address.conversationId;
-      const queue = this.get(sessionKey);
+      const generation = this.generation;
       return {
         installation: installation?.() ?? undefined,
         kind: kind(channel),
-        offer: (commit) => (closed() ? "closed" : queue.offerNotice(commit)),
+        offer: (commit) =>
+          closed() || generation !== this.generation
+            ? "closed"
+            : this.get(sessionKey).offerNotice(commit),
         reply: (text) => {
           if (thread && postInThread) return postInThread(channel, thread, text);
           if (parentMessageId && postReply) return postReply(channel, parentMessageId, text);
@@ -177,6 +207,7 @@ export class MessagingQueueMap {
   }
 
   private readonly queues = new Map<string, MessagingEventQueue>();
+  private generation = 0;
 
   constructor(
     private readonly name: string,
@@ -186,14 +217,15 @@ export class MessagingQueueMap {
   get(key: string): MessagingEventQueue {
     let queue = this.queues.get(key);
     if (!queue) {
-      queue = new MessagingEventQueue(this.name);
+      queue = new MessagingEventQueue(this.name, () => this.queues.delete(key));
       if (this.closesNewQueues()) void queue.close();
-      this.queues.set(key, queue);
+      else this.queues.set(key, queue);
     }
     return queue;
   }
 
   async close(): Promise<void> {
+    this.generation++;
     await Promise.all([...this.queues.values()].map((queue) => queue.close()));
   }
 }

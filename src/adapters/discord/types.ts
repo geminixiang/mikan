@@ -125,6 +125,7 @@ export type InstallReceiptOffice = (
 
 export interface DiscordMessagingBotOptions extends NativeChatOptions<DiscordClient> {
   claimInteraction?(id: string): boolean;
+  isDirectChannel?(installation: string, conversationId: string): boolean;
   installOffice?: InstallReceiptOffice;
 }
 

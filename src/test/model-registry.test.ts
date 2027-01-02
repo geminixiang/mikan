@@ -3,11 +3,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resolveAdminModelAccessStatuses } from "../adapters/web/admin/provider-models.js";
 import { defaultModelsJsonPath, MikanModels } from "../harness/models.js";
-import { describe, expect, test, vi } from "vitest";
+import { describe, expect, onTestFinished, test, vi } from "vitest";
 
-function withTempRegistry(config: unknown): MikanModels {
+function withTempRegistry(config?: unknown): MikanModels {
   const dir = mkdtempSync(join(tmpdir(), "mikan-model-registry-"));
-  writeFileSync(join(dir, "models.json"), JSON.stringify(config));
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+  if (config !== undefined) writeFileSync(join(dir, "models.json"), JSON.stringify(config));
   return MikanModels.create({
     modelsJsonPath: join(dir, "models.json"),
   });
@@ -124,9 +125,7 @@ describe("MikanModels.getApiKeyForProvider", () => {
 
 describe("MikanModels built-in catalog", () => {
   test("resolves the onboarding default model and its lazy provider adapter", async () => {
-    const registry = MikanModels.create({
-      modelsJsonPath: join(mkdtempSync(join(tmpdir(), "mikan-catalog-gate-")), "models.json"),
-    });
+    const registry = withTempRegistry();
     const model = registry.resolve("anthropic", "claude-sonnet-4-6");
     expect(model.provider).toBe("anthropic");
     expect(model.id).toBe("claude-sonnet-4-6");

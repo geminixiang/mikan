@@ -32,7 +32,11 @@ import {
   isOrdinaryControl,
   isRetiredNewCommand,
 } from "../commands/manifest.js";
-import { createTelegramResponder, telegramIsRateLimited } from "./context.js";
+import {
+  createTelegramResponder,
+  telegramIsRateLimited,
+  telegramNoticeFailure,
+} from "./context.js";
 import {
   tappedKeyboard,
   tappedSuggestedReplyOf,
@@ -113,11 +117,18 @@ function telegramOccurrence(update: number | undefined, message: number) {
 type MessageFields = Required<
   Pick<NativeChatMessage, "channel" | "direct" | "sessionKey" | "ts" | "user" | "userName" | "text">
 > & { thread?: string };
+interface MessageDelivery {
+  event: SessionEvent;
+  confirm: ConfirmChatReply;
+  topic: number | undefined;
+  messageId: number;
+}
 interface MessageContext {
   nativeId: string | undefined;
   msg: Message;
   chatType: Message["chat"]["type"];
   fields: MessageFields;
+  addressed: boolean;
 }
 
 type SessionEvent = TelegramEvent & { sessionKey: string };
@@ -288,11 +299,9 @@ export class TelegramMessagingBot implements MessagingBot {
             await this.#postTopicNotice(channel, Number(thread), Number(occurrence), text);
             return;
           }
-          const sent = await this.client.api.sendMessage(
-            channel,
-            text,
-            replyOptions(Number(thread ?? occurrence)),
-          );
+          const sent = await this.client.api
+            .sendMessage(channel, text, replyOptions(Number(thread ?? occurrence)))
+            .catch(telegramNoticeFailure);
           confirmedMessageId(Number(channel), sent);
         },
         locate: this.privateRoute(signal),
@@ -405,14 +414,13 @@ export class TelegramMessagingBot implements MessagingBot {
     const { msg, fields } = mc;
     const { channel: chatId, user, ts, thread } = fields;
     if (!this.botUserId || !fromNativeHuman(msg)) return true;
-    const cleaned = this.cleanText(fields.text);
-    if (isOrdinaryControl(cleaned)) return false;
+    if (isOrdinaryControl(fields.text)) return false;
     const { message_id: replyTo, is_topic_message, message_thread_id } = structuredClone(msg);
     const topic = is_topic_message ? message_thread_id : undefined;
     await this.#capture(
       this.#chat.direct(this.botUserId, { channel: chatId, user, peer: chatId, occurrence: ts }),
       {
-        text: cleaned,
+        text: fields.text,
         thread: topic !== undefined ? `topic-${topic}` : (thread ?? null),
         hasAttachments: receipt.hasAttachments,
         materialize: receipt.materialize,
@@ -466,7 +474,9 @@ export class TelegramMessagingBot implements MessagingBot {
 
   async #postTopicNotice(channel: string, topic: number, occurrence: number, text: string) {
     if (!validId(topic)) throw new Error("Missing Telegram topic");
-    const sent = await this.client.api.sendMessage(channel, text, replyOptions(occurrence, topic));
+    const sent = await this.client.api
+      .sendMessage(channel, text, replyOptions(occurrence, topic))
+      .catch(telegramNoticeFailure);
     return String(confirmedMessageId(Number(channel), sent));
   }
 
@@ -541,7 +551,7 @@ export class TelegramMessagingBot implements MessagingBot {
     if (!nativeId || !msg.from || (fields.direct && !fromNativeHuman(msg))) return false;
     const items = this.#fileItems(msg);
     let receive: (() => Promise<SavedAttachments>) | undefined;
-    const text = this.cleanText(fields.text);
+    const { text } = fields;
     const confirm = this.#chat.record({
       ...fields,
       attachments: {
@@ -604,8 +614,15 @@ export class TelegramMessagingBot implements MessagingBot {
     if (msg.from?.is_bot) return null;
     if (msg.is_topic_message && !validId(msg.message_thread_id)) return null;
 
-    const text = msg.text ?? msg.caption ?? "";
-    if (!text && !msg.document && !msg.photo) return null;
+    const content = msg.text ?? msg.caption ?? "";
+    if (!content && !msg.document && !msg.photo) return null;
+    const raw = content.trim();
+    const username = this.botUsername?.toLowerCase();
+    const text = raw
+      .replace(/(^\/[\w-]+|(?<!\w))@(\w+)/g, (match, prefix, name) =>
+        name.toLowerCase() === username ? prefix : match,
+      )
+      .trim();
 
     const channel = String(msg.chat.id);
     const chatType = msg.chat.type;
@@ -625,13 +642,9 @@ export class TelegramMessagingBot implements MessagingBot {
       nativeId,
       msg,
       chatType,
+      addressed: direct || text !== raw,
       fields: { channel, direct, ts, thread, sessionKey, user, userName, text },
     };
-  }
-
-  private cleanText(text: string): string {
-    if (!this.botUsername) return text.trim();
-    return text.replace(new RegExp(`@${this.botUsername}`, "gi"), "").trim();
   }
 
   async #captureOwnerTap(query: CallbackQuery, ephemeral: (text: string) => Promise<void>) {
@@ -688,6 +701,20 @@ export class TelegramMessagingBot implements MessagingBot {
     return this.#handleSuggestedReply(query, update);
   }
 
+  #messageDelivery({ event, confirm, topic, messageId }: MessageDelivery) {
+    const responder = createTelegramResponder(event, this, confirm, topic);
+    const replyToTopic =
+      topic === undefined
+        ? undefined
+        : (notice: string) =>
+            this.#postTopicNotice(event.address.conversationId, topic, messageId, notice);
+    if (replyToTopic)
+      responder.postNotice = async (notice) => {
+        await replyToTopic(notice);
+      };
+    return { responder, replyToTopic };
+  }
+
   async #handleSuggestedReply(query: CallbackQuery, update: number | undefined): Promise<void> {
     const tapped = tappedSuggestedReplyOf(query);
     const tappedMessage = query.message;
@@ -704,11 +731,21 @@ export class TelegramMessagingBot implements MessagingBot {
     const user = String(query.from.id);
     const userName = query.from.username ?? query.from.first_name;
     const ts = `${TELEGRAM_TAP_TS_PREFIX}${query.id}`;
-    const thread = direct ? undefined : String(tappedMessage.message_id);
+    const topic = tappedMessage.is_topic_message ? tappedMessage.message_thread_id : undefined;
+    if (tappedMessage.is_topic_message && !validId(topic)) return;
+    const parentMessageId = String(tappedMessage.message_id);
+    const thread = direct && topic === undefined ? undefined : parentMessageId;
     const original =
       "reply_to_message" in tappedMessage ? tappedMessage.reply_to_message?.message_id : undefined;
     const nativeThread = original === undefined ? thread : String(original);
-    if (this.#chat.publicReceipt && tapped.sessionSuffix && tapped.sessionSuffix !== nativeThread)
+    if (topic !== undefined) {
+      const rootButton = direct && tapped.sessionSuffix === undefined;
+      if (!rootButton && tapped.sessionSuffix !== `topic-${topic}`) return;
+    } else if (
+      this.#chat.publicReceipt &&
+      tapped.sessionSuffix &&
+      tapped.sessionSuffix !== nativeThread
+    )
       return;
     const sessionKey = tapped.sessionSuffix
       ? makeThreadSessionKey(channel, tapped.sessionSuffix)
@@ -722,14 +759,23 @@ export class TelegramMessagingBot implements MessagingBot {
     });
     if (!confirm) return;
     const event = telegramEvent("message", fields);
+    const { responder, replyToTopic } = this.#messageDelivery({
+      event,
+      confirm,
+      topic,
+      messageId: tappedMessage.message_id,
+    });
     await this.#chat.enqueue({
       eventBase: event,
       addressed: true,
+      replyToParentMessage: replyToTopic,
       commitPublic: this.#chat.publicReceipt?.({
         ...publicEventFields(event, nativeId),
-        thread: nativeThread,
+        thread: topic === undefined ? nativeThread : tapped.sessionSuffix,
+        telegramTopic: topic,
+        parentMessageId,
         materialize: async () => [],
-        responder: createTelegramResponder(event, this, confirm),
+        responder,
         bot: this,
       }),
     });
@@ -748,7 +794,7 @@ export class TelegramMessagingBot implements MessagingBot {
   }
 
   async #dispatchCommand(mc: MessageContext, confirm: ConfirmChatReply) {
-    const fields = { ...mc.fields, text: this.cleanText(mc.fields.text) };
+    const { fields } = mc;
     const event = { ...telegramEvent("command", fields), attachments: [] };
     const topic = mc.msg.is_topic_message ? mc.msg.message_thread_id : undefined;
     const responder = createTelegramResponder(event, this, confirm, topic);
@@ -811,10 +857,9 @@ export class TelegramMessagingBot implements MessagingBot {
         if (!ctx.message) return;
         const mc = this.extractMessageContext(ctx.message, ctx.update?.update_id);
         if (!mc || (type === "command" && !fromNativeHuman(mc.msg))) return;
-        const { fields, msg, nativeId } = mc;
-        let text = fields.text;
+        const { fields, msg, nativeId, addressed } = mc;
         if (type === "message") {
-          text = this.cleanText(text);
+          const { text } = fields;
           if (isRetiredNewCommand(text)) return;
           if (enrollmentCommandOf(text)) {
             if (!fields.direct) return this.#guideGroupLogin(mc);
@@ -827,24 +872,14 @@ export class TelegramMessagingBot implements MessagingBot {
           await this.#dispatchCommand(mc, receipt.confirm);
           return;
         }
-        const addressed =
-          fields.direct ||
-          Boolean(
-            this.botUsername &&
-            fields.text.toLowerCase().includes(`@${this.botUsername.toLowerCase()}`),
-          );
-        const event = telegramEvent(type, { ...fields, text });
+        const event = telegramEvent(type, fields);
         const topic = msg.is_topic_message ? msg.message_thread_id : undefined;
-        const responder = createTelegramResponder(event, this, receipt.confirm, topic);
-        const replyToTopic =
-          topic === undefined
-            ? undefined
-            : (notice: string) =>
-                this.#postTopicNotice(fields.channel, topic, Number(fields.ts), notice);
-        if (replyToTopic)
-          responder.postNotice = async (notice) => {
-            await replyToTopic(notice);
-          };
+        const { responder, replyToTopic } = this.#messageDelivery({
+          event,
+          confirm: receipt.confirm,
+          topic,
+          messageId: msg.message_id,
+        });
         await this.#chat.enqueue({
           replyToParentMessage: replyToTopic,
           eventBase: event,

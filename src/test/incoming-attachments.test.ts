@@ -81,6 +81,20 @@ describe("saveIncomingAttachments", () => {
     expect(existsSync(office.stateDir)).toBe(true);
   });
 
+  test("failed downloads leave no durable receipt or published file", async () => {
+    const { office } = makeOffice();
+    const outcome = await office.receiveFiles([
+      {
+        name: "missing.txt",
+        download: async () => {
+          throw Error("offline");
+        },
+      },
+    ]);
+    expect(outcome).toEqual({ saved: [], failed: [{ name: "missing.txt", error: "SAVE_FAILED" }] });
+    expect(existsSync(join(office.stateDir, "receipts"))).toBe(false);
+  });
+
   test("no items: no office materialization, no directories", async () => {
     const { office } = makeOffice();
 

@@ -323,6 +323,7 @@ export interface ConversationRuntimeOptions extends Omit<
     requestId: string;
     id: string;
     pin: object;
+    viewerOnly?: boolean;
     withOffice<R>(
       consume: (
         scope: Pick<ReceiptRun, "officeView" | "sessionStorage" | "workspaceProjection">,

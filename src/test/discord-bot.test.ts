@@ -9,10 +9,14 @@ import { EventEmitter } from "node:events";
 import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ChannelType, Collection, Events, type Guild } from "discord.js";
+import { ChannelType, Collection, Events, type Guild, RateLimitError } from "discord.js";
 import { afterEach, beforeEach, describe, expect, onTestFinished, test, vi } from "vitest";
-import { createRegistrationSource, noticeTransportRegistry } from "../runtime/registered-notice.js";
-import type { MessagingEventHandler } from "../runtime/types.js";
+import {
+  bindDestination,
+  createRegistrationSource,
+  noticeTransportRegistry,
+} from "../runtime/registered-notice.js";
+import type { BindNoticeTarget, MessagingEventHandler } from "../runtime/types.js";
 import { officeInstallations } from "../office/installations.js";
 import { installSessionStorage } from "../sessions/session-store.js";
 import { createOfficeAddress, officeKey } from "../office/index.js";
@@ -384,6 +388,58 @@ describe("DiscordMessagingBot message routing", () => {
     });
     const event = firstHandledEvent(handler);
     expect(event.sessionKey).toBe("DM1");
+  });
+
+  test("registered notices recognize a numeric Discord DM after restart only for its installation", async () => {
+    const first = await startBot(makeHandler(), workspace);
+    first.client.deliverMessage(makeDiscordMessage({ channelId: "101", channel: dmChannel }));
+    first.client.deliverMessage(makeDiscordMessage({ channelId: "202", id: "M2" }));
+    await first.bot.stop();
+
+    const installations = officeInstallations(workspace, installSessionStorage);
+    let bind!: BindNoticeTarget;
+    const bot = new DiscordMessagingBot(makeHandler(), {
+      token: "fixture",
+      client: new FakeDiscordClient(),
+      isDirectChannel: installations.isDiscordDirectChannel,
+      installNoticeTarget: (target) => {
+        bind = target;
+      },
+    });
+    await bot.start();
+    try {
+      const target = bindDestination(bind);
+      const kind = (id: string) =>
+        target({ address: createOfficeAddress("discord", id), sessionKey: id, thread: undefined })
+          ?.kind;
+      expect(kind("101")).toBe("direct");
+      expect(kind("202")).toBe("shared");
+      expect(kind("303")).toBe("shared");
+      expect(installations.isDiscordDirectChannel("OTHER", "101")).toBe(false);
+    } finally {
+      await bot.stop();
+    }
+  });
+
+  test("Discord drains earlier receipts but ignores new events while disconnecting", async () => {
+    const handler = makeHandler();
+    const { bot, client } = await startBot(handler, workspace);
+    client.deliverMessage(makeDiscordMessage());
+    const stopping = bot.stop();
+    client.deliverMessage(makeDiscordMessage({ id: "late" }));
+    client.deliverInteraction(
+      new FakeCommandInteraction({
+        id: "I1",
+        commandName: "session",
+        channelId: "C1",
+        inGuild: true,
+        channel: guildTextChannel,
+      }),
+    );
+    await stopping;
+    expect(handler.handleEvent).toHaveBeenCalledOnce();
+    expect(firstHandledEvent(handler).ts).toBe("M1");
+    expect(readOfficeLog(workingDir, "C1")).toHaveLength(1);
   });
 
   test("uses a persistent top-level session key for shared channels", async () => {
@@ -1020,6 +1076,92 @@ describe("DiscordMessagingBot message routing", () => {
       await bot.stop();
     }
   });
+  test("long guild /model diagnostics fit Discord content limits and stay ephemeral", async () => {
+    const { runtime, snapshots, connectPublic } = generatedFileRuntime(workspace);
+    const client = new FakeDiscordClient();
+    const bot = new DiscordMessagingBot(runtime, {
+      token: "fixture",
+      client,
+      connectPublic,
+      installIntake: snapshots.installDiscordIntake,
+    });
+    const interaction = new FakeCommandInteraction({
+      id: "I1",
+      commandName: "model",
+      channelId: "C1",
+      inGuild: true,
+      channel: guildTextChannel,
+    });
+    interaction.options.getString = () => `example/${"x".repeat(2500)}-end`;
+    await bot.start();
+    client.deliverInteraction(interaction);
+    await bot.stop();
+    expect(interaction.reply).toHaveBeenCalledOnce();
+    const parts = [...interaction.reply.mock.calls, ...interaction.followUp.mock.calls];
+    for (const [part] of parts) {
+      expect(part.ephemeral).toBe(true);
+      expect(part.content.length).toBeLessThanOrEqual(2000);
+    }
+    expect(parts[0]?.[0].content).toContain("example/");
+    expect(parts.at(-1)?.[0].content).toContain("-end");
+  });
+
+  test.each(["reply", "followUp"] as const)(
+    "a Discord interaction notice is retryable only before its first part succeeds (rate limited on %s)",
+    async (part) => {
+      const handler = makeHandler();
+      const { bot, client } = await startBot(handler, workspace);
+      const interaction = new FakeCommandInteraction({
+        id: "I1",
+        commandName: "session",
+        channelId: "C1",
+        inGuild: true,
+        channel: guildTextChannel,
+      });
+      const limited = new RateLimitError({
+        global: false,
+        hash: "bucket",
+        limit: 1,
+        majorParameter: "C1",
+        method: "POST",
+        retryAfter: 1000,
+        route: "/messages",
+        scope: "shared",
+        sublimitTimeout: 0,
+        timeToReset: 1000,
+        url: "https://example.com/messages",
+      });
+      interaction[part].mockRejectedValueOnce(limited);
+      const journal = startTurnJournal(
+        join(workspace.stateDir, "notices.sqlite"),
+        connectOfficeRecords,
+      );
+      onTestFinished(journal.close);
+      vi.mocked(handler.handleEvent).mockImplementation(async (event, _bot, { responder }) => {
+        const facts = {
+          platform: "discord",
+          installation: interaction.applicationId,
+          conversation: interaction.channelId,
+          nativeId: interaction.id,
+          occurrence: interaction.id,
+          actor: interaction.user.id,
+          type: event.type,
+          kind: "shared",
+          responder,
+        };
+        journal.claimPublic(
+          JSON.stringify([facts.platform, facts.installation, facts.conversation, facts.nativeId]),
+        );
+        await journal.publicFailure(facts, "x".repeat(2500));
+        await journal.publicFailure(facts);
+      });
+      client.deliverInteraction(interaction);
+      await bot.stop();
+      expect(interaction.reply).toHaveBeenCalledTimes(part === "reply" ? 2 : 1);
+      expect(interaction.followUp).toHaveBeenCalledOnce();
+    },
+  );
+
   test("/session slash command in shared channels replies ephemerally", async () => {
     const handler = makeHandler();
     handler.handleEvent = vi.fn(async (_event, _bot, context) => {

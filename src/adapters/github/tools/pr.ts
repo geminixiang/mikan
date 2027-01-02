@@ -7,9 +7,7 @@ export const GITHUB_PR_TOOL = "github_pr";
 
 export const githubPrSchema = Type.Object({
   branch: Type.String({
-    description:
-      'Branch you already pushed from your sandbox (e.g. "pi/fix-42"); it becomes the pull ' +
-      "request head.",
+    description: 'Existing remote branch for the pull request head (e.g. "pi/fix-42").',
   }),
   title: Type.String({ description: "Pull request title." }),
   body: optionalString("Pull request description (Markdown)."),
@@ -23,8 +21,8 @@ export function createGithubPrTool() {
   const { tool, setFn } = defineGithubTool<GithubPrFn, typeof githubPrSchema>({
     name: GITHUB_PR_TOOL,
     description:
-      "Open a GitHub pull request (or draft) for a branch you already pushed with git from " +
-      "your sandbox. If the branch already has an open PR, returns that PR instead of " +
+      "Open a GitHub pull request (or draft) for an existing remote branch. This tool does not " +
+      "push commits or grant Git access. If the branch already has an open PR, returns that PR instead of " +
       "opening another. Only available in GitHub issue/PR conversations. You cannot merge — " +
       "humans review and merge the PR.",
     parameters: githubPrSchema,

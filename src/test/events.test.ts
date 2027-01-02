@@ -23,6 +23,7 @@ import { EventScheduler, buildEventPrompt } from "../events/scheduler.js";
 import { createOfficeAddress } from "../office/index.js";
 import type { Office } from "../office/types.js";
 import { reportUserFacingError } from "../observability/index.js";
+import * as disk from "../infrastructure/directory-descriptor.js";
 import * as log from "../log.js";
 import { createWorkspace } from "./workspace-fixture.js";
 
@@ -147,6 +148,44 @@ describe("EventScheduler", () => {
       }
     },
   );
+
+  test("reports a failed reminder read without losing siblings or exposing the error", async () => {
+    const owner = office("slack", "C1");
+    const store = new OfficeEventStore(owner.eventFiles());
+    for (const name of ["private.json", "healthy.json"]) {
+      await store.create(name, {
+        ...owner.address,
+        type: "periodic",
+        schedule: "0 8 * * *",
+        timezone: "UTC",
+        text: name,
+      });
+    }
+    const scheduler = new EventScheduler(
+      bindScheduleRecovery(workspace(), readOfficeSchedules),
+      observeNotices({}),
+    );
+    const read = disk.withReader;
+    let fail = true;
+    const reader = vi.spyOn(disk, "withReader").mockImplementation((path, consume) => {
+      if (fail && path.endsWith("/private.json")) throw Object.assign(Error(path), { code: "EIO" });
+      return read(path, consume);
+    });
+    const warning = vi.spyOn(log, "logWarning").mockImplementation(() => {});
+    try {
+      scheduler.start();
+      expect(scheduler.periodicEvents(owner.address).map((e) => e.text)).toEqual(["healthy.json"]);
+      expect(warning.mock.calls).toEqual([["Some reminders could not be read."]]);
+      scheduler.stop();
+      fail = false;
+      scheduler.start();
+      expect(scheduler.scheduledCount()).toBe(2);
+    } finally {
+      scheduler.stop();
+      reader.mockRestore();
+      warning.mockRestore();
+    }
+  });
 
   test("warns once when reminder files are inaccessible and scans them again on restart", async () => {
     vi.useFakeTimers();
@@ -325,6 +364,8 @@ describe("EventScheduler", () => {
           ]),
         );
         expect(retire).toHaveBeenCalledTimes(phase === "admission" ? 0 : 1);
+        expect(scheduler.scheduledCount()).toBe(0);
+        expect(dest.eventFiles().list()).toEqual(["due.json"]);
       } finally {
         scheduler.stop();
         warning.mockRestore();

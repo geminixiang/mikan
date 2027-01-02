@@ -23,7 +23,7 @@ Channel permission overrides 仍會生效。成功安裝不保證能存取每個
 Adapter 處理：
 
 - DM、guild channels 與 Discord thread channels 中的 `messageCreate`
-- slash commands：`login`、`session`、`stop`、`model` 與 `sandbox`
+- slash commands：`login`、`session`、`desktop`、`model`、`stop`、`compact`、`admin`
 - message attachments
 
 DM 會直接觸發。Guild 訊息通常需要 mention 或 mikan 處理的 reply/thread context。Stop commands 會在一般 trigger gate 前檢查。
@@ -46,7 +46,7 @@ DM 會直接觸發。Guild 訊息通常需要 mention 或 mikan 處理的 reply/
 | Guild 頻道中的 reply    | channel ID        | `<channelId>:<referencedMessageId>`   |
 | Slash command           | 同上              | 從 interaction 的 context 解析        |
 
-因此 thread 與 reply 會分岔出自己的 session，而一般的頻道閒聊則延續該頻道那個持久的 session。Reply 的 scope 是它直接引用的那則訊息，而不是 thread root——對單純的頻道 reply，Discord 並不提供 thread root。DM reply 是例外：DM 本來就是私人對話，因此它會停留在裸的 channel key 上，不會為每則 reply 分岔。
+Guild 中的 thread 與 reply 使用各自獨立的 session，而一般的頻道閒聊則延續該頻道那個持久的 session。Reply 的 scope 是它直接引用的那則訊息，而不是 thread root——對單純的頻道 reply，Discord 並不提供 thread root。DM reply 是例外：DM 本來就是私人對話，因此它會停留在裸的 channel key 上，不會為每則 reply 分岔。
 
 ## 回覆與附件
 

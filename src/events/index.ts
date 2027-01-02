@@ -480,8 +480,8 @@ export class OfficeEventStore implements EventStore {
       ...original,
       platform: original.platform?.toLowerCase() ?? this.address.platform,
     });
-    const { thread, parentMessageId } = original;
-    return this.writeRecord(name, { ...payload, thread, parentMessageId }, previous);
+    const { thread, parentMessageId, userId } = original;
+    return this.writeRecord(name, { ...payload, thread, parentMessageId, userId }, previous);
   }
   async delete(filename: string, personal?: PersonalEventWrite) {
     const name = validateEventFilename(filename),

@@ -20,21 +20,26 @@ export function installSlackStartup(
     return (boot ??= scan());
   });
   async function scan() {
+    const seen = new Set<string>();
     for await (const {
       address,
       sessionKey,
       requestId,
       id,
       pin,
+      viewerOnly,
       current,
       resumed,
       withOffice,
     } of enumerate()) {
       assertSessionKeyBelongsToConversation(sessionKey, address.conversationId);
+      if (seen.has(requestId)) continue;
+      seen.add(requestId);
       const thread = platformThreadOf(sessionKey);
       const target = targetFor(Object.freeze({ address, sessionKey, thread }));
       if (!target) continue;
-      let used = false,
+      let firstAdmission = false,
+        used = false,
         outcome: QueueOutcome = "closed";
       const { offer, reply } = target;
       async function commit() {
@@ -49,11 +54,13 @@ export function installSlackStartup(
             const view = scope.officeView();
             const check = () => current(scope.sessionStorage());
             if (!(await check())) return;
-            await reply("Restarted; continuing");
-            announced = true;
-            if (!(await check())) {
-              refusal = "Not resumed: that conversation already finished.";
-              return;
+            if (!viewerOnly && firstAdmission) {
+              await reply("Restarted; continuing");
+              announced = true;
+              if (!(await check())) {
+                refusal = "Not resumed: that conversation already finished.";
+                return;
+              }
             }
             return execute(
               {
@@ -71,12 +78,16 @@ export function installSlackStartup(
               check,
             );
           });
-          if (resumed() && text !== undefined) await reply(text);
+          if (!viewerOnly && resumed() && text !== undefined) await reply(text);
         } finally {
           if (announced && !resumed()) await reply(refusal);
         }
       }
-      outcome = port.admit(requestId, () => offer(commit));
+      const notice = port.admit(requestId, () => {
+        firstAdmission = true;
+        return offer(commit);
+      });
+      outcome = notice === "accepted" && !firstAdmission ? offer(commit) : notice;
     }
   }
 }

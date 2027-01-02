@@ -678,6 +678,7 @@ describe("GithubMessagingBot", () => {
     expect(handler.handleEvent).not.toHaveBeenCalled();
     expect(client.getCollaboratorPermission).not.toHaveBeenCalled();
     expect(existsSync(join(workingDir, CONVERSATION_OFFICE))).toBe(false);
+    expect(existsSync(join(workingDir, "state", "conversations", CONVERSATION_OFFICE))).toBe(false);
   });
 
   test("unmentioned comments, assignments to others, and a first-contact stop record no participation", async () => {
@@ -732,8 +733,11 @@ describe("GithubMessagingBot", () => {
     expect(client.getCollaboratorPermission).not.toHaveBeenCalled();
   });
   test("a log file in the office directory does not make a conversation participating", async () => {
-    mkdirSync(join(workingDir, CONVERSATION_OFFICE), { recursive: true });
-    writeFileSync(join(workingDir, CONVERSATION_OFFICE, "log.jsonl"), "{}\n");
+    const state = join(workingDir, "state", "conversations", CONVERSATION_OFFICE);
+    for (const dir of [state, join(workingDir, CONVERSATION_OFFICE)]) {
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "log.jsonl"), "{}\n");
+    }
     const bot = await startedBot();
     await deliver(bot, commentDelivery("follow-up question"));
 
@@ -861,6 +865,18 @@ describe("GithubMessagingBot", () => {
     expect(event.text).toContain("# Rename widget");
   });
 
+  test("an assignment can trigger after an opened issue failed intake", async () => {
+    const bot = await startedBot();
+    const office = join(workingDir, CONVERSATION_OFFICE);
+    writeFileSync(office, "not a directory");
+    await deliver(bot, openedDelivery("@acme-agent please take this"));
+    expect(handler.handleEvent).not.toHaveBeenCalled();
+    rmSync(office);
+    await deliver(bot, assignedDelivery("acme-agent"));
+    expect(handler.handleEvent).toHaveBeenCalledTimes(1);
+    expect(firstHandledEvent(handler)[0].text).toContain("[Assigned to you by @alice]");
+  });
+
   test("an issue opened with a mention and assigned to the agent triggers once", async () => {
     const bot = await startedBot();
     await deliver(
@@ -938,6 +954,9 @@ describe("GithubMessagingBot", () => {
       expect(client.getCollaboratorPermission).toHaveBeenCalledWith("octo", "widgets", "alice");
       expect(handler.handleEvent).not.toHaveBeenCalled();
       expect(existsSync(join(workingDir, CONVERSATION_OFFICE))).toBe(false);
+      expect(existsSync(join(workingDir, "state", "conversations", CONVERSATION_OFFICE))).toBe(
+        false,
+      );
     });
 
     test("custom roles fall back to the stronger legacy permission field", async () => {
@@ -996,6 +1015,15 @@ describe("GithubMessagingBot", () => {
     expect(event.text).toContain("please rename this");
     expect(event.text).not.toContain("@acme-agent");
     expect(client.listPullReviewComments).not.toHaveBeenCalled();
+  });
+
+  test("a review reply flags missing context when the root is beyond the first page", async () => {
+    const comments = Array.from({ length: 100 }, (_, id) => makeReviewComment({ id: id + 1 }));
+    client.listPullReviewComments.mockResolvedValue(Object.assign(comments, { partial: true }));
+    const bot = await startedBot();
+    await deliver(bot, reviewCommentDelivery({ in_reply_to_id: 7000 }));
+    expect(firstHandledEvent(handler)[0].text).toContain("Thread context may be incomplete");
+    expect(client.listPullReviewComments).toHaveBeenCalledTimes(1);
   });
 
   test("a mid-thread review reply carries the thread's earlier turns", async () => {
@@ -1181,9 +1209,20 @@ describe("GithubMessagingBot", () => {
   });
 
   test("getChecks without a branch demands one when the conversation is a plain issue", async () => {
-    client.getPullRequest = vi.fn().mockRejectedValue(new Error("404"));
+    const { GithubApiError } = await import("../adapters/github/client.js");
+    client.getPullRequest.mockRejectedValue(
+      new GithubApiError(404, "GET", "/repos/octo/widgets/pulls/5", "Not Found"),
+    );
     const bot = await startedBot();
     await expect(bot.ops.getChecks(CONVERSATION_ID)).rejects.toThrow(/pass the branch/);
+  });
+
+  test("getChecks preserves a failed PR lookup instead of asking for a branch", async () => {
+    const { GithubApiError } = await import("../adapters/github/client.js");
+    const failure = new GithubApiError(500, "GET", "/repos/octo/widgets/pulls/5", "Unavailable");
+    client.getPullRequest.mockRejectedValue(failure);
+    const bot = await startedBot();
+    await expect(bot.ops.getChecks(CONVERSATION_ID)).rejects.toBe(failure);
   });
 
   test("readGithub defaults to the conversation's number and scopes to its repo", async () => {

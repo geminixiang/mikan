@@ -29,7 +29,7 @@ export function italicizeLines(text: string): string {
 function buildMrkdwnContextBlock(text: string): ContextBlock {
   const blockText =
     text.length > MRKDWN_CONTEXT_TEXT_LIMIT
-      ? text.substring(0, MRKDWN_CONTEXT_TEXT_LIMIT - 20) + "\n_(truncated)_"
+      ? text.slice(0, codePointEnd(text, MRKDWN_CONTEXT_TEXT_LIMIT - 20)) + "\n_(truncated)_"
       : text;
   return { type: "context", elements: [{ type: "mrkdwn", text: blockText }] };
 }

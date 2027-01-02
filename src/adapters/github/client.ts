@@ -5,6 +5,7 @@ import type {
   GithubCombinedStatus,
   GithubIssue,
   GithubIssueComment,
+  GithubPage,
   GithubPullRequest,
   GithubPullRequestFile,
   GithubPullRequestReview,
@@ -34,6 +35,10 @@ export function githubIsRateLimited(err: Error): boolean {
 
 export const githubRetry = <T>(fn: () => Promise<T>): Promise<T> =>
   withRetry(fn, { isRateLimited: githubIsRateLimited });
+
+export function githubPage<T extends object>(data: T, partial: boolean): GithubPage<T> {
+  return partial ? Object.assign(data, { partial }) : data;
+}
 
 export const GITHUB_MAX_COMMENT_LENGTH = 60000;
 
@@ -89,12 +94,17 @@ export class GithubClient {
     return await response.text();
   }
 
-  private async json<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
+  private async json<T extends object>(
+    method: "GET" | "POST",
+    path: string,
+    body?: unknown,
+  ): Promise<GithubPage<T>> {
     const response = await this.send(method, path, body);
     if (response.status === 204) {
       throw new Error(`GitHub ${method} ${path} returned no body (${response.status})`);
     }
-    return (await response.json()) as T;
+    const data = (await response.json()) as T;
+    return githubPage(data, /;\s*rel="next"/i.test(response.headers.get("link") ?? ""));
   }
 
   async getAuthenticatedUser() {
@@ -111,7 +121,7 @@ export class GithubClient {
     username: string,
   ): Promise<GithubCollaboratorPermission> {
     try {
-      return await this.json(
+      return await this.json<GithubCollaboratorPermission>(
         "GET",
         `/repos/${owner}/${repo}/collaborators/${encodeURIComponent(username)}/permission`,
       );
@@ -175,9 +185,10 @@ export class GithubClient {
     repo: string,
     branch: string,
   ): Promise<GithubPullRequest | null> {
+    const head = branch.includes(":") ? branch : `${owner}:${branch}`;
     const prs = await this.json<GithubPullRequest[]>(
       "GET",
-      `/repos/${owner}/${repo}/pulls?state=open&head=${encodeURIComponent(`${owner}:${branch}`)}&per_page=1`,
+      `/repos/${owner}/${repo}/pulls?state=open&head=${encodeURIComponent(head)}&per_page=1`,
     );
     return prs[0] ?? null;
   }
@@ -194,7 +205,7 @@ export class GithubClient {
       "GET",
       `/repos/${owner}/${repo}/actions/runs?head_sha=${encodeURIComponent(headSha)}&per_page=20`,
     );
-    return data.workflow_runs;
+    return githubPage(data.workflow_runs, !!data.partial);
   }
 
   async listWorkflowJobs(owner: string, repo: string, runId: number) {
@@ -202,7 +213,7 @@ export class GithubClient {
       "GET",
       `/repos/${owner}/${repo}/actions/runs/${runId}/jobs?per_page=100`,
     );
-    return data.jobs;
+    return githubPage(data.jobs, !!data.partial);
   }
 
   async getJobLog(owner: string, repo: string, jobId: number) {

@@ -26,11 +26,11 @@ GitHub 接入目前是實驗性功能，見 [GitHub 接入](/zh-tw/platform-adap
 
 由 owner 在 `https://github.com/orgs/acme/people` 邀請 `acme-agent`，再用這個帳號登入接受邀請。接著透過 team 或直接授權，讓它在 mikan 要工作的 repo 有角色：
 
-| 角色       | mikan 在該 repo 能做的事                          |
-| ---------- | ------------------------------------------------- |
-| **Read**   | 被 @、被 assign、留言、按 reaction、讀程式碼與 CI |
-| **Triage** | 另外可以管理 label、assignee、關閉 issue          |
-| **Write**  | 另外可以推 branch、開 pull request                |
+| 角色       | mikan 在該 repo 能做的事                         |
+| ---------- | ------------------------------------------------ |
+| **Read**   | 被 @、被 assign、留言、按 reaction、讀取 CI 結果 |
+| **Triage** | 另外可以管理 label、assignee、關閉 issue         |
+| **Write**  | 另外可以從既有 branch 開 pull request            |
 
 角色是上限，mikan 實際能做什麼由第 6 步的設定決定。
 
@@ -47,7 +47,7 @@ GitHub 接入目前是實驗性功能，見 [GitHub 接入](/zh-tw/platform-adap
 
    | 權限                | 設定           | 用途                            |
    | ------------------- | -------------- | ------------------------------- |
-   | **Contents**        | Read and write | 在 sandbox 裡 clone 和 push     |
+   | **Contents**        | Read and write | 僅限 host，不授予沙盒 Git 權限  |
    | **Issues**          | Read and write | 留言、reaction、label、assignee |
    | **Pull requests**   | Read and write | PR 留言、review 回覆、開 PR     |
    | **Actions**         | Read-only      | CI job 與 log                   |
@@ -121,7 +121,7 @@ GitHub bot started as @acme-agent, answering in acme/*
 
 Token 無效時，mikan 會啟動失敗。
 
-mikan 自己從不執行 git。由 GitHub 觸發的 run 在 sandbox 中拿不到任何憑證：GitHub 發送者沒有與機器人的私訊，所以個人 `/login` 不適用，也沒有共享 token（[ADR 0037](https://github.com/geminixiang/mikan/blob/main/docs/adr/0037-credentials-follow-the-sender.md)）。agent 仍能讀公開 repo，並透過 adapter 回覆，adapter 的 token 只留在 host。請保護預設 branch，讓變更只能經由 review 過的 pull request 進入。
+`push` 讓 `github_pr` 從 GitHub 上既有的 branch 開 PR，不會推送 branch 或提供 Git 憑證。由 GitHub 觸發的 run 在 sandbox 中拿不到任何憑證：GitHub 發送者沒有與機器人的私訊，所以個人 `/login` 不適用，也沒有共享 token（[ADR 0037](https://github.com/geminixiang/mikan/blob/main/docs/adr/0037-credentials-follow-the-sender.md)）。agent 仍能讀公開 repo，並透過 adapter 回覆，adapter 的 token 只留在 host。請保護預設 branch，讓變更只能經由 review 過的 pull request 進入。
 
 ## 7. 試試看
 
@@ -139,7 +139,7 @@ mikan 自己從不執行 git。由 GitHub 觸發的 run 在 sandbox 中拿不到
 | Webhook 推送出現紅色叉叉和 401             | `GITHUB_WEBHOOK_SECRET` 和 webhook 的 secret 不同                               | 兩邊設成相同的 secret                      |
 | Webhook 推送連線失敗                       | 網際網路連不到 mikan 的 `LINK_URL`                                              | 檢查 reverse proxy 和 `LINK_PORT`          |
 | 推送成功但 mikan 沒反應                    | Repo 不在 `github.repos`、是公開 repo、觸發方式或使用者未開放，或發送者權限不足 | 檢查第 6 步的設定；mikan 會在 log 寫出原因 |
-| Clone 或留言出現 404                       | Token 等待核准、resource owner 選錯，或帳號沒有權限                             | 重新檢查第 2、3 步                         |
+| 留言出現 404                               | Token 等待核准、resource owner 選錯，或帳號沒有權限                             | 重新檢查第 2、3 步                         |
 | 自動完成或 Assignees 找不到帳號            | 帳號對該 repo 沒有權限                                                          | 照第 2 步調整                              |
 
 mikan 不會補送漏掉的推送。mikan 停機時有人 @ 它的話，請再 @ 一次。

@@ -25,10 +25,9 @@ function makeWorkspace(): string {
 function eventOffice(conversationId: string) {
   const root = makeWorkspace();
   const office = createWorkspace({
-    root,
-    stateDir: join(root, "..", `${conversationId}-state`),
+    root: join(root, "workspace"),
+    stateDir: join(root, "state"),
   }).office(createOfficeAddress("slack", conversationId));
-  tempDirs.push(office.workspace.stateDir);
   office.ensure();
   return office;
 }

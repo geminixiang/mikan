@@ -56,13 +56,16 @@ export function createGithubChecksTool() {
       }
 
       const runs = await checksFns.getChecks(args.branch);
-      if (runs.length === 0) {
+      if (!runs.length && !runs.partial) {
         return "No CI jobs or commit statuses found — CI may not have started yet; try again shortly.";
       }
       const completed = runs.filter((run) => run.status === "completed");
       const failing = completed.filter(isFailing);
       const summary = `${runs.length} check(s): ${completed.length} completed, ${runs.length - completed.length} running, ${failing.length} failing`;
-      return [summary, ...runs.map(formatCheckLine)].join("\n");
+      const notice = runs.partial
+        ? "Partial results: GitHub has more pages. Counts cover only the checks shown.\n"
+        : "";
+      return notice + [summary, ...runs.map(formatCheckLine)].join("\n");
     },
   });
 

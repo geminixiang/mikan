@@ -1,6 +1,7 @@
 import type { PlatformName } from "../../office/types.js";
 import type { PlatformToolPack, PlatformToolPackFactory } from "../../harness/tools/types.js";
 import { createSlackBlockKitTool, SLACK_BLOCKKIT_TOOL } from "./tools/blockkit.js";
+import { rejectedWrite } from "./confirm-delivery.js";
 import type { PlatformSlackOps, SlackToolInvocation } from "./types.js";
 
 export function slackToolPackFactory(
@@ -26,18 +27,36 @@ export function createSlackToolPack(
         setSlackBlockKitOps(null);
         return;
       }
+      const unconfirmed = new Set<string>();
+      async function write<T>(message: object, send: () => Promise<T>) {
+        const key = JSON.stringify(message);
+        if (unconfirmed.has(key))
+          throw new Error(
+            "This Slack write is unconfirmed. Check the conversation before trying again.",
+          );
+        unconfirmed.add(key);
+        try {
+          const result = await send();
+          unconfirmed.delete(key);
+          return result;
+        } catch (error) {
+          if (rejectedWrite(error)) unconfirmed.delete(key);
+          throw error;
+        }
+      }
       setSlackBlockKitOps({
         resolveMentions: (text) => ops.resolveMentions(text),
-        postBlocks: async (args) => {
-          const posted = await ops.postBlocks(blockKit, args);
-          blockKit.confirmed(posted.ts);
-          return posted;
-        },
+        postBlocks: (args) =>
+          write(args, async () => {
+            const posted = await ops.postBlocks(blockKit, args);
+            blockKit.confirmed(posted.ts);
+            return posted;
+          }),
         updateBlocks: async (args) => {
           if (!blockKit.owns(args.ts)) {
             throw new Error("slack_blockkit can only update messages posted by this tool");
           }
-          await ops.updateBlocks(blockKit, args);
+          await write(args, () => ops.updateBlocks(blockKit, args));
         },
       });
     },

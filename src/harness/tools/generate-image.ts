@@ -82,6 +82,7 @@ export function createGenerateImageTool(options: CreateGenerateImageToolOptions)
       const encoded = body?.data?.[0]?.b64_json;
       if (!encoded) throw new Error("Image generation response contained no image");
 
+      signal?.throwIfAborted();
       const fileName = `generated-${randomUUID()}.png`;
       const filePath = join(options.outputDir, fileName);
       const image = Buffer.from(encoded, "base64");

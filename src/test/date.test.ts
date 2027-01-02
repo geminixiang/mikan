@@ -29,7 +29,9 @@ describe("formatLocalTimestamp", () => {
   test("formats epoch correctly", () => {
     const date = new Date(0);
     const result = formatLocalTimestamp(date);
-    expect(result).toMatch(/^1970-01-01 \d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}$/);
+    expect(result).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}$/);
+    expect(Date.parse(result!.replace(" ", "T"))).toBe(0);
+    expect(result!.slice(0, 10)).toBe(date.getTimezoneOffset() > 0 ? "1969-12-31" : "1970-01-01");
   });
 
   test("formats date at month and day boundaries", () => {

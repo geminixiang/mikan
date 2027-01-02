@@ -85,6 +85,7 @@ export function createRunState(): RunnerSessionState {
     pendingTools: new Map(),
     completedTools: [],
     toolProgress: new Map(),
+    progressQueued: false,
     answerStreamStarted: false,
     answerText: "",
     notice: "",
@@ -144,8 +145,10 @@ export function activateRunPresentation(
     wait,
     async finish(session, platform, eventSessionLink) {
       await wait();
-      const status = session.getLastRunStats().status;
+      const { status, replayedSubmission } = session.getLastRunStats();
       if (status === "aborted") runState.stopReason = "aborted";
+      if (status === "failed") runState.stopReason = "error";
+      if (replayedSubmission) return { stopReason: runState.stopReason };
       await finalizeRunResponse(responder, session, runState, {
         model: session.model,
         sessionConversation,
@@ -155,7 +158,7 @@ export function activateRunPresentation(
       });
       await reportUsageSummary(session, platform, { responder, queue, runState, logCtx }, wait);
       return {
-        stopReason: status === "failed" ? "error" : runState.stopReason,
+        stopReason: runState.stopReason,
         errorMessage: runState.errorMessage,
       };
     },
@@ -640,8 +643,11 @@ function acknowledgeWorkOnce(runState: RunnerSessionState, responder: TurnRespon
 
 function presentRunEvent(event: RunEvent, context: ActivePresentation): void {
   const { runState, responder, logCtx, queue } = context;
-  const enqueueProgress = (errorContext: string) =>
+  const enqueueProgress = (errorContext: string) => {
+    if (runState.progressQueued) return;
+    runState.progressQueued = true;
     queue.enqueue(async () => {
+      runState.progressQueued = false;
       const { answerText, notice } = runState;
       const view = formatResponseWithToolProgress(
         responder.showsPartialAnswer ? answerText || notice : notice,
@@ -649,6 +655,7 @@ function presentRunEvent(event: RunEvent, context: ActivePresentation): void {
       );
       if (view) await responder.replaceResponse(view, { final: false });
     }, errorContext);
+  };
   switch (event.type) {
     case "tool_started":
       if (event.toolName !== REACT_TOOL) acknowledgeWorkOnce(runState, responder);
@@ -681,7 +688,7 @@ function presentRunEvent(event: RunEvent, context: ActivePresentation): void {
           () =>
             responder.displayThinking
               ? responder.displayThinking(thinking)
-              : responder.respondDiagnostic(`_${thinking}_`),
+              : responder.respondDiagnostic(`_${disclosePrivateReply(thinking, false)}_`),
           "thinking diagnostic",
         );
       }

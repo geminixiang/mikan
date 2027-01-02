@@ -19,8 +19,33 @@ change in a minor release.
 - In DMs, use the sole verified connection for GitHub, Workspace and Sentry when no name is supplied. Require a name for ambiguous or unsigned connections, including operator-provided defaults. Show numeric Sentry IDs for confirmation. An expired login no longer indefinitely blocks unrelated confirmed services.
 - Explain that the Google Cloud link is for Artifact Registry, not general `gcloud` access. Mark job completions as `[JOB]` in the model input and return public job results to the originating Telegram topic or Discord reply.
 - Warn in [office preflight](src/content/docs/upgrade-2.0.0.md#read-only-path-preflight) when a restored copy could silently lose a personal timer or duplicate a pending office reminder. No automatic repair or replay.
+- Distinguish Slack DMs from shared channels before the model acts. Show the current GitHub sign-in state to the agent. Leave ordinary DM replies free of tool-count labels.
+- After GitHub confirmation in a Slack DM, Mikan can offer Google Cloud sign-in for private dependencies. Cloud confirmation tells you how to continue without replaying the clone. An empty native credential list does not imply that the DM needs another login.
+- Keep Slack restart recovery in the original conversation after a second interruption. Session View submissions stay in the transcript without posting a restart notice or answer to Slack.
+- Keep the original requester when editing a reminder. Avoid collisions when creating several reminders in the same millisecond.
+- Show incomplete GitHub reads and failed check lookups instead of treating them as complete or as non-PRs. Find existing pull requests for fork-qualified branches.
+- Keep Discord DM classification after restart. Split long slash-command diagnostics without changing their visibility.
+- Preserve unrelated files during stale registry lock cleanup and reject workspaces overlapping temporary credential storage.
+- Skip empty attachment receipts when all downloads fail. Reject incomplete HTTP requests instead of passing partial bodies to handlers.
+
+- Stop automatic resends after an unconfirmed Slack, Telegram or Discord setup notice. [Check older pending notices before rollback](src/content/docs/upgrade-2.0.0.md#upgrading-an-earlier-20-beta-interrupted-work-and-notices).
+- Route suggested replies to the correct Telegram topic. Avoid triggering group replies on partial bot mentions.
+- Honor telemetry settings supplied through the daemon’s `--env-file`. Include cache writes in the cost breakdown and show the provider total separately from catalog estimates.
+- Report failed compaction instead of leaving the progress message on screen. Suppress duplicate diagnostics for settled submissions.
+
+### Security
+
+- Redact configured secrets in owner MCP results, including structured field names, and in public progress diagnostics.
+
+### Performance
+
+- Release idle conversation queues and drain bursts in FIFO order without shifting the remaining messages. Reserve Slack streaming capacity only when starting a stream.
+
+- Read recent Slack auto-reply context from the end of the log. Sparse threads can still require a full scan; see [measurements and trade-offs](docs/research/whole-review.md).
 
 ### Changed
+
+- Share the five-minute shutdown grace period between intake and active conversations. This leaves time under PM2’s six-minute stop deadline for cancellation, vault cleanup and telemetry. Drain long jobs before restarting; a slow intake shutdown leaves less time for other active turns.
 
 - Immediate, one-shot and recurring [office events](docs/adr/0060-office-events-in-the-originating-session.md) now queue as system notices in the DM, channel, thread or topic where you created them. They share history and wait for other turns. Legacy files without a session suffix stay at the top level. Disable thread, topic and Discord message-reply timers before downgrading: older builds can post them at the top level.
 - The agent uses [one `event` tool](docs/adr/0061-one-event-tool.md) for reminders and personal schedules. Even in DMs, reminders default to office events. For tasks that need your personal account, say so in your DM. You can change the time of an existing personal schedule without deleting it or changing its owner.
@@ -31,11 +56,6 @@ change in a minor release.
 
 - Optional [Google Cloud MCP](src/content/docs/oauth/google-cloud-sdk.md#google-cloud-mcp) in live Slack DMs. Operators must upgrade both sides and configure a dedicated OpenConnector client. Sign in separately with `/pi-login google_cloud_mcp`: enabled tools can read sensitive data, change or delete resources and incur costs under your IAM permissions. Artifact Registry links do not change. Disable and revoke this access before downgrading.
 - Ask Mikan in a Slack DM to connect Google Cloud or another configured personal OAuth service. Use the private sign-in button and confirm the account back in the same conversation. The existing login commands still work.
-
-### Fixed
-
-- Distinguish Slack DMs from shared channels before the model acts. Show the current GitHub sign-in state to the agent. Leave ordinary DM replies free of tool-count labels.
-- After GitHub confirmation in a Slack DM, Mikan can offer Google Cloud sign-in for private dependencies. Cloud confirmation tells you how to continue without replaying the clone. An empty native credential list does not imply that the DM needs another login.
 
 ## [2.0.0-beta.12]
 

@@ -5,6 +5,7 @@ import {
   needsSlackCanonicalRender,
   renderSlackBlocks,
   resolveSlackMentions,
+  slackDiagnosticContent,
 } from "../adapters/slack/blocks.js";
 
 function isMarkdownBlock(block: KnownBlock): block is MarkdownBlock {
@@ -14,6 +15,12 @@ function isMarkdownBlock(block: KnownBlock): block is MarkdownBlock {
 function markdownTexts(blocks: KnownBlock[]): string[] {
   return blocks.filter(isMarkdownBlock).map((block) => block.text);
 }
+
+test("muted diagnostic truncation does not split an emoji", () => {
+  const prefix = "x".repeat(2979);
+  const { blocks } = slackDiagnosticContent(`${prefix}😀${"x".repeat(30)}`, "muted");
+  expect(blocks?.[0]?.elements[0]).toEqual({ type: "mrkdwn", text: `${prefix}\n_(truncated)_` });
+});
 
 describe("renderSlackBlocks", () => {
   test("renders prose as a native markdown block, verbatim", () => {

@@ -225,8 +225,10 @@ export interface GithubCheckSummary {
   outputSummary: string | null;
 }
 
+export type GithubPage<T> = T & { partial?: boolean };
+
 export interface GithubChecksFns {
-  getChecks: (branch?: string) => Promise<GithubCheckSummary[]>;
+  getChecks: (branch?: string) => Promise<GithubPage<GithubCheckSummary[]>>;
   getJobLog: (jobId: number) => Promise<string>;
 }
 
@@ -234,11 +236,15 @@ export type GithubReadRequest = Static<typeof githubReadSchema> & { number?: num
 
 export type GithubReadResult =
   | { kind: "pr"; pr: GithubPullRequest }
-  | { kind: "pr_files"; files: GithubPullRequestFile[] }
-  | { kind: "pr_reviews"; reviews: GithubPullRequestReview[]; threads: GithubReviewComment[] }
+  | { kind: "pr_files"; files: GithubPage<GithubPullRequestFile[]> }
+  | {
+      kind: "pr_reviews";
+      reviews: GithubPage<GithubPullRequestReview[]>;
+      threads: GithubPage<GithubReviewComment[]>;
+    }
   | { kind: "issue"; issue: GithubIssue }
-  | { kind: "comments"; comments: GithubIssueComment[] }
-  | { kind: "list"; issues: GithubIssue[] };
+  | { kind: "comments"; comments: GithubPage<GithubIssueComment[]> }
+  | { kind: "list"; issues: GithubPage<GithubIssue[]> };
 
 export type GithubIssueRequest = Static<typeof githubIssueSchema> & { number?: number };
 

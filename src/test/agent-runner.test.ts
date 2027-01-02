@@ -544,8 +544,21 @@ describe("PiAgentWrapper.run", () => {
     office.ensure();
     rmSync(memoryPath, { force: true });
     symlinkSync(outside, memoryPath);
-    const { runner } = await createTestRunner();
-    await runner.dispose();
+    const { runner, faux } = await createTestRunner();
+    let prompt = "";
+    faux.setResponses([
+      (context) => {
+        prompt = JSON.stringify(context);
+        return fauxAssistantMessage("done");
+      },
+    ]);
+    try {
+      await runner.run(makeMessage({ text: "memory-check-request" }), makeResponder(), platform);
+      expect(prompt).toContain("memory-check-request");
+      expect(prompt).not.toContain("DO_NOT_LEAK_THIS_SECRET");
+    } finally {
+      await runner.dispose();
+    }
 
     expect(readFileSync(outside, "utf-8")).toBe("DO_NOT_LEAK_THIS_SECRET");
   });
@@ -753,6 +766,33 @@ describe("PiAgentWrapper.run", () => {
     },
   );
 
+  test("failed blocking compaction finalizes the turn as an error without an assistant message", async () => {
+    const { runner, faux } = await createTestRunner();
+    const responder = makeResponder();
+    Object.assign(faux.getModel(), { contextWindow: 30000 });
+    faux.setResponses([
+      fauxAssistantMessage("prior answer"),
+      fauxAssistantMessage("", { stopReason: "error", errorMessage: "400 bad request" }),
+    ]);
+    try {
+      await runner.run(makeMessage(), makeResponder(), platform);
+      const result = await runner.run(
+        makeMessage({ text: "data ".repeat(20000) }),
+        responder,
+        platform,
+      );
+      expect(result.stopReason).toBe("error");
+      expect(responder.replaceResponse).toHaveBeenCalledWith("_Compacting context..._", {
+        final: false,
+      });
+      expect(responder.replaceResponse).toHaveBeenLastCalledWith("_Sorry, something went wrong_", {
+        final: true,
+      });
+    } finally {
+      await runner.dispose();
+    }
+  });
+
   test("a redelivered model failure reports the same outcome without another reply", async () => {
     const { runner, faux } = await createTestRunner();
     const message = makeMessage({ requestId: "slack:C123:1000.1" });
@@ -762,7 +802,10 @@ describe("PiAgentWrapper.run", () => {
     const original = await runner.run(message, makeResponder(), platform);
     expect(original.stopReason).toBe("error");
     const reply = makeResponder();
-    const replay = await runner.run(message, reply, platform);
+    const replay = await runner.run(message, reply, {
+      ...platform,
+      diagnostics: { showUsageSummary: true },
+    });
     expect(replay.stopReason).toBe("error");
     expect(faux.state.callCount).toBe(1);
     expect(reply.replaceResponse).not.toHaveBeenCalled();

@@ -1,4 +1,4 @@
-import { confirmedPost, confirmedStreamMessage } from "./confirm-delivery.js";
+import { confirmedPost, confirmedStreamMessage, noticeFailure } from "./confirm-delivery.js";
 import { nativeDisplay } from "../native-receipts.js";
 import { privateSlackStream, stopSlackStream } from "./private-stream.js";
 import { connectPublicListener, publicEventFields } from "../public-occurrence.js";
@@ -81,6 +81,7 @@ import {
   slackActionInputId,
   unescapeSlackText,
 } from "./input.js";
+import { SLACK_SLASH_SUBTYPE } from "../../office/types.js";
 import type {
   ConversationKind,
   SlackRecentLine,
@@ -185,6 +186,11 @@ function assertSlackFileUrl(url: string): void {
   throw new AttachmentRejectedError(`refusing to send the bot token to ${hostname}`);
 }
 
+function appendSlackInput(scope: SlackIntakeScope, claim: SlackReceiptClaim) {
+  if (claim === "resumed") scope.append("if-missing");
+  else scope.append();
+}
+
 function slackActionContent(action: SlackBlockAction, messageTs: string | undefined) {
   const selectedOption = action.selected_option;
   const selectedOptions = Array.isArray(action.selected_options)
@@ -220,7 +226,7 @@ function slackActionContent(action: SlackBlockAction, messageTs: string | undefi
 
 type SlackControlEntry = Pick<
   SlackIntakeMessage,
-  "channel" | "ts" | "thread" | "user" | "text" | "userName" | "interaction" | "date"
+  "channel" | "ts" | "thread" | "user" | "text" | "userName" | "interaction" | "date" | "subtype"
 >;
 interface ReplyPlan {
   replyMode: SlackRouting["replyMode"];
@@ -346,7 +352,8 @@ export class SlackMessagingBot implements MessagingBot {
         );
       }
 
-      const [, channels] = await Promise.all([this.fetchUsers(), this.fetchChannels()]);
+      const users = this.fetchUsers();
+      const [, channels] = await Promise.all([users, this.fetchChannels(users)]);
       if (this.stopped) return;
       const installation = auth.ok === true ? this.teamId : null;
       history = this.#installHistory?.(() =>
@@ -755,7 +762,7 @@ export class SlackMessagingBot implements MessagingBot {
     };
 
     return {
-      postNotice: respond,
+      postNotice: (text) => respond(text).catch(noticeFailure),
       respond,
       replaceResponse: respond,
       respondDiagnostic: async (responseText, responseOptions) => {
@@ -1022,11 +1029,6 @@ export class SlackMessagingBot implements MessagingBot {
       : undefined;
     if (fileShare && !verifiedSlackFileShare) return;
     if (!input) return;
-    const claim = this.receipts(input.channel).claim(input, Date.now());
-    if (!claim) {
-      log.logInfo(`[${input.channel}] Ignoring redelivered message ${input.ts}`);
-      return;
-    }
     const installation = this.teamId;
     if (
       input.direct &&
@@ -1064,13 +1066,25 @@ export class SlackMessagingBot implements MessagingBot {
         items: this.fileItems(message.files ?? []),
       };
     }
-    const proof = receipt && this.#bindIntake?.(receipt);
+    const receipts = this.receipts(input.channel);
+    const claim = receipts.claim(input, Date.now());
+    if (!claim) {
+      log.logInfo(`[${input.channel}] Ignoring redelivered message ${input.ts}`);
+      return;
+    }
+    let proof: SlackIntakeProof | undefined;
+    let dispatch;
     try {
+      proof = receipt && this.#bindIntake?.(receipt);
       await this.joinReads.get(input.channel);
-      await this.#handleInput(input, claim, proof);
+      dispatch = await this.#prepareInput(input, claim, proof);
+    } catch (error) {
+      receipts.releaseBeforeAdmission(input.id);
+      throw error;
     } finally {
       proof?.release();
     }
+    if (dispatch) await dispatch();
   }
 
   private normalize(
@@ -1127,19 +1141,15 @@ export class SlackMessagingBot implements MessagingBot {
     };
   }
 
-  async #handleInput(
-    input: SlackInput,
-    claim: SlackReceiptClaim,
-    proof?: SlackIntakeProof,
-  ): Promise<void> {
+  async #prepareInput(input: SlackInput, claim: SlackReceiptClaim, proof?: SlackIntakeProof) {
     const receipts = this.receipts(input.channel);
     if (isRetiredNewCommand(input.text)) return receipts.finish(input.id, "record");
     if (!proof || enrollmentCommandOf(input.text)) {
-      if (proof) await this.#guideChannelLogin(input);
-      return receipts.finish(input.id, "record");
+      receipts.finish(input.id, "record");
+      return proof ? () => this.#guideChannelLogin(input) : undefined;
     }
     if (input.sender !== "human" || !input.user) {
-      await proof.enter(async (scope) => scope.append());
+      await proof.enter(async (scope) => appendSlackInput(scope, claim));
       return receipts.finish(input.id, "record");
     }
 
@@ -1160,47 +1170,48 @@ export class SlackMessagingBot implements MessagingBot {
     const resumedRun =
       claim === "resumed" && input.delivery === "live" && receipts.decisionOf(input.id) === "run";
     const admitted = await proof.enter(async (scope) => {
-      const outcome = resumedRun ? ("run" as const) : await this.decide(input, event, scope);
-      scope.append();
-      const runState =
-        outcome !== "record" && claim === "resumed" ? await scope.requestState() : "unseen";
+      const decision = resumedRun ? ("run" as const) : await this.decide(input, event, scope);
+      const state =
+        decision !== "record" && claim === "resumed" ? await scope.requestState() : "unseen";
+      if (state === "unseen") appendSlackInput(scope, claim);
       return {
-        decision: outcome,
-        state: runState,
+        decision,
+        state,
         replyMode: scope.routing.replyMode,
         history: this.#replyHistory.forTarget(scope),
       };
     });
     const { decision, state } = admitted;
     if (decision === "record") return receipts.finish(input.id, decision);
-
-    receipts.decide(input.id, decision, event.sessionKey);
-    if (state !== "unseen") return receipts.finish(input.id);
+    const settle = () => receipts.finish(input.id);
+    if (state !== "unseen") return settle;
+    if (!resumedRun) receipts.decide(input.id, decision, event.sessionKey);
+    const commitPublic = this.#bindResponse(event, admitted, { input, receipt: proof.message });
     if (input.delivery === "history")
       log.logInfo(`[${input.channel}] Answering ${input.ts}, missed while mikan was not running`);
-    const settle = () => receipts.finish(input.id);
-    await processMessageIntake({
-      eventBase: event,
-      commitPublic: this.#bindResponse(event, admitted, { input, receipt: proof.message }),
-      addressed: decision === "run",
-      magicWord: { addressed: addressesMikan(input), scopeFallback: "top-level" },
-      busyPolicy: "queue",
-      processAttachments: async () => [],
-      queueKey: event.sessionKey,
-      enqueue: (key, work) => this.queues.get(key).admit(() => work().finally(settle)),
-      react: (emoji) => this.addReaction(event.channel, event.ts, emoji),
-      handler: this.handler,
-      bot: this,
-      deferAttachmentsUntilRun: true,
-    }).then(
-      (outcome) => {
-        if (outcome !== "enqueued") settle();
-      },
-      (err) => {
-        log.logWarning("Slack message intake failed", String(err));
-        settle();
-      },
-    );
+    return () =>
+      processMessageIntake({
+        eventBase: event,
+        commitPublic,
+        addressed: decision === "run",
+        magicWord: { addressed: addressesMikan(input), scopeFallback: "top-level" },
+        busyPolicy: "queue",
+        processAttachments: async () => [],
+        queueKey: event.sessionKey,
+        enqueue: (key, work) => this.queues.get(key).admit(() => work().finally(settle)),
+        react: (emoji) => this.addReaction(event.channel, event.ts, emoji),
+        handler: this.handler,
+        bot: this,
+        deferAttachmentsUntilRun: true,
+      }).then(
+        (outcome) => {
+          if (outcome !== "enqueued") settle();
+        },
+        (err) => {
+          log.logWarning("Slack message intake failed", String(err));
+          settle();
+        },
+      );
   }
 
   private async decide(
@@ -1259,6 +1270,7 @@ export class SlackMessagingBot implements MessagingBot {
       if (!trigger_id?.trim()) return;
       const control = {
         channel: conversation,
+        subtype: SLACK_SLASH_SUBTYPE,
         ts,
         thread: threadTs || undefined,
         text,
@@ -1323,6 +1335,7 @@ export class SlackMessagingBot implements MessagingBot {
 
     const { text, suggestedReply, interaction } = slackActionContent(action, container.message_ts);
     const ts = `${SLACK_ACTION_TS_PREFIX}${occurrence}`;
+    let claimed: SlackReceipts | undefined;
     const admitted = await this.#withControlReceipt(
       {
         channel: channelId,
@@ -1345,37 +1358,37 @@ export class SlackMessagingBot implements MessagingBot {
           receivedAt,
         );
         if (!result) return;
-        receipts.decide(id, "run", sessionKey);
-        if (result === "new") receipt.append();
-        return {
-          state: result === "resumed" ? await receipt.requestState() : "unseen",
-          replyMode: receipt.routing.replyMode,
-          history,
-        };
+        claimed = receipts;
+        const state = result === "resumed" ? await receipt.requestState() : "unseen";
+        if (state !== "unseen") return { state, receipts, commit: undefined };
+        if (receipts.decisionOf(id) === undefined) receipts.decide(id, "run", sessionKey);
+        appendSlackInput(receipt, result);
+        const conversationKind = slackConversationKind(channelId);
+        const commit = this.#bindResponse(
+          {
+            address: createOfficeAddress("slack", channelId),
+            type: conversationKind === "direct" ? "dm" : "mention",
+            conversationKind,
+            channel: channelId,
+            ts,
+            thread_ts: threadTs,
+            user: userId,
+            text,
+            attachments: [],
+            sessionKey,
+            requestId: id,
+          },
+          { replyMode: receipt.routing.replyMode, history },
+        );
+        return { state, receipts, commit };
       },
-    );
+    ).catch((error) => {
+      claimed?.releaseBeforeAdmission(id);
+      throw error;
+    });
     if (!admitted) return;
-    const { state } = admitted;
-    const receipts = this.receipts(channelId);
+    const { receipts, state, commit } = admitted;
     if (state !== "unseen") return receipts.finish(id);
-
-    const conversationKind = slackConversationKind(channelId);
-    const commit = this.#bindResponse(
-      {
-        address: createOfficeAddress("slack", channelId),
-        type: conversationKind === "direct" ? "dm" : "mention",
-        conversationKind,
-        channel: channelId,
-        ts,
-        thread_ts: threadTs,
-        user: userId,
-        text,
-        attachments: [],
-        sessionKey,
-        requestId: id,
-      },
-      admitted,
-    );
     this.queues.get(sessionKey).enqueue(async () => {
       try {
         if (commit) await commit();
@@ -1627,7 +1640,7 @@ export class SlackMessagingBot implements MessagingBot {
     return { id: c.id, name: `DM:${user ? user.userName : c.id}`, peer: c.user };
   }
 
-  private async fetchChannels() {
+  private async fetchChannels(users: Promise<void>) {
     this.channels.clear();
     const listed = new Map<string, "shared" | "direct">();
     for (const kind of ["shared", "direct"] as const) {
@@ -1642,6 +1655,7 @@ export class SlackMessagingBot implements MessagingBot {
           throw new Error(
             kind === "shared" ? "Slack channel listing failed" : "Slack DM listing failed",
           );
+        if (kind === "direct") await users;
         for (const c of result.channels ?? []) {
           const entry = this.listedChannel(c, kind);
           if (!entry) continue;

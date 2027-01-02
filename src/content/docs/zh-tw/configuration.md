@@ -59,6 +59,8 @@ Office key 無法反推回原始平台 id，因此 host 會在 `~/.mikan/office-
 | `llm.provider`      | `anthropic`                | 主要 AI 供應商                                                                            |
 | `llm.model`         | `claude-sonnet-4-6`        | 主要模型名稱                                                                              |
 | `llm.thinkingLevel` | `off`                      | `off`、`minimal`、`low`、`medium`、`high`、`xhigh` 或 `max`                               |
+| `sandbox.cpus`      | `0.5`                      | mikan 管理的容器的 CPU 上限                                                               |
+| `sandbox.memory`    | `1g`                       | mikan 管理的容器的記憶體上限                                                              |
 | `github.*`          | 選擇 GitHub 時寫入 `repos` | GitHub adapter 要回應哪裡、誰可以觸發；見 [GitHub](/zh-tw/platform-adapters/github/#設定) |
 | `slack.replyMode`   | `top-level`                | Slack 回應模式：`top-level` 或 `thread`                                                   |
 
@@ -123,15 +125,22 @@ Jev 是 auto-reply 的 `jev` 模式以及 `jev` 工具使用的判斷模型。mi
 | ---------------------------------------------- | ------------------------------------------------------------------- |
 | `mikan onboard`                                | 建立必要的全域設定檔                                                |
 | `mikan [--sandbox=<spec>] [working-directory]` | 啟動已設定的平台 bot；working directory 預設為 `~/.mikan/workspace` |
+| `--env-file <path>`                            | 載入已儲存的環境變數，不覆寫現有值                                  |
+| `--sandbox=oci \| oci:<image>`                 | 選擇沙盒映像。預設的 `oci` 使用與已安裝的 mikan 版本對應的發布映像  |
 | `mikan env`                                    | 顯示完整的環境變數清單，以及目前已設定的項目                        |
 | `mikan --version`                              | 顯示已安裝版本                                                      |
 | `mikan --help`                                 | 顯示 CLI 用法與平台 token 摘要                                      |
 | `mikan office list`                            | 列出每個 office key 及其平台與 conversation id                      |
+| `mikan office preflight <workspace>`           | 升級或還原前離線檢查舊路徑和還原排程的風險                          |
 | `mikan office storage`                         | 依歷史檔案大小列出已登記的對話，由大到小，單位為位元組              |
 | `mikan office sessions [office-key]`           | 列出指定對話或全部已登記對話的 Session 與分支關係                   |
 | `mikan office schedules [office-key]`          | 列出週期排程與供操作者核准的定義雜湊                                |
 
+**`mikan office storage`**
+
 由本機安裝的擁有者執行。統計主機上的 `log.jsonl`、`sessions.db` 及 `-wal`、`-shm`、`-journal` 三種附屬檔案的合計，不開啟 SQLite，也不讀聊天內容。`-` 表示缺檔，`0` 表示零位元組，`?` 表示無法檢查。無法檢查的對話不計入總量，指令回傳 1。這是逐檔觀測的檔案長度，不是實占磁碟、備份快照、Session 數量或資料庫健檢。不含工作目錄、舊版聊天檔和未登記的目錄。
+
+**`mikan office sessions`**
 
 使用 `mikan office list` 的完整識別碼。本機擁有者可查看建立時間（UTC）、ID、已記錄的父工作階段與分岔點。不顯示正文或執行狀態，不根據討論串名稱猜測父子關係。指令逐一將完整資料庫和 WAL 複製至主機私有暫存目錄，檢查檔案變動，只用 Pi 開啟副本。請預留最大資料庫、WAL 和 SQLite 作業空間。正常完成或遇錯會移除副本，強制終止後請檢查是否殘留 `mikan-sessions-*` 目錄。來源有變動、不安全或不相容時標示 `unavailable` 並回傳 1。不是跨對話一致快照或原子備份。
 

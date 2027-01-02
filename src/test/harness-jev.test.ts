@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, onTestFinished, test, vi } from "vitest";
 
 const recordJevOutcomeMock = vi.hoisted(() => vi.fn());
 vi.mock("../observability/index.js", () => ({ recordJevOutcome: recordJevOutcomeMock }));
@@ -39,25 +39,23 @@ function requestBody(
 }
 
 describe("evaluateWithJev", () => {
-  const originalKey = process.env.OPENROUTER_API_KEY;
   const originalFetch = global.fetch;
   const fetchMock = vi.fn<typeof fetch>();
 
   beforeEach(() => {
     fetchMock.mockReset();
     recordJevOutcomeMock.mockReset();
+    vi.stubEnv("OPENROUTER_API_KEY", undefined);
+    vi.stubEnv("MIKAN_OPENROUTER_API_KEY", undefined);
     global.fetch = fetchMock;
   });
 
   afterEach(() => {
-    if (originalKey === undefined) delete process.env.OPENROUTER_API_KEY;
-    else process.env.OPENROUTER_API_KEY = originalKey;
+    vi.unstubAllEnvs();
     global.fetch = originalFetch;
   });
 
   test("throws JevNotConfiguredError without a request when OPENROUTER_API_KEY is unset", async () => {
-    delete process.env.OPENROUTER_API_KEY;
-    delete process.env.MIKAN_OPENROUTER_API_KEY;
     await expect(
       evaluateWithJev(
         "state",
@@ -129,9 +127,8 @@ describe("evaluateWithJev", () => {
   });
 
   test("uses the daemon's models.json, so a proxied built-in Jev needs no OpenRouter key", async () => {
-    delete process.env.OPENROUTER_API_KEY;
-    delete process.env.MIKAN_OPENROUTER_API_KEY;
     const dir = mkdtempSync(join(tmpdir(), "mikan-jev-"));
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
     const modelsJsonPath = join(dir, "models.json");
     writeFileSync(
       modelsJsonPath,
@@ -269,6 +266,51 @@ describe("evaluateWithJev", () => {
       confidence: 0.8,
     });
     expect(result.answers.frustration).toEqual({ type: "score", score: 1.2, confidence: 0.7 });
+  });
+
+  test("records one failed outcome when a classifier omits an answer despite a normal stop", async () => {
+    process.env.OPENROUTER_API_KEY = "test-key";
+    const dir = mkdtempSync(join(tmpdir(), "mikan-jev-"));
+    const registry = MikanModels.create({ modelsJsonPath: join(dir, "models.json") });
+    vi.spyOn(registry.models, "classify").mockImplementation(async (model) => ({
+      api: model.api,
+      provider: model.provider,
+      model: model.id,
+      answers: {},
+      stopReason: "stop" as const,
+      timestamp: Date.now(),
+    }));
+    useJevModels(registry);
+    try {
+      await expect(
+        evaluateWithJev(
+          "state",
+          { q: { type: "boolean", instructions: "ok?" } },
+          { caller: "jev_tool" },
+        ),
+      ).rejects.toThrow(/missing answer/);
+      expect(recordJevOutcomeMock).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ status: "error", errorType: "JevRequestError" }),
+      );
+    } finally {
+      useJevModels(undefined);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("records one failure when question validation throws before dispatch", async () => {
+    process.env.OPENROUTER_API_KEY = "test-key";
+    await expect(
+      evaluateWithJev(
+        "state",
+        { q: { type: "score", criteria: [], instructions: "rate" } },
+        { caller: "jev_tool" },
+      ),
+    ).rejects.toThrow(/at least two levels/);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(recordJevOutcomeMock).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ status: "error" }),
+    );
   });
 
   test("throws JevRequestError on a non-ok response and records the failure", async () => {

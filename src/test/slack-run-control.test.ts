@@ -652,9 +652,29 @@ test.for(sseDeliveries)(
       });
       ctx.signal.throwIfAborted();
       if (!turn) throw Error("Expected a local SSE turn");
-      if (delivery === "before an answer") {
-        await turn;
+      if (delivery !== "before an answer") {
+        await Promise.race([
+          lastEdit.promise,
+          turn.then(() => {
+            throw Error("SSE turn ended before the last edit");
+          }),
+        ]);
         ctx.signal.throwIfAborted();
+        expect(diagnosticAfterEdit).toEqual([]);
+        releaseEdit.resolve();
+      }
+      await turn;
+      ctx.signal.throwIfAborted();
+      expect.soft(statuses).toContainEqual({ status: "Thinking", thread_ts: ts });
+      expect.soft(writes.some((w) => w.text?.includes("Thinking…"))).toBe(false);
+      const logged = output.mock.calls.flat().join("\n");
+      expect(
+        logged.includes("Private diagnostic not confirmed: platform did not confirm the post"),
+      ).toBe(delivery === "unconfirmed");
+      expect(logged).not.toContain("First display.");
+      expect(logged).not.toContain("oct_SYNTHETIC_ONLY");
+      expect(JSON.stringify({ writes, edits })).not.toContain("oct_SYNTHETIC_ONLY");
+      if (delivery === "before an answer") {
         expect(writes[0]).toMatchObject({ channel, thread_ts: ts });
         expect(JSON.stringify(writes[0]?.blocks)).toContain(
           "_First display. Second display. Third display [REDACTED]._",
@@ -662,20 +682,7 @@ test.for(sseDeliveries)(
         expect(writes.filter((w) => w.thread_ts)).toHaveLength(1);
         return;
       }
-      await Promise.race([
-        lastEdit.promise,
-        turn.then(() => {
-          throw Error("SSE turn ended before the last edit");
-        }),
-      ]);
-      ctx.signal.throwIfAborted();
-      expect(diagnosticAfterEdit).toEqual([]);
-      releaseEdit.resolve();
-      await turn;
-      ctx.signal.throwIfAborted();
       expect(diagnosticAfterEdit).toEqual([true]);
-      expect.soft(statuses).toContainEqual({ status: "Thinking", thread_ts: ts });
-      expect.soft(writes.some((w) => w.text?.includes("Thinking…"))).toBe(false);
       expect
         .soft(writes.filter((w) => w.thread_ts === answerTs).map((w) => JSON.stringify(w.blocks)))
         .toEqual([
@@ -685,13 +692,6 @@ test.for(sseDeliveries)(
       expect(edits.at(-1)?.includes("couldn't confirm delivery of the thinking text")).toBe(
         delivery === "unconfirmed",
       );
-      const logged = output.mock.calls.flat().join("\n");
-      expect(
-        logged.includes("Private diagnostic not confirmed: platform did not confirm the post"),
-      ).toBe(delivery === "unconfirmed");
-      expect(logged).not.toContain("First display.");
-      expect(logged).not.toContain("oct_SYNTHETIC_ONLY");
-      expect(JSON.stringify(writes)).not.toContain("oct_SYNTHETIC_ONLY");
     } catch (error) {
       bodyError = error;
       if (ctx.signal.aborted && error !== ctx.signal.reason) report(error);

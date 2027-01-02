@@ -1,6 +1,6 @@
 ---
 title: 快速開始
-description: 使用 Telegram 與 Docker sandbox，約 15 分鐘從零到收到第一則機器人回覆。
+description: 使用 Telegram 與 OCI sandbox，約 15 分鐘從零到收到第一則機器人回覆。
 ---
 
 import Install from "../../Install.astro";
@@ -24,7 +24,7 @@ import Install from "../../Install.astro";
 
 精靈會在詢問憑證前將兩個目錄配對。如果在儲存前取消，請保留這兩個目錄並重新執行相同的 `mikan onboard` 指令。配對資訊會保留，設定和憑證不會儲存。
 
-1. 先在 Telegram 傳送 `/newbot` 給 [@BotFather](https://t.me/BotFather)，取得 bot token。準備一組模型 API key，並以執行 mikan 的帳號確認 `docker info` 可用。Linux 建議使用 rootless Podman；只有 Docker 群組權限不代表容器能寫入工作區。
+1. 先在 Telegram 傳送 `/newbot` 給 [@BotFather](https://t.me/BotFather)，取得 bot token。準備一組模型 API key，並以執行 mikan 的帳號確認所選容器引擎的 `info` 指令（`podman info`、`docker info` 或 `nerdctl info`）能成功執行。Linux 建議使用 rootless Podman；一般使用者搭配 rootful Docker 時，即使已加入 Docker 群組，工作區寫入檢查仍會失敗。
 2. 在終端機執行 `mikan onboard`。依序選 Telegram 並輸入 token、選模型供應商並輸入 API key、選建議的 sandbox image，最後確認儲存。非互動模式只會建立設定範本。
 3. 啟動與重新啟動都用精靈印出的指令。以下是建議映像檔的範例。它會載入儲存的金鑰，已匯出的同名變數優先。
 

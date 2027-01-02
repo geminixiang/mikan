@@ -166,21 +166,38 @@ export async function evaluateWithJev<const QUESTIONS extends JevQuestions>(
   options: EvaluateWithJevOptions,
 ): Promise<JevResult<QUESTIONS>> {
   const startedAt = Date.now();
-  const fail = (error: Error): never => {
+  let result: JevResult<QUESTIONS>;
+  try {
+    result = await requestJev(state, questions, options);
+  } catch (error) {
     recordJevOutcome({
       caller: options.caller,
       status: "error",
-      errorType: error.name,
+      errorType: error instanceof Error ? error.name : "Error",
       durationMs: Date.now() - startedAt,
     });
     throw error;
-  };
+  }
+  recordJevOutcome({
+    caller: options.caller,
+    status: "ok",
+    inputTokens: result.usage.inputTokens,
+    outputTokens: result.usage.outputTokens,
+    costUsd: result.usage.cost,
+    durationMs: Date.now() - startedAt,
+  });
 
+  return result;
+}
+
+async function requestJev<QUESTIONS extends JevQuestions>(
+  state: JevEntry,
+  questions: QUESTIONS,
+  options: EvaluateWithJevOptions,
+): Promise<JevResult<QUESTIONS>> {
   const model = await availableJev();
   if (!model)
-    return fail(
-      new JevNotConfiguredError(jevCatalog().map(({ provider, id }) => `${provider}/${id}`)),
-    );
+    throw new JevNotConfiguredError(jevCatalog().map(({ provider, id }) => `${provider}/${id}`));
 
   const result = await models().classify(
     model,
@@ -193,7 +210,7 @@ export async function evaluateWithJev<const QUESTIONS extends JevQuestions>(
     { signal: options.abortSignal, timeoutMs: JEV_TIMEOUT_MS, maxRetries: JEV_MAX_RETRIES },
   );
   if (result.stopReason !== "stop") {
-    return fail(new JevRequestError(result.errorMessage ?? `Jev request ${result.stopReason}`));
+    throw new JevRequestError(result.errorMessage ?? `Jev request ${result.stopReason}`);
   }
 
   const usage = {
@@ -201,19 +218,10 @@ export async function evaluateWithJev<const QUESTIONS extends JevQuestions>(
     outputTokens: result.usage?.output,
     cost: result.usage?.cost.total,
   };
-  recordJevOutcome({
-    caller: options.caller,
-    status: "ok",
-    inputTokens: usage.inputTokens,
-    outputTokens: usage.outputTokens,
-    costUsd: usage.cost,
-    durationMs: Date.now() - startedAt,
-  });
-
   const answers = {} as { [ID in keyof QUESTIONS]: JevAnswer<QUESTIONS[ID]> };
   for (const id of Object.keys(questions)) {
     const answer = result.answers[id];
-    if (!answer) return fail(new JevRequestError(`Jev response missing answer for "${id}"`));
+    if (!answer) throw new JevRequestError(`Jev response missing answer for "${id}"`);
     (answers as Record<string, JevAnswer<JevQuestion>>)[id] = fromClassifierAnswer(answer);
   }
 

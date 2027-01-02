@@ -30,7 +30,7 @@ Use `Node.js >=24.15.0`. Run these commands under the same account that will run
 
 1. In Telegram, send `/newbot` to [@BotFather](https://t.me/BotFather). Choose a name and username. Keep the returned bot token private.
 2. Have an Anthropic or OpenAI API key with access to the chosen model ready. For a compatible custom provider, also get its base URL and model ID.
-3. Start Docker and check `docker info`, or use Podman or nerdctl. On Linux, prefer rootless Podman under your own account. Membership in the Docker group alone does not let a rootful container write your files. On macOS, use a home directory shared with the engine VM.
+3. Start Docker and check `docker info`, or use Podman or nerdctl. On Linux, prefer rootless Podman under your own account. A non-root account with rootful Docker fails the workspace write check even if it belongs to the Docker group. On macOS, use a home directory shared with the engine VM.
 
 ## Set up once
 

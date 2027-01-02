@@ -13,7 +13,7 @@ test.each(["registration", "interruption"] as const)(
       operation === "registration"
         ? Reflect.apply(SessionStore.engineRegistration, SessionStore, [forged, "dm"])
         : Reflect.apply(SessionStore.whileCheckingInterruption, SessionStore, [forged, run]);
-    await attempted.catch(() => undefined);
+    await expect(attempted).rejects.toThrow("Session storage is outside the admitted work");
     expect(pathRead).not.toHaveBeenCalled();
     expect(run).not.toHaveBeenCalled();
   },

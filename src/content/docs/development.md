@@ -61,18 +61,20 @@ Run the smallest relevant check while developing, then run lint, format check, t
 npm run test:office:docker
 ```
 
-This one is not part of `npm test`: it needs a working Docker daemon. It creates two office directories and mounts them into real containers to prove an office cannot read outside its own mount, including through symlinks. Set `MIKAN_OFFICE_TEST_IMAGE` to use an image other than `alpine:3.21`.
+This check runs outside `npm test` and needs a working Docker daemon. It creates two office directories but mounts only one, then checks that writes persist and symlinks cannot expose unmounted files. The container must also fetch `https://example.com` with `wget`. Set `MIKAN_OFFICE_TEST_IMAGE` to use an image other than `alpine:3.21`; the check fails if `wget` is missing or the request fails.
 
 ## Local runtime
 
-Use a separate state directory so development does not overwrite a production instance:
+Use a separate home directory to keep development state apart from production. For a fresh install, let `onboard` create the workspace and pass that same path to the daemon:
 
 ```bash
-HOME="$HOME/mikan-dev" ./dist/main.js onboard
-HOME="$HOME/mikan-dev" ./dist/main.js --sandbox=oci /path/to/workspace
+dev_home="$HOME/mikan-dev"
+mkdir -p "$dev_home"
+HOME="$dev_home" ./dist/main.js onboard "$dev_home/workspace"
+HOME="$dev_home" ./dist/main.js --env-file "$dev_home/.mikan/mikan.env" --sandbox=oci "$dev_home/workspace"
 ```
 
-At least one complete platform credential set is still required for normal bot mode.
+Normal bot mode requires a complete set of credentials for at least one platform. With `--env-file`, existing shell variables take precedence, so check that they point to test accounts.
 
 Conversation directories in that workspace are named by office key, not by raw platform id. `HOME="$HOME/mikan-dev" ./dist/main.js office list` prints the registry — which platform and raw conversation id each office belongs to.
 

@@ -2217,28 +2217,33 @@ describe("ChatHistorySync", () => {
     });
 
     const session = await SessionStore.open(office, scope.key);
-    await session.appendMessage({
-      role: "user",
-      content: [{ type: "text", text: "[alice]: current message" }],
-      timestamp: 1,
-    });
-    await session.appendMessage({
-      role: "assistant",
-      content: [{ type: "text", text: "u2" }],
-      api: "platform-history",
-      provider: "platform-history",
-      model: "platform-history",
-      usage: {
-        input: 0,
-        output: 0,
-        cacheRead: 0,
-        cacheWrite: 0,
-        totalTokens: 0,
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-      },
-      stopReason: "stop",
-      timestamp: 2,
-    });
+    try {
+      await session.appendMessage({
+        role: "user",
+        content: [{ type: "text", text: "[alice]: current message" }],
+        timestamp: 1,
+      });
+      await session.appendMessage({
+        role: "assistant",
+        content: [{ type: "text", text: "u2" }],
+        api: "platform-history",
+        provider: "platform-history",
+        model: "platform-history",
+        usage: {
+          input: 0,
+          output: 0,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 0,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+        stopReason: "stop",
+        timestamp: 2,
+      });
+    } finally {
+      await session.close();
+    }
+    await syncViaRuntimePath(manager, office, scope.key, scope.key, "1000.0003");
 
     expect(await countJsonlEntries(scope.key, (entry) => entry.type === "session")).toBe(1);
     expect(
@@ -2247,7 +2252,10 @@ describe("ChatHistorySync", () => {
         (entry) => entry.type === "custom" && entry.customType === "mikan.chat_sync",
       ),
     ).toBe(1);
-    expect((await sessionRaw(scope.key)).match(/\bu0\b/g)).toHaveLength(1);
+    const raw = await sessionRaw(scope.key);
+    for (const message of [/\bu0\b/g, /\bu1\b/g, /current message/g, /\bu2\b/g]) {
+      expect(raw.match(message)).toHaveLength(1);
+    }
   });
 
   test("thread bootstrap sync is a no-op when only the represented root is in scope", async () => {
@@ -2288,15 +2296,7 @@ describe("ChatHistorySync", () => {
       sessionKey: "C123:2000.0001",
       currentMessageId: "2000.0002",
     });
-    const session = await SessionStore.open(office, scope.key);
-
-    await manager.syncSessionManager({
-      office,
-      chat: historyReader(office),
-      sessionKey: "C123:2000.0001",
-      sessionManager: session,
-      currentMessageId: "2000.0002",
-    });
+    await syncViaRuntimePath(manager, office, scope.key, scope.key, "2000.0002");
 
     expect(
       await countJsonlEntries(

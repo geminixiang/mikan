@@ -259,14 +259,18 @@ export class GithubMessagingBot implements MessagingBot {
     }
   }
 
-  private claimBodyTrigger(conversationId: string): boolean {
+  private claimBodyTrigger(conversationId: string) {
     const now = Date.now();
     for (const [key, expiresAt] of this.bodyTriggers) {
       if (expiresAt <= now) this.bodyTriggers.delete(key);
     }
-    if (this.bodyTriggers.has(conversationId)) return false;
-    this.bodyTriggers.set(conversationId, now + BODY_TRIGGER_WINDOW_MS);
-    return true;
+    if (this.bodyTriggers.has(conversationId)) return;
+    const expiresAt = now + BODY_TRIGGER_WINDOW_MS;
+    this.bodyTriggers.set(conversationId, expiresAt);
+    return () => {
+      if (this.bodyTriggers.get(conversationId) === expiresAt)
+        this.bodyTriggers.delete(conversationId);
+    };
   }
 
   async #handleActivity(received: ReceivedActivity, binding: GithubParticipation): Promise<void> {
@@ -290,9 +294,7 @@ export class GithubMessagingBot implements MessagingBot {
       return;
     }
     if (this.stopped || this.#identity !== identity) return;
-    if (activity.ts === GITHUB_ISSUE_BODY_TS && !this.claimBodyTrigger(conversationId)) return;
-    if (!binding.admit()) return;
-    await this.#handleIncoming(received, participating, trigger);
+    await this.#handleIncoming(received, binding, trigger);
   }
 
   private mentionPattern(): RegExp | null {
@@ -331,9 +333,10 @@ export class GithubMessagingBot implements MessagingBot {
 
   async #handleIncoming(
     received: ReceivedActivity,
-    participating: boolean,
+    binding: GithubParticipation,
     trigger: GithubTrigger,
   ): Promise<void> {
+    const { participating } = binding;
     const { activity, ref, conversationId, guid } = received;
     const { ts, review, sender } = activity;
     const user = sender.login;
@@ -348,6 +351,8 @@ export class GithubMessagingBot implements MessagingBot {
     const identity = this.#identity;
     if (!identity || !this.#appendVerified) return;
     const active = () => !this.stopped && this.#identity === identity;
+    const release = bodyEvent ? this.claimBodyTrigger(conversationId) : undefined;
+    if (bodyEvent && !release) return;
     const actual = Object.freeze({});
     this.#intakeReceipts.set(
       actual,
@@ -370,9 +375,11 @@ export class GithubMessagingBot implements MessagingBot {
     );
     let admitted;
     try {
+      if (!binding.admit()) return;
       admitted = await this.#appendVerified(actual);
       if (!admitted) return;
     } finally {
+      if (!admitted) release?.();
       this.#intakeReceipts.delete(actual);
     }
     if (!active()) return;
@@ -459,7 +466,7 @@ export class GithubMessagingBot implements MessagingBot {
       const all = await githubRetry(() =>
         this.client.listPullReviewComments(ref.owner, ref.repo, ref.number),
       );
-      return all
+      const turns = all
         .filter(
           (comment) =>
             (comment.id === rootId || comment.in_reply_to_id === rootId) && comment.id < beforeId,
@@ -472,6 +479,9 @@ export class GithubMessagingBot implements MessagingBot {
               : comment.body;
           return `@${comment.user.login}: ${body}`;
         });
+      if (all.partial)
+        turns.push("Thread context may be incomplete: GitHub has more review comments.");
+      return turns;
     } catch (err) {
       log.logWarning(
         `GitHub: could not fetch review thread context for ${ref.owner}/${ref.repo}#${ref.number}`,

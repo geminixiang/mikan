@@ -185,13 +185,17 @@ for (const failure of [
 test("does not mint or delete unrelated tokens during startup", async () => {
   const { config, oc, fetch } = setup(false);
   await expect(prepareOpenConnector(config)).rejects.toThrow(/runtime authentication/i);
-  oc.mint({ name: "unrelated" });
+  const { record } = oc.mint({ name: "unrelated" });
   await expect(prepareOpenConnector(config)).resolves.toBeDefined();
   expect(
     fetch.mock.calls.some(
       ([url, init]) => String(url).endsWith("/api/runtime-tokens") && init?.method === "POST",
     ),
   ).toBe(false);
+  const inventory = await oc.fetch(new URL("/api/runtime-tokens", endpoint), {
+    headers: { Authorization: `Bearer ${adminToken}` },
+  });
+  expect(await inventory.json()).toContainEqual(record);
   expect(oc.dispatches).toEqual([]);
 });
 

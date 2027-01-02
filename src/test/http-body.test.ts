@@ -1,7 +1,7 @@
 import { IncomingMessage, ServerResponse } from "node:http";
 import { Socket } from "node:net";
 import { describe, expect, test } from "vitest";
-import { readRawBody } from "../adapters/web/portal-shell.js";
+import { readJsonBody, readRawBody } from "../adapters/web/portal-shell.js";
 
 function makeReq(chunks: string[]): IncomingMessage {
   const req = new IncomingMessage(new Socket());
@@ -44,14 +44,37 @@ describe("readRawBody", () => {
     expect(req.destroyed).toBe(true);
   });
 
-  test("resolves on 'error' event without throwing", async () => {
+  test("rejects a partial request on stream error without throwing", async () => {
     const req = new IncomingMessage(new Socket());
     setImmediate(() => {
       req.push(Buffer.from("partial"));
       setImmediate(() => req.destroy(new Error("socket hang up")));
     });
     const result = await readRawBody(req, makeRes(req), 1024);
-    expect(result).toBe("partial");
+    expect(result).toBeNull();
+  });
+
+  test.each(["aborted", "close", "error"])(
+    "does not accept a syntactically valid JSON prefix on %s",
+    async (event) => {
+      const req = new IncomingMessage(new Socket());
+      const res = makeRes(req);
+      const read = readJsonBody(req, res, 1024);
+      req.emit("data", Buffer.from('{"text":"send"}'));
+      req.emit(event);
+      req.emit("end");
+      expect(await read).toBeNull();
+      expect(res.statusCode).toBe(400);
+      expect(res.writableEnded).toBe(true);
+    },
+  );
+
+  test("a close after end does not write a second response", async () => {
+    const req = makeReq(["{}"]);
+    const res = makeRes(req);
+    expect(await readJsonBody(req, res, 1024)).toEqual({});
+    req.emit("close");
+    expect(res.headersSent).toBe(false);
   });
 
   test("decodes multi-byte UTF-8 sequences split across chunks", async () => {

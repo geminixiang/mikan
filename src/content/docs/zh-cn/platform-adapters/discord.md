@@ -23,10 +23,10 @@ mikan /path/to/workspace
 适配器处理：
 
 - DM、guild 频道和 Discord 话题频道中的 `messageCreate`
-- slash commands：`login`、`session`、`stop`、`model` 和 `sandbox`
+- slash commands：`login`、`session`、`desktop`、`model`、`stop`、`compact`、`admin`
 - 消息附件
 
-DM 会直接触发。Guild 消息通常需要提及、mikan 所处理的回复/话题上下文，或匹配的自动回复策略。停止命令会在正常触发 gate 之前检查。
+DM 会直接触发。Guild 消息通常需要提及或 mikan 所处理的回复/话题上下文。停止命令会在正常触发 gate 之前检查。
 
 ## Slash command 注册
 
@@ -46,7 +46,7 @@ DM 会直接触发。Guild 消息通常需要提及、mikan 所处理的回复/�
 | Guild 频道中的回复 | 频道 ID    | `<channelId>:<referencedMessageId>`   |
 | Slash command      | 同上       | 根据 interaction 的上下文解析         |
 
-因此话题和回复会分叉出各自的会话，而普通的频道闲聊则延续该频道的持久会话。回复的范围限定在它直接引用的那条消息上，而不是 Discord 对普通频道回复并不提供的话题根。DM 回复是例外：DM 本身已经是私密对话，因此它保持在裸频道密钥上，不会按回复分叉。
+Guild 中的话题和回复使用各自独立的会话，而普通的频道闲聊则延续该频道的持久会话。回复的范围限定在它直接引用的那条消息上，而不是 Discord 对普通频道回复并不提供的话题根。DM 回复是例外：DM 本身已经是私密对话，因此它保持在裸频道密钥上，不会按回复分叉。
 
 ## 回复和附件
 

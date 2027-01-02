@@ -374,7 +374,7 @@ export async function createRunner(options: CreateRunnerOptions): Promise<PiAgen
       models: modelRegistry,
       sessionStore,
     });
-    const registrations = [...toolBindings.tools, ...mcpTools.map(withSecretRedaction)];
+    const registrations = [...toolBindings.tools, ...mcpTools];
     options.signal?.throwIfAborted();
     toolContext.subagents = session.subagentHost();
     const runState = createRunState();

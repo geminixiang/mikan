@@ -1,7 +1,7 @@
 import type { ToolRegistration } from "@earendil-works/pi-durable";
 import { Type, type Static } from "typebox";
 import type { SlackBlockKitOps } from "../types.js";
-import { renderSlackBlocks } from "../blocks.js";
+import { hasRoomForSlackBlock, renderSlackBlocks } from "../blocks.js";
 import { errorMessage } from "../../../unknown-values.js";
 import { disclosePrivateReply } from "../../../harness/tools/secret-redaction.js";
 import { LABEL_PARAMETER } from "../../../harness/tools/host-fn-tool.js";
@@ -10,7 +10,7 @@ export const SLACK_BLOCKKIT_TOOL = "slack_blockkit";
 
 const MAX_BUTTONS = 10;
 const MAX_MENU_OPTIONS = 100;
-const MAX_MESSAGE_BLOCKS = 50;
+const PLACEHOLDER_LIMIT = 150;
 const BUTTON_TEXT_LIMIT = 75;
 const VALUE_LIMIT = 2000;
 
@@ -47,7 +47,7 @@ const blockkitSchema = Type.Object({
   menu: Type.Optional(
     Type.Object(
       {
-        placeholder: Type.String({ minLength: 1, maxLength: 150 }),
+        placeholder: Type.String({ minLength: 1, maxLength: PLACEHOLDER_LIMIT }),
         options: Type.Array(choice("The option as shown in the menu."), {
           minItems: 1,
           maxItems: MAX_MENU_OPTIONS,
@@ -69,10 +69,15 @@ const blockkitSchema = Type.Object({
 
 type BlockKitArgs = Static<typeof blockkitSchema>;
 
-const plainText = (text: string) => ({
-  type: "plain_text",
-  text: disclosePrivateReply(text, false),
-});
+function plainText(source: string, limit = BUTTON_TEXT_LIMIT) {
+  const text = disclosePrivateReply(source, false);
+  if ([...text].length > limit) {
+    throw new Error(
+      `Shorten the button or menu text to ${limit} characters or fewer after redaction.`,
+    );
+  }
+  return { type: "plain_text", text };
+}
 
 function actionValue(value: string): string {
   if (disclosePrivateReply(value, false) !== value)
@@ -100,7 +105,7 @@ function interactiveElements(args: BlockKitArgs): object[] {
     {
       type: args.menu.multiple ? "multi_static_select" : "static_select",
       action_id: "menu",
-      placeholder: plainText(args.menu.placeholder),
+      placeholder: plainText(args.menu.placeholder, PLACEHOLDER_LIMIT),
       options,
     },
   ];
@@ -113,9 +118,9 @@ function buildMessage(
   const rendered = renderSlackBlocks(disclosePrivateReply(ops.resolveMentions(args.text), false));
   const elements = interactiveElements(args);
   if (elements.length === 0) return rendered;
-  if (rendered.blocks.length >= MAX_MESSAGE_BLOCKS) {
+  if (!hasRoomForSlackBlock(rendered.blocks)) {
     throw new Error(
-      `The text renders to ${rendered.blocks.length} blocks, which leaves no room for the buttons. Shorten it or attach the long content as a file.`,
+      "The rendered text leaves no room for the buttons. Shorten it or attach the long content as a file.",
     );
   }
   return { text: rendered.text, blocks: [...rendered.blocks, { type: "actions", elements }] };

@@ -11,7 +11,13 @@ git remote -v
 git tag --list | tail -20
 ```
 
-Leave unrelated modified files unstaged; another agent may share the checkout.
+Work from a clean, isolated release branch based on the reviewed main commit. If another agent shares the checkout, create a separate worktree before touching version files. Never include existing staged or unstaged edits, even in release files.
+
+```bash
+git worktree add -b release/<version> ../mikan-release-<version> <reviewed-main-sha>
+cd ../mikan-release-<version>
+npm ci
+```
 
 ### 2. Sync version files
 
@@ -45,7 +51,7 @@ Stage version files and CHANGELOG together — the bump and the changelog entry 
 ```bash
 node scripts/check-release.mjs && git add package.json package-lock.json CHANGELOG.md
 git commit -m "chore: bump version to <version>"
-git push origin main
+git push origin HEAD:main
 ```
 
 ### 5. Draft release notes
@@ -106,7 +112,7 @@ Report the released version, the version-bump commit, the release URL, and the n
 
 ## Restarting a PM2-supervised mikan after a secret changes
 
-A release or hotfix that rotates a secret needs the running instance restarted, and the restart reaches production: the owner approves it (`AGENTS.md`, Boundaries).
+A release or hotfix that rotates a secret needs the running instance restarted, and the restart reaches production: the owner approves it (`AGENTS.md`, Safety rules, item 3).
 
 - Restart with `pm2 delete <app> && pm2 start <ecosystem-file> --only <app>`. `pm2 restart <app> --update-env`, and `pm2 stop` then `pm2 start` by app name, reapply the `env` object PM2 cached at the original start and do not load the ecosystem file again, so a rotated value in an env file read by `loadEnvFile()` is silently ignored.
 - A stale cached env can fail on a variable you did not touch, such as `invalid_auth` for another token, because the whole object is stale. Check every credential the process loads before chasing the one you edited.

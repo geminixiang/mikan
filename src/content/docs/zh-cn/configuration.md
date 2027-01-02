@@ -59,6 +59,8 @@ office key 无法反推回原始平台 id，因此主机会在 `~/.mikan/office-
 | `llm.provider`      | `anthropic`                | 主 AI 提供商                                                                              |
 | `llm.model`         | `claude-sonnet-4-6`        | 主模型名称                                                                                |
 | `llm.thinkingLevel` | `off`                      | `off`、`minimal`、`low`、`medium`、`high`、`xhigh` 或 `max`                               |
+| `sandbox.cpus`      | `0.5`                      | mikan 管理的容器的 CPU 上限                                                               |
+| `sandbox.memory`    | `1g`                       | mikan 管理的容器的内存上限                                                                |
 | `github.*`          | 选择 GitHub 时写入 `repos` | GitHub adapter 要回应哪里、谁可以触发；见 [GitHub](/zh-cn/platform-adapters/github/#配置) |
 | `slack.replyMode`   | `top-level`                | Slack 回复模式：`top-level` 或 `thread`                                                   |
 
@@ -123,15 +125,22 @@ Jev 是 auto-reply 的 `jev` 模式以及 `jev` 工具使用的判断模型。mi
 | ---------------------------------------------- | --------------------------------------------------------- |
 | `mikan onboard`                                | 创建必需的全局设置文件                                    |
 | `mikan [--sandbox=<spec>] [working-directory]` | 启动已配置的平台 bot；工作目录默认为 `~/.mikan/workspace` |
+| `--env-file <path>`                            | 加载已保存的环境变量，不覆盖现有值                        |
+| `--sandbox=oci \| oci:<image>`                 | 默认的 `oci` 使用与已安装的 mikan 版本匹配的发布镜像      |
 | `mikan env`                                    | 显示完整的环境变量清单及当前的设置状态                    |
 | `mikan --version`                              | 输出已安装版本                                            |
 | `mikan --help`                                 | 显示 CLI 用法与平台令牌摘要                               |
 | `mikan office list`                            | 列出每个 office key 及其平台和对话 id                     |
+| `mikan office preflight <workspace>`           | 升级或恢复前离线检查旧路径和恢复排程的风险                |
 | `mikan office storage`                         | 按历史文件大小列出已登记的对话，按字节降序排列            |
 | `mikan office sessions [office-key]`           | 列出指定对话或全部已登记对话的会话与分支关系              |
 | `mikan office schedules [office-key]`          | 列出周期排程及供运维人员核准的定义哈希                    |
 
+**`mikan office storage`**
+
 由本机安装的所有者执行。统计主机上的 `log.jsonl`、`sessions.db` 及 `-wal`、`-shm`、`-journal` 三种附属文件的合计，不打开 SQLite，也不读取聊天正文。`-` 表示缺少文件，`0` 表示零字节，`?` 表示无法检查。无法检查的对话不计入总量，命令返回 1。文件长度不代表磁盘实际占用、备份快照、会话数量或数据库健康状态。不含工作区、旧版聊天文件和未登记目录。
+
+**`mikan office sessions`**
 
 使用 `mikan office list` 的完整标识。本机所有者可查看创建时间（UTC）、ID、已记录的父会话与分支点，不显示正文或运行状态。逐一将完整数据库与 WAL 复制到主机私有临时目录，检查文件变动，只用 Pi 打开副本。请预留最大数据库、WAL 和 SQLite 工作空间。正常完成或出错会删除副本，强制终止后请检查残留的 `mikan-sessions-*` 目录。来源不稳定、不安全或不兼容时标记 `unavailable` 并返回 1。这不是原子备份。
 

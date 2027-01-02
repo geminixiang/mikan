@@ -58,26 +58,37 @@ export function readRawBody(
   return new Promise<string | null>((resolve) => {
     const chunks: Buffer[] = [];
     let bytes = 0;
-    let tooLarge = false;
+    let settled = false;
+    function refuse(status: number) {
+      if (settled) return;
+      settled = true;
+      if (!res.destroyed && !res.headersSent) {
+        res.writeHead(status);
+        res.end();
+      }
+      resolve(null);
+    }
 
     req.on("data", (chunk: Buffer) => {
-      if (tooLarge) return;
+      if (settled) return;
       bytes += chunk.length;
       if (bytes > maxBytes) {
-        tooLarge = true;
-        res.writeHead(413);
-        res.end();
+        refuse(413);
         req.destroy();
-        resolve(null);
         return;
       }
       chunks.push(chunk);
     });
-    const finish = () => {
-      if (!tooLarge) resolve(Buffer.concat(chunks).toString("utf8"));
-    };
-    req.on("end", finish);
-    req.on("error", finish);
+    req.once("end", () => {
+      if (settled) return;
+      settled = true;
+      resolve(Buffer.concat(chunks, bytes).toString("utf8"));
+    });
+    const interrupted = () => refuse(400);
+    req.once("aborted", interrupted);
+    req.once("error", interrupted);
+    req.once("close", interrupted);
+    if (req.destroyed || req.aborted) interrupted();
   });
 }
 

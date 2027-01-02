@@ -48,6 +48,55 @@ function fixture() {
   const enter = install(native);
   return { office, snapshots, journal, actual, native, enter, install };
 }
+test.each(["100.01", undefined])(
+  "recent chat keeps the last twelve complete lines in %s",
+  async (thread) => {
+    const { office, actual, native, install } = fixture();
+    const bot = { ts: "101", user: "bot", threadTs: thread, isMessagingBot: true };
+    const suffix = "🍊".repeat(40000);
+    const later = Array.from({ length: 11 }, (_, i) => ({
+      ts: String(102 + i),
+      threadTs: thread,
+      userName: "Bob",
+      text: String(i),
+    }));
+    const rows = [
+      { ts: "99", text: "older", threadTs: thread, displayName: { toString: null } },
+      { ts: "100.01", threadTs: "100.01", text: "parent" },
+      { ...bot, text: "start " },
+      { ts: "100.03", threadTs: "sibling", text: "other" },
+      { ...bot, text: suffix },
+      { ts: native.ts, threadTs: thread, text: "current" },
+      ...later,
+    ];
+    writeFileSync(
+      office.logPath,
+      rows.map((row) => JSON.stringify(row)).join("\r\nmalformed\nnull\n"),
+    );
+    await install({ ...native, thread })(actual, async (receipt) => {
+      expect(receipt.readRecent()).toEqual([
+        { ts: bot.ts, text: "start " + suffix, speaker: "mikan", isMikan: true },
+        ...later.map(({ ts, text }) => ({ ts, text, speaker: "Bob", isMikan: false })),
+      ]);
+    });
+  },
+);
+test("recent chat matches escaped thread IDs and ignores lookalikes outside the thread", async () => {
+  const { office, enter, actual } = fixture();
+  writeFileSync(
+    office.logPath,
+    [
+      String.raw`{"ts":"100\u002e01","text":"parent"}`,
+      `{"ts":"102","threadTs":"100.010","text":"100.01"}`,
+      `{"threadTs":"100.01","ts":"103","text":"invalid"`,
+      String.raw`{"ts":"104","threadTs":"100.0\u0031","text":"reply"}`,
+      String.raw`{"ts":"105","threadTs":"other","text":"a\nb"}`,
+    ].join("\n"),
+  );
+  await enter(actual, async (receipt) => {
+    expect(receipt.readRecent().map(({ text }) => text)).toEqual(["parent", "reply"]);
+  });
+});
 test("a receipt reads only its own request state; metadata, selectors and an expired receipt prove nothing", async () => {
   const { office, actual, enter } = fixture();
   await (await SessionStore.open(office, "C1:foreign")).close();

@@ -6,7 +6,7 @@ description: 配置 BotFather 隐私、long polling、回复范围会话、命�
 ## 设置
 
 1. 使用 [@BotFather](https://t.me/BotFather) 创建 bot 并复制其 token。
-2. 决定 bot 是否必须接收普通群组消息。BotFather 隐私模式通常将群组投递限制为命令、提及和对 bot 的回复。只有群组范围的自动回复规则需要更广泛的输入时，才使用 `/setprivacy` 禁用隐私模式。
+2. 除非其他集成需要接收普通群组消息，否则请保留 BotFather 隐私模式。通过 `/setprivacy` 关闭隐私模式只会扩大投递范围，不会让 mikan 自动回复群组中的每条消息。
 3. 将 bot 添加到每个群组，并只授予读取和发送消息或文件所需的群组/管理员权限。
 4. 设置 token 并启动 mikan：
 
@@ -22,20 +22,22 @@ mikan 使用 long polling；不需要公开 Telegram webhook。
 适配器处理：
 
 - 私聊、群组和超级群组消息
-- `/login`、`/session`、`/stop` 和 `/model`——命令菜单通过 `setMyCommands` 从 `src/adapters/commands/manifest.ts` 注册，因此绝不会与共享清单产生偏离
+- `/login`、`/session`、`/desktop`、`/model`、`/stop`、`/compact`、`/admin`——命令菜单通过 `setMyCommands` 从 `src/adapters/commands/manifest.ts` 注册，因此绝不会与共享清单产生偏离
 - 回复、照片和文档
 
-私聊消息会直接触发。群组消息需要命令、提及、回复上下文或匹配的自动回复策略。Telegram 必须先将消息投递给 bot；隐私模式可能会阻止自动回复规则看到普通群组流量。
+私聊消息会直接触发。在群组中发送普通消息时，请用 `@用户名` 提及机器人，回复和话题内的消息也一样。仅回复不会触发运行。
 
 ## 会话规则
 
-群组回复和论坛话题是同一聊天中的分支。
+群组回复和论坛话题使用独立会话，不继承主会话记录。
 
 | 场景           | 会话身份                           |
 | -------------- | ---------------------------------- |
 | 私聊或群组顶层 | `chatId`                           |
 | 群组回复       | `chatId:repliedMessageId`          |
 | 论坛话题       | `chatId:topic-<message_thread_id>` |
+
+在私聊话题中，通过实时私聊流程收到的请求及其建议回复使用话题会话。普通控制命令和没有话题标识的旧按钮仍使用主会话。两种情况都会回复到原话题。点击建议回复不会授予个人账号访问权限。
 
 ## 回复和附件
 

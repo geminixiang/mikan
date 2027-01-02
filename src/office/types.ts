@@ -209,6 +209,7 @@ export interface SlackRecentLine {
   text: string;
   isMikan: boolean;
 }
+export const SLACK_SLASH_SUBTYPE = "slash_command";
 export interface SlackIntakeMessage extends ChatMessage {
   control?: true;
   verifiedSlackFileShare?: true;
@@ -228,7 +229,7 @@ export interface SlackIntakeScope {
   routing: SlackRouting;
   stageFiles(): Promise<SavedAttachments>;
   requestState(): Promise<SlackRequestState>;
-  append(): void;
+  append(mode?: "if-missing"): void;
   readRecent(): readonly SlackRecentLine[];
 }
 

@@ -323,6 +323,8 @@ test("a message sent through a shared session link never runs as the link's issu
   } finally {
     journal.close();
   }
+  expect(dispatched[0]?.ts.startsWith("viewer:")).toBe(true);
+  expect(dispatched[0]?.requestId).toBe(`slack:C1:${dispatched[0]?.ts}`);
   expect(dispatched[0]).not.toHaveProperty("authority");
   expect(dispatched[0]).not.toHaveProperty("personal");
 });

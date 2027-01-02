@@ -14,12 +14,20 @@ import { SessionStore } from "../sessions/session-store.js";
 import { contextMessages, inspectSessionAt, openSessionAt } from "./session-context.js";
 
 let dir: string;
+const stores: SessionStore[] = [];
+
+async function openStore(path?: string) {
+  const store = path ? await openSessionAt(path) : await SessionStore.inMemory();
+  stores.push(store);
+  return store;
+}
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "mikan-harness-runner-"));
 });
 
-afterEach(() => {
+afterEach(async () => {
+  await Promise.all(stores.splice(0).map((store) => store.close()));
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -80,7 +88,7 @@ describe("MikanAgentSession", () => {
       thinkingLevel: "off",
       tools: [],
       models,
-      sessionStore: await SessionStore.inMemory(),
+      sessionStore: await openStore(),
       settings: { retry: { enabled: false } },
     });
 
@@ -99,7 +107,7 @@ describe("MikanAgentSession", () => {
     faux.setResponses([fauxAssistantMessage("hello from faux")]);
 
     const sessionFile = join(dir, "session.jsonl");
-    const sessionStore = await openSessionAt(sessionFile);
+    const sessionStore = await openStore(sessionFile);
     const session = new MikanAgentSession({
       systemPrompt: "You are a test bot.",
       model,
@@ -139,7 +147,7 @@ describe("MikanAgentSession", () => {
       fauxAssistantMessage("done"),
     ]);
 
-    const sessionStore = await openSessionAt(join(dir, "session.jsonl"));
+    const sessionStore = await openStore(join(dir, "session.jsonl"));
     const session = new MikanAgentSession({
       systemPrompt: "test",
       model,
@@ -170,7 +178,7 @@ describe("MikanAgentSession", () => {
       thinkingLevel: "off",
       tools: [echoTool],
       models,
-      sessionStore: await openSessionAt(join(dir, "usage.jsonl")),
+      sessionStore: await openStore(join(dir, "usage.jsonl")),
     });
 
     await session.prompt("run the tool");
@@ -192,7 +200,7 @@ describe("MikanAgentSession", () => {
       fauxAssistantMessage("done"),
     ]);
 
-    const sessionStore = await openSessionAt(join(dir, "session.jsonl"));
+    const sessionStore = await openStore(join(dir, "session.jsonl"));
     const session = new MikanAgentSession({
       systemPrompt: "test",
       model,
@@ -223,7 +231,7 @@ describe("MikanAgentSession", () => {
     const { models, faux, model } = createFauxSetup();
     faux.setResponses([fauxAssistantMessage("compacted history"), fauxAssistantMessage("answer")]);
 
-    const sessionStore = await openSessionAt(join(dir, "compaction-usage.jsonl"));
+    const sessionStore = await openStore(join(dir, "compaction-usage.jsonl"));
     await seedCompactableHistory(sessionStore);
     const session = new MikanAgentSession({
       systemPrompt: "test",
@@ -252,7 +260,7 @@ describe("MikanAgentSession", () => {
       fauxAssistantMessage("must not answer"),
     ]);
 
-    const sessionStore = await openSessionAt(join(dir, "compaction-budget.jsonl"));
+    const sessionStore = await openStore(join(dir, "compaction-budget.jsonl"));
     await seedCompactableHistory(sessionStore);
     const session = new MikanAgentSession({
       systemPrompt: "test",
@@ -289,7 +297,7 @@ describe("MikanAgentSession", () => {
       tools: [],
       models,
       sessionStore: await (async () => {
-        const store = await openSessionAt(join(dir, "overflow-budget.jsonl"));
+        const store = await openStore(join(dir, "overflow-budget.jsonl"));
         await seedCompactableHistory(store);
         return store;
       })(),
@@ -312,7 +320,7 @@ describe("MikanAgentSession", () => {
       fauxAssistantMessage("answer must not run"),
     ]);
 
-    const sessionStore = await openSessionAt(join(dir, "compaction-call-cap.jsonl"));
+    const sessionStore = await openStore(join(dir, "compaction-call-cap.jsonl"));
     await seedCompactableHistory(sessionStore);
     const session = new MikanAgentSession({
       systemPrompt: "test",
@@ -341,7 +349,7 @@ describe("MikanAgentSession", () => {
       thinkingLevel: "off",
       tools: [],
       models,
-      sessionStore: await openSessionAt(join(dir, "session.jsonl")),
+      sessionStore: await openStore(join(dir, "session.jsonl")),
     });
 
     await session.prompt("answer directly", { budget: { maxLlmCalls: 1 } });
@@ -375,7 +383,7 @@ describe("MikanAgentSession", () => {
       thinkingLevel: "off",
       tools: [],
       models,
-      sessionStore: await openSessionAt(join(dir, "session.jsonl")),
+      sessionStore: await openStore(join(dir, "session.jsonl")),
     });
 
     await expect(session.prompt("hi")).rejects.toThrow(/No credentials for provider/);

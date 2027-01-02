@@ -146,17 +146,15 @@ function fileTarget(facts: PublicFacts): FileTarget | undefined {
     return;
   const { platform, installation, conversation: office, occurrence, kind } = facts;
   const { thread, parentMessageId } = facts;
+  const topic = platform === "telegram" && facts.telegramTopic !== undefined;
   const slackRoot = platform === "slack" && facts.replyInThread ? occurrence : null;
   return {
     platform,
     installation,
     office,
-    occurrence,
+    occurrence: topic ? (parentMessageId ?? occurrence) : occurrence,
     kind,
-    thread:
-      platform === "telegram" && facts.telegramTopic !== undefined
-        ? `topic-${facts.telegramTopic}`
-        : (thread ?? parentMessageId ?? slackRoot),
+    thread: topic ? `topic-${facts.telegramTopic}` : (thread ?? parentMessageId ?? slackRoot),
     peer: kind === "direct" ? facts.actor : sharedReplyPeer(platform, thread, parentMessageId),
   };
 }
@@ -358,13 +356,17 @@ export function bindPublicRun<H>(
       const deliveryId = deliveryKey(facts);
       const route = { conversationId: conversation, conversationKind: kind };
       const base = conversationInput({ platform, ...route, text });
+      const topicThread =
+        platform === "telegram" && facts.telegramTopic !== undefined
+          ? `topic-${facts.telegramTopic}`
+          : undefined;
       const sessionKey = resolveChatSessionKey({
         ...route,
-        threadTs:
-          facts.telegramTopic !== undefined && platform === "telegram"
-            ? `topic-${facts.telegramTopic}`
-            : (thread ?? facts.parentMessageId),
-        scopeDirectThreads: type === "session_view" || platform === "slack",
+        threadTs: topicThread ?? thread ?? facts.parentMessageId,
+        scopeDirectThreads:
+          type === "session_view" ||
+          platform === "slack" ||
+          (topicThread !== undefined && thread === topicThread),
       });
       const batch = await claimAndMaterialize(facts, deliveryId, sessionKey, claim, failure);
       if (!batch) return;

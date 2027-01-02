@@ -1,7 +1,8 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { storedOfficeRecords } from "./scope.js";
-import { chatRows, openIntakeChat, type pinOfficeChat } from "./chat-file.js";
+import { openIntakeChat, type pinOfficeChat } from "./chat-file.js";
 import { stageReceiptFiles } from "./receipt-files.js";
+import { SLACK_SLASH_SUBTYPE } from "./types.js";
 import type {
   Workspace,
   OfficeAddress,
@@ -15,20 +16,30 @@ import type {
 import { slackRoutingSnapshot } from "../settings/index.js";
 import { registerSlackReplyTarget } from "./slack-reply.js";
 type SlackReceipt = Readonly<SlackIntakeMessage>;
+function alreadyLogged(file: ReturnType<typeof pinOfficeChat>, ts: string) {
+  let found = false;
+  file.visitNewest((row) => {
+    found = row.ts === ts && row.subtype !== SLACK_SLASH_SUBTYPE;
+    return !found;
+  });
+  return found;
+}
+const RECENT_LINES = 12;
 function recent(file: ReturnType<typeof pinOfficeChat>, receipt: SlackReceipt) {
   const lines: SlackRecentLine[] = [];
-  for (const row of chatRows(file)) {
+  file.visitNewest((row) => {
     if (typeof row.ts !== "string" || typeof row.text !== "string" || row.ts === receipt.ts)
-      continue;
+      return true;
     const thread = row.threadTs === row.ts ? undefined : row.threadTs;
     if (
       receipt.thread ? row.ts !== receipt.thread && thread !== receipt.thread : thread !== undefined
     )
-      continue;
+      return true;
     const isMikan = row.user === "bot" && row.isMessagingBot === true;
     const last = lines.at(-1);
-    if (last?.isMikan && isMikan && last.ts === row.ts) last.text += row.text;
-    else
+    if (last?.isMikan && isMikan && last.ts === row.ts) last.text = row.text + last.text;
+    else {
+      if (lines.length === RECENT_LINES) return false;
       lines.push({
         ts: row.ts,
         text: row.text,
@@ -37,8 +48,10 @@ function recent(file: ReturnType<typeof pinOfficeChat>, receipt: SlackReceipt) {
           : String(row.displayName ?? row.userName ?? row.user ?? "unknown"),
         isMikan,
       });
-  }
-  return lines.slice(-12);
+    }
+    return isMikan || lines.length < RECENT_LINES;
+  }, receipt.thread);
+  return lines.toReversed();
 }
 function verifiedPeer(r: SlackReceipt) {
   return (
@@ -123,7 +136,10 @@ export function slackIntakeChat(
       }
       try {
         return await intake.run(actual, () => {
-          const reads = bindReads?.(receiptQuery({ records, actual, receipt, address, check }));
+          const reads =
+            receipt.control && receipt.subtype === SLACK_SLASH_SUBTYPE
+              ? undefined
+              : bindReads?.(receiptQuery({ records, actual, receipt, address, check }));
           const items = (receipt.items ?? []).map((item) => Object.freeze({ ...item }));
           const checkFiles = () => {
             check(0);
@@ -135,10 +151,11 @@ export function slackIntakeChat(
                 stageFiles: stageReceiptFiles(office, items, checkFiles, check),
                 requestState: reads?.requestState ?? unavailable,
                 routing: slackRoutingSnapshot(office),
-                append() {
-                  check(arguments.length);
+                append(mode?: "if-missing") {
+                  check(mode === "if-missing" ? arguments.length - 1 : arguments.length);
                   if (appended) throw new Error("Receipt already appended");
                   appended = true;
+                  if (mode === "if-missing" && alreadyLogged(file, receipt.ts)) return;
                   file.append(
                     `${JSON.stringify({ date: receipt.date ?? new Date(Number(receipt.ts) * 1000).toISOString(), platform: receipt.interaction ? "slack" : undefined, slackInteraction: receipt.interaction, ts: receipt.ts, threadTs: receipt.thread, user: receipt.user, userName: receipt.userName, displayName: receipt.displayName, text: receipt.text, isMessagingBot: receipt.bot, botId: receipt.botId, appId: receipt.appId, subtype: receipt.subtype, attachments: receipt.files.map((name) => ({ name })) })}\n`,
                   );

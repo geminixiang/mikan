@@ -22,20 +22,22 @@ mikan uses long polling; no public Telegram webhook is required.
 The adapter handles:
 
 - private, group, and supergroup messages
-- `/login`, `/session`, `/stop`, `/model`, and `/admin` — the command menu is registered from `src/adapters/commands/manifest.ts` through `setMyCommands`, so it never drifts from the shared inventory
+- `/login`, `/session`, `/desktop`, `/model`, `/stop`, `/compact`, `/admin` — the command menu is registered from `src/adapters/commands/manifest.ts` through `setMyCommands`, so it never drifts from the shared inventory
 - replies, photos, and documents
 
-Private messages trigger directly. Group messages require an addressed command, mention, or supported reply context. Telegram must first deliver the message to the bot; broader delivery does not bypass the explicit trigger gate.
+Private messages trigger directly. For ordinary group messages, mention the bot with `@username`, even in replies and topics. A reply alone does not trigger a run.
 
 ## Session rules
 
-Group replies and forum topics are branches of the same chat.
+Group replies and forum topics use separate sessions without inheriting the main transcript.
 
 | Scenario                        | Session identity                   |
 | ------------------------------- | ---------------------------------- |
 | Private chat or group top level | `chatId`                           |
 | Group reply                     | `chatId:repliedMessageId`          |
 | Forum topic                     | `chatId:topic-<message_thread_id>` |
+
+In a private topic, a live DM request and its suggested replies use the topic session. Ordinary controls and older buttons without a topic identifier still use the main chat session. Both reply in the original topic. Tapping a suggestion does not grant personal account access.
 
 ## Replies and attachments
 

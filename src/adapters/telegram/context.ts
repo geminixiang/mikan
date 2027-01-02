@@ -10,9 +10,14 @@ import type { TelegramEvent, TelegramResponseBot } from "./types.js";
 
 import { responseParts, telegramTypingRefreshMs } from "../response-parts.js";
 
-import type { ConfirmChatReply, ProgressiveMessageWriter } from "../types.js";
+import { NoticeRefused, type ConfirmChatReply, type ProgressiveMessageWriter } from "../types.js";
 export function telegramIsRateLimited(error: unknown) {
   return error instanceof GrammyError && error.ok === false && error.error_code === 429;
+}
+
+export function telegramNoticeFailure(error: unknown): never {
+  if (telegramIsRateLimited(error)) throw new NoticeRefused("Telegram refused the notice");
+  throw error;
 }
 
 export function createTelegramResponder(
@@ -50,7 +55,7 @@ export function createTelegramResponder(
     };
   }
 
-  return createProgressiveRenderer({
+  const { responder } = createProgressiveRenderer({
     label: "Telegram",
     isRejectedWrite: telegramIsRateLimited,
     ...responseParts.telegram,
@@ -77,5 +82,9 @@ export function createTelegramResponder(
       isJobRunId(event.ts) || event.ts.startsWith(TELEGRAM_TAP_TS_PREFIX)
         ? undefined
         : (emoji) => bot.addReaction(conversationId, event.ts, emoji),
-  }).responder;
+  });
+  return {
+    ...responder,
+    postNotice: (text) => responder.postNotice!(text).catch(telegramNoticeFailure),
+  };
 }

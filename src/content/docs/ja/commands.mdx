@@ -22,8 +22,8 @@ import { Aside, Badge, Card, CardGrid, Steps } from "@astrojs/starlight/componen
 | コマンド                                           | 用途と scope                                                                                                                                                     |
 | -------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `/login` / `/pi-login`                             | DM で個人アカウントのサービスを確認します。                                                                                                                      |
-| `session` / `/session` / `/pi-session`             | 現在の session viewer を開きます。DM のみ。                                                                                                                      |
-| `/desktop` / `/pi-desktop`                         | この会話のデスクトップへの 24 時間有効な個人リンクを開きます。sandbox のデスクトップを見る・操作する、ターミナルを開くことができます。`oci:*` が必要です。       |
+| `session` / `/session` / `/pi-session`             | 現在の session viewer を開きます。リンクは本人にだけ届きます。非公開の返信に対応した共有チャンネルではスラッシュコマンドを使います。                             |
+| `/desktop` / `/pi-desktop`                         | この会話のデスクトップや端末を操作できる 24 時間有効な個人リンクを開きます。既定の `oci` イメージには `mikan-desktop` が含まれます。                             |
 | `/compact [instructions]` / `/pi-compact`          | 古いメッセージを要約して context を空けます。DM とチャンネルで使えます。instructions で要約に残す内容を指定できます。以前のメッセージは session 履歴に残ります。 |
 | `/model` / `/pi-model [provider/model[:thinking]]` | 現在の conversation model を表示または切り替えます。Thinking levels：`off`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`。                                 |
 | `stop` / `/stop`                                   | 一致する実行中の run を停止します。Slack では thread-local routing を正確に保つため、テキスト形式を優先してください。                                            |
@@ -51,7 +51,7 @@ DM で Slack は `/pi-login`、Discord と Telegram は `/login` を使います
 
 ## Web portals
 
-admin、login/vault、session portals は同じ HTTP server を使います。本番環境では public base URL を設定します：
+admin、login/vault、session、desktop portals は同じ HTTP server を使います。本番環境では public base URL を設定します：
 
 <Steps>
 

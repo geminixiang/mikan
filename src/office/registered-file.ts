@@ -112,8 +112,8 @@ export function readOfficeSchedules(
         try {
           records.push({ filename: entry.name, file: bindFile(enter, entry.name) });
         } catch (error) {
-          if ((error as NodeJS.ErrnoException | null)?.code === "EACCES") accessDenied = true;
           if (error instanceof UnsafeScheduleRecord) unsafe.push({ path, reason: error.reason });
+          else accessDenied = true;
         }
       }
       return { records, accessDenied, unsafe };
@@ -133,19 +133,27 @@ function recordsIn(enter: ReturnType<typeof pinEventDirectory>, maxBytes?: numbe
   function read(name: string) {
     return bindFile(enter, name, maxBytes);
   }
+  function ifPresent<T>(consume: (dir: string) => T) {
+    try {
+      return enter(consume);
+    } catch (error) {
+      if (errorCode(error) !== "ENOENT") throw error;
+      return undefined;
+    }
+  }
   return {
     read,
+    pinExisting() {
+      ifPresent(() => {});
+    },
     list() {
-      try {
-        return enter((dir) =>
+      return (
+        ifPresent((dir) =>
           readdirSync(dir, { withFileTypes: true })
             .filter((entry) => entry.isFile() && entry.name.endsWith(".json"))
             .map((entry) => entry.name),
-        );
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
-        throw err;
-      }
+        ) ?? []
+      );
     },
     publish(name: string, write: () => void) {
       enter(write, true);
@@ -230,6 +238,7 @@ export function bindSchedulePublication(
       const office = workspace.office(facts.office);
       office.ensure();
       const files = open(join(office.stateDir, "events"), identity);
+      files.pinExisting();
       const verify = () => {
         const live = lookup(record);
         if (

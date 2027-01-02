@@ -230,25 +230,25 @@ function responseWrites({ event, slack, history }: SlackResponseOptions, replyTh
   const post = history?.post ?? (<T>(send: () => Promise<T>) => send());
   let unconfirmedStart: { error: unknown } | undefined;
   return {
-    stream:
-      replyThread && slack.tryReserveStreamStart()
-        ? {
-            async start(text: string) {
-              if (text.length > MAX_STREAM_TEXT_CHARS) throw Error("Text exceeds one Slack stream");
-              try {
-                return await post(() =>
-                  slack.startMessageStream(event.channel, text, replyThread, event.user),
-                );
-              } catch (error) {
-                if (!rejectedWrite(error)) unconfirmedStart = { error };
-                throw error;
-              }
-            },
-            append: (id: string, delta: string) =>
-              slack.appendMessageStream(event.channel, id, delta),
-            stop: (id: string) => slack.stopMessageStream(event.channel, id),
-          }
-        : undefined,
+    stream: replyThread
+      ? {
+          reserve: (text: string) =>
+            text.length <= MAX_STREAM_TEXT_CHARS && slack.tryReserveStreamStart(),
+          async start(text: string) {
+            try {
+              return await post(() =>
+                slack.startMessageStream(event.channel, text, replyThread, event.user),
+              );
+            } catch (error) {
+              if (!rejectedWrite(error)) unconfirmedStart = { error };
+              throw error;
+            }
+          },
+          append: (id: string, delta: string) =>
+            slack.appendMessageStream(event.channel, id, delta),
+          stop: (id: string) => slack.stopMessageStream(event.channel, id),
+        }
+      : undefined,
     async post(send: () => Promise<string>) {
       if (unconfirmedStart) throw unconfirmedStart.error;
       return post(send);

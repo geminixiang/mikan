@@ -112,6 +112,7 @@ test.each([
             reserve: () => true,
             start: async () => {
               if (!installed) throw Error("sender stopped before submission");
+              calls.push("chat.startStream");
               return {
                 message: "confirmed",
                 append: async (delta: string) => {
@@ -261,6 +262,7 @@ test.each([
                 expect(
                   db.prepare("SELECT message FROM private_previews").get()?.message,
                 ).toBeNull();
+                db.exec("DROP TRIGGER reject_stream");
               } finally {
                 db.close();
               }
@@ -346,6 +348,25 @@ test.each([
     release();
   }
   await commit;
+  if (mode === "atomic stream confirmation") {
+    first.journal.close();
+    const stopsBeforeRecovery = stopped.length;
+    const recovery = await boot(true);
+    await recovery.ready;
+    expect(calls).toEqual(["chat.startStream"]);
+    expect(stopped).toHaveLength(stopsBeforeRecovery);
+    expect(sent).toEqual([]);
+    expect(edits).toEqual([]);
+    const db = new DatabaseSync(path, { readOnly: true });
+    try {
+      expect(db.prepare("SELECT phase FROM private_streams").all()).toEqual([]);
+      expect(
+        db.prepare("SELECT message, text FROM private_previews JOIN replies ON reply = id").all(),
+      ).toEqual([{ message: null, text: "ABC" }]);
+    } finally {
+      db.close();
+    }
+  }
   if (mode === "lost append") {
     expect(chunks).toEqual(["Y"]);
     expect(sent).toEqual([]);

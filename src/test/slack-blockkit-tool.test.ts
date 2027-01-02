@@ -1,4 +1,5 @@
 import { describe, expect, expectTypeOf, onTestFinished, test, vi } from "vitest";
+import { WebAPIPlatformError } from "@slack/web-api";
 import { createSlackToolPack } from "../adapters/slack/tool-pack.js";
 import { createSlackBlockKitTool } from "../adapters/slack/tools/blockkit.js";
 import type { PlatformSlackOps, SlackBlockKitOps } from "../adapters/slack/types.js";
@@ -191,6 +192,32 @@ describe("slack_blockkit tool", () => {
     expect(ops.postBlocks).not.toHaveBeenCalled();
   });
 
+  test("includes expanded headings in the block budget for actions", async () => {
+    const { tool, ops } = boundTool();
+    const text = "# Heading\n\n".repeat(50);
+    await expect(tool.execute(...executeArgs({ text, buttons: BUTTONS }))).rejects.toThrow(
+      /leaves no room for the buttons/,
+    );
+    expect(ops.postBlocks).not.toHaveBeenCalled();
+    await tool.execute(...executeArgs({ text: "# Heading\n\n".repeat(49), buttons: BUTTONS }));
+    expect(ops.postBlocks).toHaveBeenCalledOnce();
+  });
+
+  test("checks the final disclosed captions and placeholder before dispatch", async () => {
+    const { tool, ops } = boundTool();
+    const caption = `${"a".repeat(69)} oct_x`;
+    for (const control of [
+      { buttons: [{ text: caption, value: "yes" }] },
+      { menu: { placeholder: "Pick", options: [{ text: caption, value: "yes" }] } },
+      { menu: { placeholder: "a".repeat(75) + caption, options: BUTTONS } },
+    ]) {
+      await expect(tool.execute(...executeArgs({ text: "Choose", ...control }))).rejects.toThrow(
+        /shorten.*(75|150)/i,
+      );
+    }
+    expect(ops.postBlocks).not.toHaveBeenCalled();
+  });
+
   test("fails with a helpful error when not bound to Slack", async () => {
     const { tool } = createSlackBlockKitTool();
     await expect(
@@ -319,6 +346,54 @@ function boundStore(channel = "C123", thread?: string) {
 let invocation: PlatformInvocation | undefined;
 
 describe("slack tool pack", () => {
+  test.each(["post", "update"])(
+    "an unconfirmed %s cannot be repeated in this run",
+    async (operation) => {
+      const store = boundStore();
+      store.confirmed("1.1");
+      const ops = platformOps();
+      const dispatch = operation === "post" ? ops.postBlocks : ops.updateBlocks;
+      vi.mocked(dispatch).mockRejectedValueOnce(new Error("timeout"));
+      const pack = createSlackToolPack(ops, () => ({ platformName: "slack", blockKit: store }));
+      pack.bindRun();
+      const tool = callableTool(onlyTool(pack));
+      const send = (buttons = BUTTONS) =>
+        tool.execute(
+          ...executeArgs({
+            text: "Choose",
+            buttons,
+            update_ts: operation === "update" ? "1.1" : undefined,
+          }),
+        );
+      await expect(send()).rejects.toThrow("timeout");
+      await send([{ text: "Later", value: "later" }]);
+      await expect(send()).rejects.toThrow(/unconfirmed/i);
+      expect(dispatch).toHaveBeenCalledTimes(2);
+      pack.bindRun();
+      await send();
+      expect(dispatch).toHaveBeenCalledTimes(3);
+    },
+  );
+
+  test("only an outstanding or unconfirmed post prevents an identical write", async () => {
+    const store = boundStore();
+    const ops = platformOps();
+    vi.mocked(ops.postBlocks).mockRejectedValueOnce(
+      new WebAPIPlatformError({ ok: false, error: "invalid_blocks" }),
+    );
+    const pack = createSlackToolPack(ops, () => ({ platformName: "slack", blockKit: store }));
+    pack.bindRun();
+    const tool = callableTool(onlyTool(pack));
+    const send = () => tool.execute(...executeArgs({ text: "Choose", buttons: BUTTONS }));
+    await expect(send()).rejects.toThrow("invalid_blocks");
+    const pending = send();
+    await expect(send()).rejects.toThrow(/unconfirmed/i);
+    await pending;
+    expect(ops.postBlocks).toHaveBeenCalledTimes(2);
+    await send();
+    expect(ops.postBlocks).toHaveBeenCalledTimes(3);
+  });
+
   test("declares slack_blockkit as a final-response tool", () => {
     const pack = createSlackToolPack(platformOps(), () => invocation);
 

@@ -1,8 +1,8 @@
 import { replayFailedNotice } from "./fixtures/setup-notice-retry.js";
-import { describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, onTestFinished, test, vi } from "vitest";
 import { DiscordMessagingBot } from "../adapters/discord/bot.js";
 import type { DiscordEvent, DiscordResponseBot } from "../adapters/discord/types.js";
-import { createDiscordResponder } from "../adapters/discord/context.js";
+import { createDiscordResponder, DiscordLookupFailed } from "../adapters/discord/context.js";
 import { DISCORD_V2_TEXT_LIMIT } from "../adapters/discord/components.js";
 import { formatDiscordMarkdown } from "../adapters/discord/format.js";
 import { createOfficeAddress } from "../office/index.js";
@@ -33,24 +33,27 @@ function firstCall<T>(calls: T[], name: string): T {
   return call;
 }
 
-test("failed setup notice stays in its thread and is retried without posting transport details", async () => {
-  const send = vi
-    .fn()
-    .mockRejectedValueOnce(new Error("private-transport-canary"))
-    .mockResolvedValue("101");
-  const bot = makeDiscordMessagingBot({ postInThread: send });
-  const event = makeEvent({ thread_ts: "1001" });
-  const responder = createDiscordResponder(event, bot, undefined);
-  await replayFailedNotice("discord", event.address.conversationId, "1001", responder);
-  expect(bot.postMessage).not.toHaveBeenCalled();
-  expect(send.mock.calls).toEqual(
-    Array.from({ length: 2 }, () => [
-      event.address.conversationId,
-      "1001",
-      "Couldn't start. Try again once. If it still fails, tell the operator which platform you used and when it happened.",
-    ]),
-  );
-});
+test.each([
+  ["unavailable", new DiscordLookupFailed("private-transport-canary"), 2],
+  ["unconfirmed", new Error("private-transport-canary"), 1],
+] as const)(
+  "%s setup notice stays in its thread without leaking transport details",
+  async (_outcome, error, attempts) => {
+    const send = vi.fn().mockRejectedValueOnce(error).mockResolvedValue("101");
+    const bot = makeDiscordMessagingBot({ postInThread: send });
+    const event = makeEvent({ thread_ts: "1001" });
+    const responder = createDiscordResponder(event, bot, undefined);
+    await replayFailedNotice("discord", event.address.conversationId, "1001", responder);
+    expect(bot.postMessage).not.toHaveBeenCalled();
+    expect(send.mock.calls).toEqual(
+      Array.from({ length: attempts }, () => [
+        event.address.conversationId,
+        "1001",
+        "Couldn't start. Try again once. If it still fails, tell the operator which platform you used and when it happened.",
+      ]),
+    );
+  },
+);
 
 function makeEvent(overrides: Partial<DiscordEvent> = {}): DiscordEvent {
   return {
@@ -253,6 +256,13 @@ describe("respondDiagnostic()", () => {
 });
 
 describe("setTyping()", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   test("sends typing indicator (persistent)", async () => {
     const bot = makeDiscordMessagingBot();
     const event = makeEvent({ ts: "MSG001", thread_ts: undefined });
@@ -263,27 +273,21 @@ describe("setTyping()", () => {
   });
 
   test("typing repeats every 8 seconds and stops after the first response", async () => {
-    vi.useFakeTimers();
-    try {
-      const bot = makeDiscordMessagingBot();
-      const responder = createDiscordResponder(makeEvent(), bot, undefined);
+    const bot = makeDiscordMessagingBot();
+    const responder = createDiscordResponder(makeEvent(), bot, undefined);
 
-      await responder.setTyping(true);
-      expect(bot.sendTyping).toHaveBeenCalledTimes(1);
-      await vi.advanceTimersByTimeAsync(7999);
-      expect(bot.sendTyping).toHaveBeenCalledTimes(1);
-      await vi.advanceTimersByTimeAsync(1);
-      expect(bot.sendTyping).toHaveBeenCalledTimes(2);
-      expect(bot.sendTyping).toHaveBeenNthCalledWith(2, "CH001");
+    await responder.setTyping(true);
+    expect(bot.sendTyping).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(7999);
+    expect(bot.sendTyping).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(bot.sendTyping).toHaveBeenCalledTimes(2);
+    expect(bot.sendTyping).toHaveBeenNthCalledWith(2, "CH001");
 
-      await responder.respond("hello");
-      expect(bot.postReply).toHaveBeenCalledWith("CH001", "MSG001", "hello ...");
-      await vi.advanceTimersByTimeAsync(16000);
-      expect(bot.sendTyping).toHaveBeenCalledTimes(2);
-    } finally {
-      vi.clearAllTimers();
-      vi.useRealTimers();
-    }
+    await responder.respond("hello");
+    expect(bot.postReply).toHaveBeenCalledWith("CH001", "MSG001", "hello ...");
+    await vi.advanceTimersByTimeAsync(16000);
+    expect(bot.sendTyping).toHaveBeenCalledTimes(2);
   });
 
   test("setTyping(false) stops typing and allows restart", async () => {
@@ -317,7 +321,7 @@ describe("setTyping()", () => {
     expect(bot.sendTyping).not.toHaveBeenCalled();
   });
 
-  test("setTyping(true) after message exists does nothing", async () => {
+  test("setTyping(true) while already typing does not start a second interval", async () => {
     const bot = makeDiscordMessagingBot();
     const event = makeEvent({ thread_ts: undefined });
     const responder = createDiscordResponder(event, bot, undefined);
@@ -326,6 +330,8 @@ describe("setTyping()", () => {
     await responder.setTyping(true);
     expect(bot.postReply).not.toHaveBeenCalled();
     expect(bot.sendTyping).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(8000);
+    expect(bot.sendTyping).toHaveBeenCalledTimes(1);
   });
 
   test("event: sends typing indicator", async () => {
@@ -487,6 +493,9 @@ describe("uploadFile()", () => {
 describe("streaming lifecycle", () => {
   test("delta streaming posts then updates the same message", async () => {
     vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
     const bot = makeDiscordMessagingBot();
     const event = makeEvent({ thread_ts: undefined });
     const responder = createDiscordResponder(event, bot, undefined);
@@ -495,7 +504,6 @@ describe("streaming lifecycle", () => {
     vi.advanceTimersByTime(2000);
     await responder.replaceResponse(`hello${" world".repeat(20)}`);
     await responder.replaceResponse("hello final", { final: true });
-    vi.useRealTimers();
 
     expect(bot.postReply).toHaveBeenCalledWith("CH001", "MSG001", expect.stringContaining("hello"));
     expect(bot.updateMessageRaw).toHaveBeenCalledWith(

@@ -3,7 +3,7 @@ import { withAdmittedProjection } from "./fixtures/admitted-projection.js";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, test, vi } from "vitest";
+import { describe, expect, onTestFinished, test, vi } from "vitest";
 import type { MessagingBot, ConversationResponder } from "../runtime/types.js";
 import type { Person } from "../identity/types.js";
 import { identityFixture } from "./identity-fixture.js";
@@ -485,7 +485,9 @@ describe("DesktopCommandHandler", () => {
       .mockImplementation(async (key: string) => DockerContainerManager.containerName(key));
     const created: string[] = [];
     const desktopExecFile = vi.fn(async (_file: string, args: string[]) => desktopExec(args));
-    const workspace = testWorkspace(mkdtempSync(join(tmpdir(), "desktop-cmd-")));
+    const root = mkdtempSync(join(tmpdir(), "desktop-cmd-"));
+    onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+    const workspace = testWorkspace(root);
     const resolver = new ActorExecutionResolver(provisioner);
     const desktop = new OfficeDesktop(
       { engine: "docker", retain: () => () => {}, isRunning: () => running },

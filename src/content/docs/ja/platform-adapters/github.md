@@ -9,7 +9,7 @@ GitHub 接続は実験的機能です。設定と conversation の保存方法�
 
 1 つの GitHub issue または pull request が 1 つの mikan conversation になります。mikan は紐付けた通常の GitHub アカウントとして動作するため、チームメイトと同じように、オートコンプリートで @ メンションし、issue や PR を assign し、review を依頼できます。何が起きたかは署名付き webhook で mikan に届きます。理由は [ADR 0015](https://github.com/geminixiang/mikan/blob/main/docs/adr/0015-github-agent-account-and-webhooks.md) を参照してください。
 
-conversation id は `GH_<owner>_<repo>_<number>` で、owner と repo は小文字化されます。id は 1 つの path segment としてそのまま使われ、docker の `-v source:target` 構文にも入るため、`/` と `:` を避けています。また `-` ではなく `_` で区切るのは、GitHub の owner が `-` を含み得る（それでは owner/repo の境界が曖昧になる）一方で `_` は含まないためです。他のすべてのプラットフォームと同じく、生 id は GitHub API の境界に留まります。ディスク上では、この conversation は office key で命名された office directory に存在します。
+conversation ID は `GH_<owner>_<repo>_<number>` で、owner と repo は小文字になります。GitHub の owner には `-` を使えますが `_` は使えないので、`_` で owner と repo を区切ります。ホスト上の workspace と state のディレクトリ名には生の ID ではなく office key を使います。
 
 ## 主なコード
 
@@ -28,7 +28,7 @@ conversation id は `GH_<owner>_<repo>_<number>` で、owner と repo は小文�
 
 ## 必要なもの
 
-- **agent アカウント**：mikan 用の通常の GitHub ユーザーアカウントで、作業する repository へのアクセス権を持つもの。各 repository でのロールが外側の上限になります。会話だけなら read、branch を push するなら write です。
+- **agent アカウント**：mikan 用の通常の GitHub ユーザーアカウントで、作業する repository へのアクセス権を持つもの。各 repository でのロールが外側の上限になります。会話だけなら read、既存の branch から pull request を作るなら write です。
 - **そのアカウントの fine-grained personal access token**：resource owner は organization、repository permissions は **Contents**、**Issues**、**Pull requests** が read & write、**Actions** と **Commit statuses** が read。organization が承認を求める場合は owner が承認します。
 - **webhook**：`<LINK_URL>/github/webhook` 宛てで secret を設定し、**Issues**、**Issue comments**、**Pull requests**、**Pull request review comments** を購読します。organization webhook が最も簡単です。GitHub App の webhook でも動作し、mikan は App の認証情報を使いません。
 - **link server**（`LINK_PORT` と公開された `LINK_URL`）。webhook を受け取ります。

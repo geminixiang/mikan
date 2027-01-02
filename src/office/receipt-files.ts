@@ -42,6 +42,7 @@ async function stageAndPublish(
       }
     }
     beforePublish?.();
+    if (!files.length) return { saved: [], failed };
     const scope = publishReceiptFiles(office, files);
     return {
       saved: scope.refs.map((ref) => ({ name: ref.name, workspaceFile: scope.workspaceFile(ref) })),

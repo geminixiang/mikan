@@ -1,5 +1,6 @@
 import MarkdownIt from "markdown-it";
 import type Token from "markdown-it/lib/token.mjs";
+import { codePointEnd } from "../shared.js";
 
 interface Edit {
   start: number;
@@ -17,10 +18,11 @@ parser.inline.ruler.before("emphasis", "slack_inline", (state, silent) => {
   const env: NormalizeEnv = state.env;
   const edits = env.edits.get(state.tokens) ?? [];
   if (
+    state.pos > 0 &&
     state.src.startsWith("**$", state.pos) &&
     /[0-9]/.test(state.src[state.pos + 3] ?? "") &&
     /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\uFF01-\uFF60]/u.test(
-      state.src[state.pos - 1] ?? "",
+      state.src.slice(codePointEnd(state.src, state.pos - 1), state.pos),
     )
   ) {
     edits.push({ start: state.pos, end: state.pos, text: " " });
@@ -47,6 +49,7 @@ export function normalizeSlackCurrencyBold(source: string) {
   return normalizeSlackMarkdown(source, "currency");
 }
 export function normalizeSlackMarkdown(source: string, mode: NormalizeEnv["mode"] = "all") {
+  source = source.replace(/\r(?!\n)/g, "\n");
   if (!source.includes("**$") && (mode === "currency" || !source.includes("<http"))) return source;
   const env: NormalizeEnv = { mode, edits: new WeakMap() };
   const lines = source.split("\n");

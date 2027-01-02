@@ -1,3 +1,4 @@
+import type { NativeDelivery } from "../adapters/types.js";
 import { WebAPIPlatformError } from "@slack/web-api";
 import { startTurnJournal } from "../runtime/turn-journal.js";
 import { connectOfficeRecords } from "../office/scope.js";
@@ -22,6 +23,7 @@ import {
   onTestFinished as cleanup,
 } from "vitest";
 import * as log from "../log.js";
+import * as chatFile from "../office/chat-file.js";
 import { openHostLinkTokens } from "../infrastructure/host-link-tokens.js";
 import { InMemoryAdminTokenStore } from "../adapters/web/admin/portal.js";
 import { issueCanaryCommand, bearerCanary } from "./fixtures/bearer-command.js";
@@ -39,6 +41,7 @@ import type { Workspace } from "../office/types.js";
 const C123_OFFICE = officeKey(createOfficeAddress("slack", "C123"));
 import { italicizeLines } from "../adapters/slack/blocks.js";
 import { SlackMessagingBot } from "../adapters/slack/bot.js";
+import { SlackReceipts } from "../adapters/slack/receipts.js";
 import type {
   SlackSocketConnection,
   SlackSocketEventArgs,
@@ -593,6 +596,20 @@ describe("SlackMessagingBot slash commands", () => {
     expect(web.chat.postMessage).not.toHaveBeenCalled();
   });
 
+  test("redelivery after restart cannot repeat unconfirmed channel login guidance", async () => {
+    const options = { handler: makeHandler(), workspace, members: [alice] };
+    const event = { user: "U123", channel: "C123", text: "<@B123> /login github", ts: "1002.0001" };
+    const first = await startSlackHarness(options);
+    vi.mocked(first.web.chat.postEphemeral).mockRejectedValueOnce(Error("lost acknowledgement"));
+    await first.socket.deliver("message", { event, ack: makeAck() });
+    await first.bot.stop();
+    expect(first.web.chat.postEphemeral).toHaveBeenCalledOnce();
+    const next = await startSlackHarness(options);
+    await next.socket.deliver("message", { event, ack: makeAck() });
+    await next.bot.stop();
+    expect(next.web.chat.postEphemeral).not.toHaveBeenCalled();
+  });
+
   test("channel login text guides only the human sender ephemerally in the original thread", async () => {
     const handler = makeHandler();
     const { bot, web, socket } = await startSlackHarness({ handler, workspace, members: [alice] });
@@ -902,6 +919,335 @@ describe("SlackMessagingBot queues follow-up messages", () => {
     await vi.waitFor(() => expect(handler.handleEvent).toHaveBeenCalledTimes(calls + 1));
     return () => run.resolve();
   }
+
+  test("DM names use the peer even when users load after conversations", async () => {
+    const harness = createSlackHarness({
+      handler: makeHandler(),
+      workspace,
+      ims: [{ id: "D123", user: "U123" }],
+    });
+    vi.mocked(harness.web.users.list).mockImplementationOnce(async () => {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      return { ok: true, members: [{ id: "U123", name: "alice" }] };
+    });
+    await startHarness(harness);
+    await harness.bot.stop();
+    expect(harness.bot.getChannel("D123")?.name).toBe("DM:alice");
+  });
+
+  test("a mention redelivered after intake failed to open runs once", async () => {
+    const handler = makeHandler();
+    const install = slackTestIntake(workspace);
+    let unavailable = true;
+    const { socket, bot } = await startSlackHarness({
+      handler,
+      workspace,
+      installIntake(lookup) {
+        const enter = install(lookup);
+        return (actual, consume) =>
+          unavailable ? Promise.reject(Error("unavailable")) : enter(actual, consume);
+      },
+    });
+    const event = { user: "U123", channel: "C123", text: "<@B123> hi", ts: "1002.0001" };
+    const deliver = () => socket.deliver("message", { event, ack: makeAck() });
+    await deliver();
+    expect(handler.handleEvent).not.toHaveBeenCalled();
+    unavailable = false;
+    await deliver();
+    await deliver();
+    await bot.stop();
+    expect(handler.handleEvent).toHaveBeenCalledOnce();
+    expect(readLogEntries(workspace, "C123")).toHaveLength(1);
+  });
+
+  test("a suggested reply redelivered after a failed decision write is logged and run once", async () => {
+    const handler = makeHandler();
+    const { socket, bot } = await startSlackHarness({ handler, workspace });
+    const decide = vi.spyOn(SlackReceipts.prototype, "decide").mockImplementationOnce(() => {
+      throw Error("journal full");
+    });
+    cleanup(() => {
+      decide.mockRestore();
+    });
+    const ts = "1700000000.000200";
+    const requestId = `slack:C123:action:${ts}`;
+    const deliver = () =>
+      socket.deliver("block_actions", {
+        ack: makeAck(),
+        body: {
+          actions: [{ action_id: "suggested_reply_1", action_ts: ts, value: "Continue" }],
+          container: { channel_id: "C123", message_ts: "1699999999.000100" },
+          user: { id: "U123" },
+        },
+      });
+    await deliver();
+    expect(decide).toHaveBeenCalledExactlyOnceWith(requestId, "run", "C123");
+    expect(handler.handleEvent).not.toHaveBeenCalled();
+    expect(readLogEntries(workspace, "C123")).toHaveLength(0);
+    await deliver();
+    await deliver();
+    await bot.stop();
+    expect(handler.handleEvent).toHaveBeenCalledOnce();
+    expect(vi.mocked(handler.handleEvent).mock.calls[0]?.[0]).toMatchObject({
+      requestId,
+      text: "Continue",
+    });
+    expect(readLogEntries(workspace, "C123").map((entry) => entry.ts)).toEqual([`action:${ts}`]);
+  });
+
+  test.each([false, true])(
+    "a mention logged before a failed decision write runs once on redelivery (restart: %s)",
+    async (restart) => {
+      const handler = makeHandler();
+      const first = await startSlackHarness({ handler, workspace });
+      const decide = vi.spyOn(SlackReceipts.prototype, "decide").mockImplementationOnce(() => {
+        throw Error("journal full");
+      });
+      cleanup(() => {
+        decide.mockRestore();
+      });
+      const event = { user: "U123", channel: "C123", text: "<@B123> hi", ts: "1700000000.000200" };
+      await first.socket.deliver("message", { ack: makeAck(), event });
+      if (restart) await first.bot.stop();
+      expect(decide).toHaveBeenCalledOnce();
+      expect(handler.handleEvent).not.toHaveBeenCalled();
+      const before = readLogEntries(workspace, "C123");
+      expect(before).toHaveLength(1);
+      const second = restart ? await startSlackHarness({ handler, workspace }) : first;
+      await second.socket.deliver("message", { ack: makeAck(), event });
+      await second.socket.deliver("message", { ack: makeAck(), event });
+      await second.bot.stop();
+      expect(handler.handleEvent).toHaveBeenCalledOnce();
+      expect(readLogEntries(workspace, "C123")).toEqual(before);
+    },
+  );
+
+  function deliverReceipt(socket: FakeSlackSocket, kind: "message" | "block_actions", ts: string) {
+    return socket.deliver(kind, {
+      ack: makeAck(),
+      event: { user: "U123", channel: "C123", text: "<@B123> hi", ts },
+      body: {
+        actions: [{ action_id: "pick", action_ts: ts, value: "selected" }],
+        container: { channel_id: "C123", message_ts: "1699999999.000100" },
+        user: { id: "U123" },
+      },
+    });
+  }
+
+  function failInboxOnce(failure: "read" | "append" | "after append") {
+    const open = chatFile.openIntakeChat;
+    const fail = vi.fn(() => {
+      throw Error("inbox unavailable");
+    });
+    const fault = vi.spyOn(chatFile, "openIntakeChat").mockImplementationOnce((...args) => {
+      const bound = open(...args);
+      const append = bound.file.append;
+      if (failure === "read") bound.file.visitNewest = fail;
+      else
+        bound.file.append = (line) => {
+          if (failure === "after append") append(line);
+          fail();
+        };
+      return bound;
+    });
+    cleanup(() => {
+      fault.mockRestore();
+    });
+    return fail;
+  }
+
+  test.each(["U123", "U456"])(
+    "a slash command by %s cannot mask a resumed mention at the same timestamp",
+    async (actor) => {
+      const handler = makeHandler();
+      const { socket, bot } = await startSlackHarness({ handler, workspace });
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(1_700_000_000_000);
+      cleanup(() => {
+        vi.useRealTimers();
+      });
+      const ts = "1700000000.000000";
+      const fail = failInboxOnce("append");
+      await deliverReceipt(socket, "message", ts);
+      expect(fail).toHaveBeenCalledOnce();
+      expect(readLogEntries(workspace, "C123")).toEqual([]);
+      await socket.deliver("slash_commands", {
+        ack: makeAck(),
+        body: {
+          command: "/pi-model",
+          channel_id: "C123",
+          user_id: actor,
+          trigger_id: "control-trigger",
+        },
+      });
+      await deliverReceipt(socket, "message", ts);
+      await deliverReceipt(socket, "message", ts);
+      await bot.stop();
+      expect(vi.mocked(handler.handleEvent).mock.calls.map(([event]) => event.text)).toEqual([
+        "/model",
+        "hi",
+      ]);
+      const rows = readLogEntries(workspace, "C123");
+      expect(rows.map((row) => [row.ts, row.text])).toEqual([
+        [ts, "/model"],
+        [ts, "hi"],
+      ]);
+      expect(rows[0]?.subtype).toBe("slash_command");
+      expect(JSON.stringify(rows)).not.toContain("control-trigger");
+    },
+  );
+
+  test("history import counts only a native row at the timestamp of a slash command", async () => {
+    const { socket, bot } = await startSlackHarness({ handler: makeHandler(), workspace });
+    await socket.deliver("slash_commands", {
+      ack: makeAck(),
+      body: { command: "/pi-model", channel_id: "C123", user_id: "U123" },
+    });
+    await bot.stop();
+    const ts = String(readLogEntries(workspace, "C123")[0]!.ts);
+    const history = officeInstallations(workspace, installSessionStorage).installHistory(() => ({
+      installation: TEAM_ID,
+      channels: [{ id: "C123", kind: "shared", fetch: async () => [{ ts, text: "hi" }] }],
+    }));
+    const counts = [];
+    for (let i = 0; i < 2; i++) {
+      for await (const handle of history()) counts.push(await handle.appendFetched());
+    }
+    expect(counts).toEqual([1, 0]);
+    expect(readLogEntries(workspace, "C123").map((row) => row.text)).toEqual(["/model", "hi"]);
+  });
+
+  test.each([
+    ["message", "read"],
+    ["block_actions", "read"],
+    ["message", "append"],
+    ["block_actions", "append"],
+    ["message", "after append"],
+    ["block_actions", "after append"],
+  ] as const)(
+    "a %s inbox failure (%s) allows same-process recovery once",
+    async (kind, failure) => {
+      const handler = makeHandler();
+      const ts = "1700000000.000200";
+      const loggedTs = kind === "message" ? ts : `action:${ts}`;
+      if (failure === "read") {
+        const journal = slackReceiptJournal(workspace.stateDir).open(TEAM_ID, "C123", Date.now());
+        const id = `slack:C123:${loggedTs}`;
+        journal.claim({ id, ts }, Date.now());
+        journal.decide(id, "run", "C123");
+      }
+      const { socket, bot } = await startSlackHarness({ handler, workspace });
+      const fail = failInboxOnce(failure);
+      await deliverReceipt(socket, kind, ts);
+      expect(fail).toHaveBeenCalledOnce();
+      expect(handler.handleEvent).not.toHaveBeenCalled();
+      expect(readLogEntries(workspace, "C123")).toHaveLength(failure === "after append" ? 1 : 0);
+      await deliverReceipt(socket, kind, ts);
+      await deliverReceipt(socket, kind, ts);
+      await bot.stop();
+      expect(handler.handleEvent).toHaveBeenCalledOnce();
+      expect(readLogEntries(workspace, "C123").map((entry) => entry.ts)).toEqual([loggedTs]);
+    },
+  );
+
+  test.each(["message", "block_actions"] as const)(
+    "a failed %s binding can recover before the public commit",
+    async (kind) => {
+      const handler = makeHandler();
+      const { socket, bot } = await startSlackHarness({
+        handler,
+        workspace,
+        connectPublic: (source) =>
+          vi.fn(publicTo(handler)(source)).mockImplementationOnce(() => {
+            throw Error("binding unavailable");
+          }),
+      });
+      const ts = "1700000000.000200";
+      await deliverReceipt(socket, kind, ts);
+      expect(handler.handleEvent).not.toHaveBeenCalled();
+      await deliverReceipt(socket, kind, ts);
+      await deliverReceipt(socket, kind, ts);
+      await bot.stop();
+      expect(handler.handleEvent).toHaveBeenCalledOnce();
+      expect(readLogEntries(workspace, "C123")).toHaveLength(1);
+    },
+  );
+
+  test.each(["message", "block_actions"] as const)(
+    "a failed finish after %s dispatch never releases the claim",
+    async (kind) => {
+      const handler = makeHandler();
+      const { socket, bot } = await startSlackHarness({ handler, workspace });
+      const finished = deferred();
+      const finish = vi.spyOn(SlackReceipts.prototype, "finish").mockImplementationOnce(() => {
+        finished.resolve();
+        throw Error("journal full");
+      });
+      cleanup(() => {
+        finish.mockRestore();
+      });
+      const ts = "1700000000.000200";
+      await deliverReceipt(socket, kind, ts);
+      await finished.promise;
+      await deliverReceipt(socket, kind, ts);
+      await bot.stop();
+      expect(handler.handleEvent).toHaveBeenCalledOnce();
+      expect(finish).toHaveBeenCalledOnce();
+      expect(readLogEntries(workspace, "C123")).toHaveLength(1);
+    },
+  );
+
+  test.each([
+    ["message", false, false],
+    ["message", false, true],
+    ["message", true, false],
+    ["block_actions", false, false],
+    ["block_actions", false, true],
+    ["block_actions", true, false],
+  ] as const)(
+    "a failed request check on a resumed %s allows another checked redelivery (admitted: %s, logged: %s)",
+    async (kind, admitted, logged) => {
+      const handler = makeHandler();
+      const ts = "1700000000.000200";
+      const loggedTs = kind === "message" ? ts : `action:${ts}`;
+      const id = `slack:C123:${loggedTs}`;
+      const journal = slackReceiptJournal(workspace.stateDir).open(TEAM_ID, "C123", Date.now());
+      journal.claim({ id, ts }, Date.now());
+      journal.decide(id, "run", "C123");
+      const before = logged ? [{ ts: loggedTs, user: "U123", text: "original" }] : [];
+      if (logged) {
+        const office = workspace.office(createOfficeAddress("slack", "C123"));
+        office.ensure();
+        writeFileSync(office.logPath, `${JSON.stringify(before[0])}\n`, { mode: 0o600 });
+      }
+      const atDispatch: unknown[] = [];
+      vi.mocked(handler.handleEvent).mockImplementation(async () => {
+        atDispatch.push(...readLogEntries(workspace, "C123").map((entry) => entry.ts));
+      });
+      const check = vi
+        .spyOn(SessionStore, "receiptSubmission")
+        .mockRejectedValueOnce(Error("unavailable"))
+        .mockResolvedValue(admitted ? { instance: "original", admitted } : undefined);
+      cleanup(() => {
+        check.mockRestore();
+      });
+      const { socket, bot } = await startSlackHarness({ handler, workspace });
+      const deliver = () => deliverReceipt(socket, kind, ts);
+      await deliver();
+      expect(check).toHaveBeenCalledOnce();
+      expect(handler.handleEvent).not.toHaveBeenCalled();
+      expect(readLogEntries(workspace, "C123")).toEqual(before);
+      await deliver();
+      await deliver();
+      await bot.stop();
+      expect(check).toHaveBeenCalledTimes(2);
+      expect(handler.handleEvent).toHaveBeenCalledTimes(admitted ? 0 : 1);
+      expect(atDispatch).toEqual(admitted ? [] : [loggedTs]);
+      const after = readLogEntries(workspace, "C123");
+      if (logged || admitted) expect(after).toEqual(before);
+      else expect(after.map((entry) => entry.ts)).toEqual([loggedTs]);
+    },
+  );
 
   test("shared channel mentions are queued while the session is running", async () => {
     const handler = makeHandler();
@@ -1234,6 +1580,7 @@ describe("SlackMessagingBot queues follow-up messages", () => {
             ]);
             expect(() => Reflect.apply(handle.readRecent, null, [foreign.address])).toThrow();
             expect(() => Reflect.apply(handle.append, null, [{ text: "replacement" }])).toThrow();
+            expect(() => Reflect.apply(handle.append, null, ["if-missing", "other-ts"])).toThrow();
             return consume(handle);
           });
       },
@@ -2030,11 +2377,16 @@ describe("Slack team isolation", () => {
   }
 
   function trackQueues() {
+    const lookup = MessagingQueueMap.prototype.get;
     const queues = vi.spyOn(MessagingQueueMap.prototype, "get");
     cleanup(() => queues.mockRestore());
     return async (minimum: number) => {
       const active = new Set(
-        queues.mock.results.flatMap((result) => (result.type === "return" ? [result.value] : [])),
+        queues.mock.calls.map(([key], index) => {
+          const owner = queues.mock.contexts[index];
+          if (!(owner instanceof MessagingQueueMap)) throw Error("Missing queue owner");
+          return lookup.call(owner, key);
+        }),
       );
       expect(active.size).toBeGreaterThanOrEqual(minimum);
       await Promise.all(
@@ -2924,6 +3276,66 @@ describe("SlackMessagingBot attachments", () => {
     expect(readFileSync(join(workingDir, C123_OFFICE, files![0]!.workspaceFile), "utf-8")).toBe(
       "clip",
     );
+  });
+
+  test("an owner action can reply only through the active Slack installation", async () => {
+    let reply!: NativeDelivery["reply"];
+    let hint!: (text: string) => Promise<void>;
+    const { bot, socket, web } = await startSlackHarness({
+      handler: makeHandler(),
+      workspace,
+      connectLive(source) {
+        source.install(async (actual) => {
+          const delivery = source.delivery(actual)!;
+          reply = delivery.reply;
+          hint = delivery.ephemeral!;
+        });
+      },
+    });
+    await socket.deliver("block_actions", {
+      ack: makeAck(),
+      body: {
+        type: "block_actions",
+        team: { id: TEAM_ID },
+        channel: { id: "D123" },
+        user: { id: "U123" },
+        message: { ts: "100.000001" },
+        container: { channel_id: "D123", message_ts: "100.000001" },
+        actions: [
+          {
+            type: "button",
+            action_id: "mikan:approve",
+            action_ts: "101.000001",
+            value: "a".repeat(32),
+          },
+        ],
+      },
+    });
+    await reply("**confirmed**");
+    await bot.stop();
+    await expect(reply("late")).rejects.toThrow(/retired/);
+    const refused = vi.fn();
+    await reply("late", undefined, refused);
+    expect(refused).toHaveBeenCalledOnce();
+    await hint("late hint");
+    expect(web.chat.postEphemeral).not.toHaveBeenCalled();
+    expect(web.chat.postMessage).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ channel: "D123", blocks: expect.any(Array) }),
+    );
+  });
+
+  test("a retired Slack installation cannot deliver a channel setup notice", async () => {
+    let send!: () => Promise<void>;
+    const { bot, web } = await startSlackHarness({
+      handler: makeHandler(),
+      workspace,
+      connectLive(source) {
+        send = () => source.recovery!.deliverSharedFailure!("C123", null, "1001.0001", "notice");
+      },
+    });
+    await bot.stop();
+    await expect(send()).rejects.toThrow(/retired/);
+    expect(web.chat.postMessage).not.toHaveBeenCalled();
   });
 
   test("incomplete channel files notify the original thread without starting a turn", async ({

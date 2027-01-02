@@ -11,12 +11,12 @@ import { Aside, Card, CardGrid, Steps } from "@astrojs/starlight/components";
     時に起動できます。
   </Card>
   <Card title="Managed image sandbox" icon="rocket">
-    mikan host process は Docker を使い、選択した sandbox image から conversation ごとの tool
-    containers を作成します。
+    mikan host process はコンテナエンジンを使い、選択した sandbox image から conversation ごとの
+    tool containers を作成します。
   </Card>
   <Card title="永続 state" icon="lock">
-    settings、office registry、vaults、office ごとの state、GitHub polling watermarks
-    用に、host-only の state directory を 1 つ保持します。
+    settings、office registry、vaults、office ごとの state 用に、host-only の state directory を 1
+    つ保持します。
   </Card>
 </CardGrid>
 
@@ -27,7 +27,7 @@ import { Aside, Card, CardGrid, Steps } from "@astrojs/starlight/components";
 - PM2 ユーザーの永続的な `~/.mikan`（mikan の state を置く場所）。working directory の既定値は `~/.mikan/workspace`
 - PM2 user が利用できるコンテナエンジン：nerdctl、Podman、Docker のうち、最初に起動しているものを mikan が使います（[OCI sandbox](/ja/sandbox/oci/#コンテナエンジン) を参照）
 
-公開されている `mikan-sandbox` image は tool runtime であり、standalone mikan server image ではありません。PM2 は host 上で `mikan` を実行し、oci mode は host Docker daemon を通じて containers を作成、管理します。
+公開されている `mikan-sandbox` image は tool runtime であり、standalone mikan server image ではありません。PM2 は host 上で `mikan` を実行し、oci mode は host のコンテナエンジンを通じて containers を作成、管理します。
 
 ## PM2 デプロイ
 
@@ -78,6 +78,6 @@ curl http://127.0.0.1:8181/health
 # {"ok":true}
 ```
 
-`/health` は HTTP process の liveness check にすぎません。platform connections、Docker、sandbox provisioning、LLM providers、event delivery は検証しないため、唯一の readiness signal として使用しないでください。
+`/health` は HTTP process の liveness check にすぎません。platform connections、コンテナエンジン、sandbox provisioning、LLM providers、event delivery は検証しないため、唯一の readiness signal として使用しないでください。
 
 sandbox の要件は [GitHub で保守されている PM2 ecosystem file](https://github.com/geminixiang/mikan/blob/main/deploy/pm2/ecosystem.config.cjs) と [Sandbox](/ja/sandbox/) を参照してください。

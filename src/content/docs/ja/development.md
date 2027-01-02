@@ -61,18 +61,20 @@ npm test -- src/test/office-layout.test.ts src/test/workspace-projection.test.ts
 npm run test:office:docker
 ```
 
-これは `npm test` には含まれません。動作する Docker daemon が必要だからです。2 つの office directory を作成して実際の container に mount し、symlink 経由も含めて、office が自分の mount の外を読めないことを実証します。`alpine:3.21` 以外の image を使うには `MIKAN_OFFICE_TEST_IMAGE` を設定します。
+このチェックは `npm test` には含まれず、動作する Docker daemon が必要です。office ディレクトリを 2 つ作成し、片方だけをマウントして、書き込みが永続化されることと、シンボリックリンク経由でもマウント外のファイルを読めないことを確認します。コンテナから `wget` で `https://example.com` を取得できることも確認します。`alpine:3.21` 以外のイメージを使うには `MIKAN_OFFICE_TEST_IMAGE` を設定します。`wget` がない場合や取得できない場合はチェックに失敗します。
 
 ## ローカル実行
 
-開発環境が本番 instance を上書きしないよう、別の state directory を使用します：
+本番環境と開発環境の状態を分けるため、別のホームディレクトリを使います。新規インストールでは `onboard` に workspace を作成させ、デーモンにも同じパスを指定してください：
 
 ```bash
-HOME="$HOME/mikan-dev" ./dist/main.js onboard
-HOME="$HOME/mikan-dev" ./dist/main.js --sandbox=oci /path/to/workspace
+dev_home="$HOME/mikan-dev"
+mkdir -p "$dev_home"
+HOME="$dev_home" ./dist/main.js onboard "$dev_home/workspace"
+HOME="$dev_home" ./dist/main.js --env-file "$dev_home/.mikan/mikan.env" --sandbox=oci "$dev_home/workspace"
 ```
 
-通常の bot mode には、少なくとも 1 組の完全な platform credentials が必要です。
+通常の bot モードでは、少なくとも 1 つのプラットフォームの認証情報が一式必要です。`--env-file` よりもシェルの環境変数が優先されるため、テスト用のアカウントを指定していることを確認してください。
 
 その workspace の conversation directory は、生の platform id ではなく office key で命名されます。`HOME="$HOME/mikan-dev" ./dist/main.js office list` は registry — 各 office がどの platform とどの生 conversation id に属するか — を表示します。
 

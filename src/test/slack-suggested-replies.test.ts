@@ -75,6 +75,19 @@ describe("the suggested replies block", () => {
     expect(exact?.text.text).toBe("a".repeat(75));
   });
 
+  test("counts astral characters once in labels and values", () => {
+    const exact = "😀".repeat(75);
+    const long = "😀".repeat(2000);
+    const message = { blocks: [markdown("x")] };
+    expect(withSuggestedReplies(message, [exact, long]).blocks[1]).toMatchObject({
+      elements: [
+        { text: { text: exact }, value: exact },
+        { text: { text: `${"😀".repeat(74)}…` }, value: long },
+      ],
+    });
+    expect(withSuggestedReplies(message, [long + "a"])).toBe(message);
+  });
+
   test("leaves out a line too long to send as a button value", () => {
     const message = { blocks: [markdown("x")] };
 

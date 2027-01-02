@@ -1,3 +1,4 @@
+import { NoticeRefused } from "../adapters/types.js";
 import type { EventPayload, ScheduleTiming } from "../events/types.js";
 import { makeThreadSessionKey } from "../sessions/session-key.js";
 import { AdminCommandReply } from "./admin-command-reply.js";
@@ -1152,8 +1153,9 @@ function noticeAdmissions({ sql, transactIfOpen, isClosed }: JournalContext) {
 }
 
 function publicDestination(facts: PublicFailureDestination) {
-  const { platform, installation, conversation: office, occurrence } = facts;
+  const { platform, installation, conversation: office } = facts;
   const topic = platform === "telegram" && facts.telegramTopic !== undefined;
+  const occurrence = topic ? (facts.parentMessageId ?? facts.occurrence) : facts.occurrence;
   const peer =
     facts.kind === "shared" && ["message", "mention"].includes(facts.type)
       ? topic
@@ -1187,7 +1189,7 @@ function publicFailureOutbox({ sql, isClosed, connectOutbox }: JournalContext) {
         return;
     } else enqueueReply(sql.db, id, destination, notice);
     await connectOutbox(undefined).send(id, async (text) => {
-      if (!facts.responder.postNotice) throw new Error("No bound notice sender");
+      if (!facts.responder.postNotice) throw new NoticeRefused("No bound notice sender");
       await facts.responder.postNotice(text);
     });
   };

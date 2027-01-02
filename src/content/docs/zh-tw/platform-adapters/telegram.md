@@ -22,20 +22,22 @@ mikan 使用 long polling；不需要公開 Telegram webhook。
 Adapter 處理：
 
 - private、group 與 supergroup 訊息
-- `/login`、`/session`、`/stop` 與 `/model`——指令選單是透過 `setMyCommands` 從 `src/adapters/commands/manifest.ts` 註冊的，因此絕不會與共用清單脫節
+- `/login`、`/session`、`/desktop`、`/model`、`/stop`、`/compact`、`/admin`——指令選單是透過 `setMyCommands` 從 `src/adapters/commands/manifest.ts` 註冊的，因此絕不會與共用清單脫節
 - replies、photos 與 documents
 
-私人訊息會直接觸發。群組訊息需要指向 bot 的 command、mention 或支援的 reply context。Telegram 必須先將訊息送達 bot；擴大送達範圍不會繞過明確觸發條件。
+私訊會直接觸發。群組中的一般訊息請用 `@使用者名稱` 提及機器人，回覆和主題內的訊息也一樣。單純回覆不會觸發執行。
 
 ## Session 規則
 
-群組回覆和論壇主題是同一個聊天室中的分支。
+群組回覆和論壇主題使用獨立的工作階段，不繼承主工作階段紀錄。
 
 | 情境           | Session identity                   |
 | -------------- | ---------------------------------- |
 | 私訊或群組頂層 | `chatId`                           |
 | 群組回覆       | `chatId:repliedMessageId`          |
 | 論壇主題       | `chatId:topic-<message_thread_id>` |
+
+在私訊主題中，透過即時私訊流程收到的請求與對應的建議回覆會沿用主題的對話紀錄。一般控制指令及不含主題識別碼的舊按鈕仍使用主對話。兩者都會回覆到原主題。點選建議回覆不會授予個人帳號存取權。
 
 ## 回覆與附件
 

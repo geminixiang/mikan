@@ -37,27 +37,38 @@ function makeSlackMessagingBot(
   };
 }
 
-test("failed setup notice stays in its thread and is retried without posting transport details", async () => {
-  const send = vi
-    .fn()
-    .mockRejectedValueOnce(new Error("private-transport-canary"))
-    .mockResolvedValue("101");
-  const bot = makeSlackMessagingBot({
-    tryReserveStreamStart: vi.fn(() => false),
-    postInThread: send,
-  });
-  const event = makeEvent({ thread_ts: "1001" });
-  const responder = createSlackResponder(event, bot);
-  await replayFailedNotice("slack", event.address.conversationId, "1001", responder);
-  expect(bot.postMessage).not.toHaveBeenCalled();
-  expect(send.mock.calls).toEqual(
-    Array.from({ length: 2 }, () => [
-      event.address.conversationId,
-      "1001",
-      "Couldn't start. Try again once. If it still fails, tell the operator which platform you used and when it happened.",
-    ]),
-  );
-});
+test.each([
+  [
+    "refused",
+    new WebAPIPlatformError({
+      ok: false,
+      error: "not_in_channel",
+      response_metadata: { messages: ["private-transport-canary"] },
+    }),
+    2,
+  ],
+  ["unconfirmed", new Error("private-transport-canary"), 1],
+] as const)(
+  "%s setup notice stays in its thread without leaking transport details",
+  async (_outcome, error, attempts) => {
+    const send = vi.fn().mockRejectedValueOnce(error).mockResolvedValue("101");
+    const bot = makeSlackMessagingBot({
+      tryReserveStreamStart: vi.fn(() => false),
+      postInThread: send,
+    });
+    const event = makeEvent({ thread_ts: "1001" });
+    const responder = createSlackResponder(event, bot);
+    await replayFailedNotice("slack", event.address.conversationId, "1001", responder);
+    expect(bot.postMessage).not.toHaveBeenCalled();
+    expect(send.mock.calls).toEqual(
+      Array.from({ length: attempts }, () => [
+        event.address.conversationId,
+        "1001",
+        "Couldn't start. Try again once. If it still fails, tell the operator which platform you used and when it happened.",
+      ]),
+    );
+  },
+);
 
 function makeEvent(overrides: Partial<SlackEvent> = {}): SlackEvent {
   const { channel: overrideChannel, ...rest } = overrides;
@@ -961,6 +972,36 @@ describe("streaming lifecycle", () => {
       expect(bot.postMessage).toHaveBeenCalledTimes(1);
     },
   );
+
+  test("only a real start attempt spends a stream slot, not a final-only or oversized draft", async () => {
+    const reserve = vi.fn(() => true);
+    const bot = makeSlackMessagingBot({
+      tryReserveStreamStart: reserve,
+      startMessageStream: vi.fn().mockResolvedValue("STREAM1"),
+    });
+    const create = () => createSlackResponder(makeEvent({ thread_ts: "1000.1" }), bot);
+    await create().replaceResponse("done", { final: true });
+    await create().replaceResponse("x".repeat(13000));
+    const responder = create();
+    expect(reserve).not.toHaveBeenCalled();
+    await responder.replaceResponse("draft");
+    expect(reserve).toHaveBeenCalledOnce();
+    expect(bot.startMessageStream).toHaveBeenCalledOnce();
+  });
+
+  test("a lost acknowledgement on native start never falls through to a new post", async () => {
+    const bot = makeSlackMessagingBot({
+      startMessageStream: vi.fn().mockRejectedValue(new Error("unknown")),
+    });
+    const responder = createSlackResponder(makeEvent({ thread_ts: "1000.1" }), bot);
+    await responder.replaceResponse("draft").catch(() => undefined);
+    await expect(
+      responder.replaceResponse("done", { final: true, suggestions: ["More"] }),
+    ).rejects.toThrow("unknown");
+    expect(bot.startMessageStream).toHaveBeenCalledOnce();
+    expect(bot.postInThread).not.toHaveBeenCalled();
+    expect(bot.postMessage).not.toHaveBeenCalled();
+  });
 
   test("thread reply mode native stream failure falls back to incremental chat.update", async () => {
     vi.useFakeTimers();

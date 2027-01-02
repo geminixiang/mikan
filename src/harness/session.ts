@@ -71,6 +71,7 @@ const CODEMODE_SANDBOX = new CodemodeSandbox({ memoryLimitBytes: 64 * 1024 * 102
 const FIT_IMAGES_EXTENSION = createFitImagesExtension(IMAGE_PROCESSOR);
 
 interface RunTally {
+  replayedSubmission: boolean;
   usage: Usage;
   llmCalls: number;
   toolCalls: number;
@@ -80,7 +81,14 @@ interface RunTally {
 }
 
 function createTally(startedAt: number): RunTally {
-  return { usage: createEmptyUsage(), llmCalls: 0, toolCalls: 0, toolCallCounts: {}, startedAt };
+  return {
+    replayedSubmission: false,
+    usage: createEmptyUsage(),
+    llmCalls: 0,
+    toolCalls: 0,
+    toolCallCounts: {},
+    startedAt,
+  };
 }
 
 interface RunOptions {
@@ -251,6 +259,7 @@ export class MikanAgentSession {
     durationMs: number;
     budgetExceededReason?: string;
     status?: SessionRunStatus;
+    replayedSubmission: boolean;
   }> {
     return {
       usage: { ...this.tally.usage, cost: { ...this.tally.usage.cost } },
@@ -263,6 +272,7 @@ export class MikanAgentSession {
         this.tally.startedAt > 0 ? (this.tally.endedAt ?? Date.now()) - this.tally.startedAt : 0,
       budgetExceededReason: this.budgetExceededReason || undefined,
       status: this.lastSessionRunStatus,
+      replayedSubmission: this.tally.replayedSubmission,
     };
   }
 
@@ -329,6 +339,7 @@ export class MikanAgentSession {
           : await this.sessionStore.submissionByRequest(options.requestId);
       if (prior?.status === "queued") throw new Error("Pi input is still queued");
       if (prior?.status === "done" || prior?.status === "unanswered") {
+        this.tally.replayedSubmission = true;
         status = submissionStatus(prior);
         return;
       }
@@ -455,8 +466,10 @@ export class MikanAgentSession {
     if (!submission) {
       if (prior !== undefined) {
         const record = await attached.harness.commit((tx) => tx.submission(prior), context);
-        if (record?.status === "done" || record?.status === "unanswered")
+        if (record?.status === "done" || record?.status === "unanswered") {
+          this.tally.replayedSubmission = true;
           return submissionStatus(record);
+        }
       }
       if (options?.taskFence?.resume) options.taskFence.onRecoveryRefused?.();
       return "aborted";

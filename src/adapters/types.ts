@@ -65,6 +65,8 @@ export interface NativeDestination extends PrivateDestination {
     service: string,
   ): Promise<string>;
 }
+export class NoticeRefused extends Error {}
+
 export interface NativeRecovery extends FileTransport<FileRoute>, ReplyLookup<NativeDestination> {
   retired?(): boolean;
   typingRefreshMs?: number;
@@ -132,6 +134,7 @@ export interface HandleTooLongInput {
 }
 
 interface ProgressiveStreamTransport {
+  reserve?(text: string): boolean;
   start(text: string): Promise<string>;
   append(messageId: string, delta: string): Promise<void>;
   stop(messageId: string): Promise<void>;

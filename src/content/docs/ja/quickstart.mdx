@@ -1,6 +1,6 @@
 ---
 title: クイックスタート
-description: Telegram と Docker sandbox を使い、約 15 分でボットの最初の返信を受け取るまでをガイドします。
+description: Telegram と OCI sandbox を使い、約 15 分でボットの最初の返信を受け取るまでをガイドします。
 ---
 
 import Install from "../../Install.astro";
@@ -24,7 +24,7 @@ import Install from "../../Install.astro";
 
 セットアップでは認証情報を入力する前に両方のディレクトリを関連付けます。保存前にキャンセルした場合は、両方のディレクトリを残し、同じ `mikan onboard` コマンドを再実行してください。関連付けは残りますが、設定と認証情報は保存されません。
 
-1. Telegram の [@BotFather](https://t.me/BotFather) に `/newbot` を送ってトークンを取得します。モデルの API キーを用意し、mikan を実行するユーザーで `docker info` を確認します。Linux では rootless Podman を推奨します。Docker グループに入るだけでは書き込めない場合があります。
+1. Telegram の [@BotFather](https://t.me/BotFather) に `/newbot` を送ってトークンを取得します。モデルの API キーを用意し、mikan を実行するユーザーで使用するエンジンの `info` コマンド（`podman info`、`docker info`、`nerdctl info`）が成功することを確認します。Linux では rootless Podman を推奨します。rootful Docker と一般ユーザーの組み合わせでは、Docker グループに入っていてもワークスペースの書き込みチェックに失敗します。
 2. ターミナルで `mikan onboard` を実行します。Telegram とトークン、プロバイダーと API キー、推奨のサンドボックスイメージの順に指定し、保存を確認します。非対話モードでは設定テンプレートのみ作成されます。
 3. 起動時も再起動時もウィザードが表示したコマンドを使います。推奨イメージの場合は以下のとおりです。保存したキーを読み込みますが、同名の環境変数が優先されます。
 

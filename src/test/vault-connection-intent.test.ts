@@ -1,17 +1,14 @@
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
-const implementation = await import("../vault/connection-intents.js").catch(() => undefined);
-
-const roots: string[] = [];
-afterEach(() => {
-  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
-});
+import { describe, expect, it, onTestFinished } from "vitest";
+import { openConnectionIntents } from "../vault/connection-intents.js";
 
 function fixture() {
   const root = mkdtempSync(join(realpathSync(tmpdir()), "mikan-enroll-"));
-  roots.push(root);
+  let journal: ReturnType<typeof openConnectionIntents> | undefined;
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  onTestFinished(() => journal?.close());
   const calls: string[] = [];
   let now = 100_000;
   let request = "request-one";
@@ -48,8 +45,8 @@ function fixture() {
     throw new Error("unexpected endpoint");
   };
   const open = () => {
-    if (!implementation) throw new Error("Host-bound connection request journal unavailable");
-    return implementation.openConnectionIntents({
+    journal?.close();
+    journal = openConnectionIntents({
       signingKey: Buffer.alloc(32, 7),
       stateDir: root,
       endpoint: "https://issuer.example.com/mcp",
@@ -57,6 +54,7 @@ function fixture() {
       fetch,
       clock: () => now,
     });
+    return journal;
   };
   const original = {
     ownerScope: "p2:" + "a".repeat(64),
@@ -98,12 +96,8 @@ describe("OC ownership proof, downstream of verified DM enrollment", () => {
   it("refuses enrollment in the reserved public scope before contacting the issuer", () => {
     const f = fixture();
     const journal = f.open();
-    try {
-      expect(() => journal.bind({ ...f.original, ownerScope: "pub2:" + "a".repeat(64) })).toThrow();
-      expect(f.calls).toEqual([]);
-    } finally {
-      journal.close();
-    }
+    expect(() => journal.bind({ ...f.original, ownerScope: "pub2:" + "a".repeat(64) })).toThrow();
+    expect(f.calls).toEqual([]);
   });
   it("uses only the server request bound to this intent, never a connection ID from a callback", async () => {
     const f = fixture();

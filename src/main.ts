@@ -586,6 +586,7 @@ if (hasDiscord) {
   const discordMessagingBot = new DiscordMessagingBot(handler, {
     claimInteraction: (id) => journal.claimPublic(JSON.stringify(["discord-interaction", id])),
     installIntake: installations.installDiscordIntake,
+    isDirectChannel: installations.isDiscordDirectChannel,
     ...native.platform("discord"),
     token: discordToken,
     installOffice: installations.installDiscordOffice,

@@ -1,9 +1,10 @@
 import * as log from "../../log.js";
-import { GithubApiError, GITHUB_MAX_COMMENT_LENGTH, githubRetry } from "./client.js";
+import { GithubApiError, GITHUB_MAX_COMMENT_LENGTH, githubPage, githubRetry } from "./client.js";
 import { parseGithubConversationId } from "../../office/index.js";
 import type {
   GithubApi,
   GithubCheckSummary,
+  GithubPage,
   GithubIssueRequest,
   GithubPrRequest,
   GithubPrResult,
@@ -58,15 +59,18 @@ export class GithubOps {
     }
   }
 
-  async getChecks(conversationId: string, branch?: string): Promise<GithubCheckSummary[]> {
+  async getChecks(
+    conversationId: string,
+    branch?: string,
+  ): Promise<GithubPage<GithubCheckSummary[]>> {
     const { owner, repo, number } = parseGithubConversationId(conversationId);
     let target = branch;
     if (!target) {
       let pr;
       try {
         pr = await githubRetry(() => this.client.getPullRequest(owner, repo, number));
-      } catch {
-        pr = null;
+      } catch (err) {
+        if (!(err instanceof GithubApiError && err.status === 404)) throw err;
       }
       if (!pr?.head) {
         throw new Error(
@@ -77,9 +81,11 @@ export class GithubOps {
     }
     const status = await githubRetry(() => this.client.getCombinedStatus(owner, repo, target));
     const runs = await githubRetry(() => this.client.listWorkflowRuns(owner, repo, status.sha));
+    let partial = !!(status.partial || runs.partial);
     const jobs = await Promise.all(
       runs.map(async (run) => {
         const runJobs = await githubRetry(() => this.client.listWorkflowJobs(owner, repo, run.id));
+        if (runJobs.partial) partial = true;
         return runJobs.map(
           (job): GithubCheckSummary => ({
             id: job.id,
@@ -105,7 +111,7 @@ export class GithubOps {
         outputSummary: entry.description?.trim() ? entry.description.slice(0, 500) : null,
       }),
     );
-    return [...jobs.flat(), ...statuses];
+    return githubPage([...jobs.flat(), ...statuses], partial);
   }
 
   async readGithub(conversationId: string, request: GithubReadRequest): Promise<GithubReadResult> {

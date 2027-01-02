@@ -14,7 +14,12 @@ import { createGlobalSettingsFile } from "../settings/index.js";
 import { SLACK_TIER_LIMITS, fakeSlackWorkspace } from "./fixtures/fake-slack-workspace.js";
 import { slackTestIntake } from "./fixtures/slack-intake.js";
 import { publicTo } from "./public-fixture.js";
-import { createWorkspace, settingsStore, slackReceiptJournal } from "./workspace-fixture.js";
+import {
+  closeWorkspacePins,
+  createWorkspace,
+  settingsStore,
+  slackReceiptJournal,
+} from "./workspace-fixture.js";
 
 type Slack = ReturnType<typeof fakeSlackWorkspace>;
 const HISTORY = "conversations.history";
@@ -52,6 +57,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   await Promise.all(bots.map((bot) => bot.stop()));
+  closeWorkspacePins();
   vi.restoreAllMocks();
   vi.useRealTimers();
   rmSync(dir, { recursive: true, force: true });

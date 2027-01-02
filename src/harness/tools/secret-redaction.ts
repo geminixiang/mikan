@@ -157,6 +157,9 @@ function redactValue(value: JsonValue, secrets: SecretEntry[]): JsonValue {
   if (Array.isArray(value)) return value.map((item) => redactValue(item, secrets));
   if (value === null || typeof value !== "object") return value;
   return Object.fromEntries(
-    Object.entries(value).map(([key, item]) => [key, redactValue(item, secrets)]),
+    Object.entries(value).map(([key, item]) => [
+      redactSecrets(key, secrets),
+      redactValue(item, secrets),
+    ]),
   );
 }

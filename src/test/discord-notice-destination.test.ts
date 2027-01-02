@@ -1,3 +1,4 @@
+import { NoticeRefused } from "../adapters/types.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -16,7 +17,7 @@ test("reopening the Discord outbox preserves distinct destinations even when a t
     journal.close();
     rmSync(root, { recursive: true, force: true });
   });
-  const postNotice = vi.fn().mockRejectedValue(new Error("offline"));
+  const postNotice = vi.fn().mockRejectedValue(new NoticeRefused("offline"));
   const facts = {
     platform: "discord",
     installation: "bot",
@@ -42,7 +43,7 @@ test("reopening the Discord outbox preserves distinct destinations even when a t
   db.close();
   journal = startTurnJournal(path, connectOfficeRecords);
   const deliverSharedFailure = vi.fn(async (_office: string, thread: string | null) => {
-    if (thread) throw new Error("unknown channel");
+    if (thread) throw new NoticeRefused("unknown channel");
   });
   const outbox = journal.connectOutbox({
     platform: "discord",

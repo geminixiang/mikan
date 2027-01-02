@@ -28,6 +28,12 @@ Slack input was four scripts in `src/adapters/slack/bot.ts`: the `app_mention` h
 7. **Check unfinished receipts.** A redelivery can reclaim an unfinished receipt from a previous process. For a resumed run decision, check the request state before dispatch. Recovery of admitted work belongs to [ADR 0027](0027-interrupted-runs-continue-after-restart.md).
 8. **Startup history includes thread replies.** Like [join history](0035-read-channel-history-on-join.md), backfill appends unseen messages to the host log. It does not automatically answer the newest missed mention.
 
+### 2027-01-02 · Recover intake before admission
+
+The decision and the inbox append are separate writes. On redelivery, check the original submission before dispatch. For unseen work, look for the inbox entry in the pinned log and append it only if absent. Release a failed claim for redelivery only during preparation, not after handing work to the queue. This requires no scan on first delivery. Recording a message without running it is still a valid decision.
+
+A slash command uses a local clock for display and a distinct action identity for dispatch. New slash rows carry `subtype: "slash_command"`; they cannot stand in for native messages with the same timestamp. Do not store the trigger ID in chat history. Older rows lack this distinction: a slash command and a literal message can have the same timestamp, user and command text. Continue to respect [ADR 0035](0035-read-channel-history-on-join.md) for unmarked historical rows rather than guessing from text or changing deduplication for edited messages. A native row colliding with a pre-upgrade slash timestamp can therefore be absent from history. The inbox is not submission authority.
+
 ## Considered Options
 
 | Option                                                                         | Why not                                                                                                                                                                                                    |

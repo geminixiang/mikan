@@ -38,11 +38,11 @@ export function withReaderIfPresent<T>(
   return withDescriptor(fd, read);
 }
 
-export function readExact(fd: number, size: number, truncated: string) {
+export function readExact(fd: number, size: number, truncated: string, position = 0) {
   const bytes = Buffer.alloc(size);
   let offset = 0;
   while (offset < size) {
-    const count = readSync(fd, bytes, offset, size - offset, offset);
+    const count = readSync(fd, bytes, offset, size - offset, position + offset);
     if (!count) throw Error(truncated);
     offset += count;
   }

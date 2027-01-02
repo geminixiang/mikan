@@ -1,3 +1,4 @@
+import { NoticeRefused } from "../adapters/types.js";
 import { Type } from "typebox";
 import { parseJsonSchemaValue } from "../file-guards.js";
 import { logWarning } from "../log.js";
@@ -211,7 +212,15 @@ function publicStaging(
   const rejectStaging = `INSERT INTO replies(id,platform,installation,office,peer,thread,occurrence,text)
     SELECT id,platform,installation,office,peer,thread,occurrence,text FROM public_staging`;
   transaction(() => {
-    db.exec(`CREATE TABLE IF NOT EXISTS public_staging${replyColumns}`);
+    db.exec(`CREATE TABLE IF NOT EXISTS public_staging${replyColumns};
+      CREATE TABLE IF NOT EXISTS reply_outbox_features(name TEXT PRIMARY KEY)`);
+    const firstOpen = db
+      .prepare("INSERT OR IGNORE INTO reply_outbox_features VALUES('public-notice-attempts')")
+      .run();
+    if (firstOpen.changes)
+      db.prepare(
+        "INSERT OR IGNORE INTO legacy_notice_attempts(id) SELECT id FROM replies WHERE id GLOB ?",
+      ).run(`${publicFailurePrefix}*`);
     db.exec(rejectStaging);
     db.exec("DELETE FROM public_staging");
   });
@@ -369,16 +378,17 @@ async function sendForConfirmation(reply: Reply, text: string, office: unknown, 
 }
 const unattempted = "NOT EXISTS (SELECT 1 FROM legacy_notice_attempts a WHERE a.id=replies.id)";
 const unknownDelivery = "Private delivery unconfirmed; automatic resend suppressed.";
+const unknownNotice = "Setup notice unconfirmed; automatic resend suppressed.";
 function reportUnconfirmedDeliveries(db: DatabaseSync) {
   try {
     const pending = db
       .prepare(
-        "SELECT 1 FROM legacy_notice_attempts a JOIN replies r ON r.id=a.id WHERE r.platform IN ('slack','telegram') AND a.id NOT GLOB 'legacy-file:*' LIMIT 1",
+        "SELECT DISTINCT (a.id GLOB ?) AS notice FROM legacy_notice_attempts a JOIN replies r ON r.id=a.id WHERE a.id NOT GLOB 'legacy-file:*'",
       )
-      .get();
-    if (pending) logWarning(unknownDelivery);
+      .all(`${publicFailurePrefix}*`);
+    for (const row of pending) logWarning(row.notice ? unknownNotice : unknownDelivery);
   } catch {
-    logWarning("Could not check for unconfirmed private deliveries.");
+    logWarning("Could not check for unconfirmed deliveries.");
   }
 }
 async function deliverStoredReply(options: StoredReplyOptions, transaction: Transaction) {
@@ -399,9 +409,9 @@ async function deliverStoredReply(options: StoredReplyOptions, transaction: Tran
     !publicStart &&
     (row.platform === "slack" || row.platform === "telegram");
   const reply = await resolveStoredReply({ ...options, preview, planned: !!planned, publicStart });
-  if (!options.current() || !reply) return;
+  if (!options.current() || !reply || (publicStart && options.native?.retired?.())) return;
   const text = replyText(sql.db, id, row.text);
-  const claim = privateText || reconciliation;
+  const claim = privateText || reconciliation || publicStart;
   if (claim && !sql.run`INSERT OR IGNORE INTO legacy_notice_attempts VALUES(${id})`.changes) return;
   try {
     const receipt = await sendForConfirmation(reply, text, row.office, privateText);
@@ -417,6 +427,13 @@ async function deliverStoredReply(options: StoredReplyOptions, transaction: Tran
         if (claim) void sql.run`DELETE FROM legacy_notice_attempts WHERE id=${id}`;
       });
   } catch (error) {
+    if (publicStart) {
+      if (error instanceof NoticeRefused && !closed()) {
+        void sql.run`DELETE FROM legacy_notice_attempts WHERE id=${id}`;
+        throw error;
+      }
+      return logWarning(unknownNotice);
+    }
     if (!privateText) throw error;
     logWarning(unknownDelivery);
   }
@@ -427,7 +444,6 @@ function initializeReplyOutbox(db: DatabaseSync) {
     CREATE TABLE IF NOT EXISTS private_reply_parts(reply TEXT NOT NULL,part INTEGER NOT NULL,version INTEGER NOT NULL,text TEXT NOT NULL,suggestions TEXT NOT NULL,intent INTEGER NOT NULL DEFAULT 0,message TEXT,PRIMARY KEY(reply,part));
     CREATE TABLE IF NOT EXISTS private_previews(work TEXT PRIMARY KEY, message TEXT, reply TEXT UNIQUE);
     CREATE TABLE IF NOT EXISTS legacy_notice_attempts(id TEXT PRIMARY KEY)`);
-  reportUnconfirmedDeliveries(db);
 }
 export function openReplyOutbox(
   db: DatabaseSync,
@@ -454,8 +470,10 @@ export function openReplyOutbox(
       );
     },
   });
+  const stagePublic = publicStaging(db, transaction, retries);
+  reportUnconfirmedDeliveries(db);
   return {
-    stagePublic: publicStaging(db, transaction, retries),
+    stagePublic,
     async file(...args: Parameters<typeof files.enqueue>) {
       try {
         await files.enqueue(...args);

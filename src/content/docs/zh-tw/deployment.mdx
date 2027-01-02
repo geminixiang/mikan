@@ -10,11 +10,10 @@ import { Aside, Card, CardGrid, Steps } from "@astrojs/starlight/components";
     PM2 會讓 mikan daemonize、在失敗後重新啟動、保留 stdout/stderr 日誌，並可在開機時啟動。
   </Card>
   <Card title="受管理 image sandbox" icon="rocket">
-    mikan host process 使用 Docker，從所選的 sandbox image 為每個對話建立工具 container。
+    mikan host process 使用容器引擎，從所選的 sandbox image 為每個對話建立工具 container。
   </Card>
   <Card title="持久化狀態" icon="lock">
-    使用一個僅限 host 的 state directory，存放設定、office registry、vaults、各 office 的狀態，以及
-    GitHub polling watermarks。
+    使用一個僅限 host 的 state directory，存放設定、office registry、vaults 與各 office 的狀態。
   </Card>
 </CardGrid>
 
@@ -25,7 +24,7 @@ import { Aside, Card, CardGrid, Steps } from "@astrojs/starlight/components";
 - PM2 使用者持久存在的 `~/.mikan`，mikan 的狀態都放在這裡；working directory 預設為 `~/.mikan/workspace`
 - PM2 使用者必須可使用的容器引擎：nerdctl、Podman 或 Docker，mikan 採用第一個正在執行的（見 [OCI sandbox](/zh-tw/sandbox/oci/#容器引擎)）
 
-發布的 `mikan-sandbox` image 是工具 runtime，不是可獨立運作的 mikan server image。PM2 在 host 上執行 `mikan`；oci 模式透過 host Docker daemon 建立並管理 containers。
+發布的 `mikan-sandbox` image 是工具 runtime，不是可獨立運作的 mikan server image。PM2 在 host 上執行 `mikan`；oci 模式透過 host 的容器引擎建立並管理 containers。
 
 ## PM2 部署
 
@@ -76,6 +75,6 @@ curl http://127.0.0.1:8181/health
 # {"ok":true}
 ```
 
-`/health` 只檢查 HTTP process 是否存活。它不會驗證平台連線、Docker、sandbox provisioning、LLM providers 或 event delivery，因此不要把它當成唯一的 readiness signal。
+`/health` 只檢查 HTTP process 是否存活。它不會驗證平台連線、容器引擎、sandbox provisioning、LLM providers 或 event delivery，因此不要把它當成唯一的 readiness signal。
 
 請參閱 [GitHub 上維護的 PM2 ecosystem file](https://github.com/geminixiang/mikan/blob/main/deploy/pm2/ecosystem.config.cjs) 與 [Sandbox](/zh-tw/sandbox/) 以瞭解 sandbox 的需求。

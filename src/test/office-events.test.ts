@@ -1,5 +1,7 @@
 import { bindScheduleRecovery } from "../office/index.js";
-import { readOfficeSchedules } from "../office/registered-file.js";
+import { readOfficeSchedules, scheduleDirectory } from "../office/registered-file.js";
+import { officeInstallations } from "../office/installations.js";
+import { installSessionStorage } from "../sessions/session-store.js";
 import { observeNotices, type NoticeBot } from "./notice-observer.js";
 import {
   existsSync,
@@ -109,6 +111,34 @@ describe("OfficeEventStore", () => {
     await expect(store.create("second.json", payload)).rejects.toThrow();
     expect(existsSync(join(own.stateDir, "events", "second.json"))).toBe(false);
   });
+  test.each(["office", "events", "installation"] as const)(
+    "a private schedule cannot publish into a replacement %s directory",
+    (level) => {
+      const ws = workspace();
+      const address = createOfficeAddress("slack", "D1");
+      const installation = "installation";
+      const offices = officeInstallations(ws, installSessionStorage);
+      offices.nativeIngress(() => ({
+        platform: address.platform,
+        conversation: address.conversationId,
+        kind: "direct" as const,
+        nativeId: "message",
+        installation,
+      }))({});
+      const officeRoot = ws.office(address).stateDir;
+      const events = join(officeRoot, "events");
+      if (level === "events") mkdirSync(events, { recursive: true, mode: 0o700 });
+      const bind = offices.schedulePublications(scheduleDirectory);
+      const files = bind(() => ({ office: address, owner: "owner", peer: "owner", installation }))(
+        {},
+      );
+      const root = { office: officeRoot, events, installation: stateDir }[level];
+      renameSync(root, root + ".old");
+      mkdirSync(root, { mode: 0o700 });
+      expect(() => files.publish("work-reminder.json", "private")).toThrow();
+      expect(existsSync(join(events, "work-reminder.json"))).toBe(false);
+    },
+  );
   test("stores events under the office state dir, never in the workspace", async () => {
     const own = office("slack", "C1");
     const store = new OfficeEventStore(own.eventFiles());

@@ -8,6 +8,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { bindDestination } from "../runtime/registered-notice.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -242,6 +243,63 @@ describe("MessagingQueueMap", () => {
     const queues = new MessagingQueueMap("test");
     expect(queues.get("a")).toBe(queues.get("a"));
     expect(queues.get("a")).not.toBe(queues.get("b"));
+  });
+
+  test("drained session keys release their queues without splitting a later notice from human work", async () => {
+    const queues = new MessagingQueueMap("test");
+    const route = bindDestination(
+      queues.noticeTarget({
+        platform: "slack",
+        closed: () => false,
+        kind: () => "shared",
+        post: async () => {},
+      }),
+    )({ address: slack, sessionKey: "C123", thread: undefined });
+    const first = queues.get("C123");
+    first.admit(async () => {});
+    await new Promise((resolve) => setImmediate(resolve));
+    const next = queues.get("C123");
+    expect(next).not.toBe(first);
+    expect(first.admit(async () => {})).toBe("closed");
+    const events: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    next.admit(async () => {
+      await gate;
+      events.push("person");
+    });
+    expect(
+      route?.offer(async () => {
+        events.push("notice");
+      }),
+    ).toBe("accepted");
+    expect(events).toEqual([]);
+    release();
+    await queues.close();
+    expect(events).toEqual(["person", "notice"]);
+    expect(route?.offer(async () => {})).toBe("closed");
+  });
+
+  test("admission counts only pending work, even under a large burst", async () => {
+    const queues = new MessagingQueueMap("test");
+    const queue = queues.get("A");
+    let completed = 0;
+    const count = 10000;
+    for (let i = 0; i < count; i++)
+      queue.enqueue(async () => {
+        if (i !== completed) throw Error("out of order");
+        completed++;
+        if (i === count - 1)
+          expect(
+            queue.offerNotice(async () => {
+              completed++;
+            }),
+          ).toBe("accepted");
+      });
+    expect(queue.offerNotice(async () => {})).toBe("full");
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(completed).toBe(count + 1);
+    await queues.close();
   });
 
   test("close waits for every queue to drain", async () => {

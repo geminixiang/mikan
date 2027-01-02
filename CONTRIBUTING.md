@@ -13,13 +13,12 @@ npm install
 npm run build
 ```
 
-To run mikan locally against your own working directory:
+For a fresh local installation, run the [setup wizard](README.md#quick-start) in a terminal under a dedicated development account. State lives in `~/.mikan` even when you specify a different workspace. Use the same new workspace path for setup and startup:
 
 ```bash
-./dist/main.js --state-dir=~/.mikan-dev /path/to/workspace
+./dist/main.js onboard ~/mikan-dev-workspace
+./dist/main.js --env-file ~/.mikan/mikan.env ~/mikan-dev-workspace
 ```
-
-Set the platform tokens you need before launching; see the [README](README.md#quick-start) for the env-var list.
 
 ## Checks
 

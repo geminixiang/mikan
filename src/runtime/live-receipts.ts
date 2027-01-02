@@ -767,6 +767,20 @@ function activeReceipt(
     offerLogin: receipt.offerLogin,
   };
 }
+async function withReceiptCleanup(
+  consume: () => Promise<PrivateReply>,
+  cleanup: () => Promise<void>,
+) {
+  let result: PrivateReply;
+  try {
+    result = await consume();
+  } catch (error) {
+    await cleanup().catch(() => logWarning("Private receipt cleanup failed after a turn error"));
+    throw error;
+  }
+  await cleanup();
+  return result;
+}
 async function consumeReceipt(receipt: AdmittedReceipt) {
   const { native, journal, work, owner, recovered, sendButton, input, consume } = receipt;
   return work.withOffice(async (scope) => {
@@ -856,15 +870,14 @@ async function consumeReceipt(receipt: AdmittedReceipt) {
       ? undefined
       : activeReceipt(receipt, current, admission, retirement.signal);
     if (tools) issued.set(run, tools);
-    try {
-      return await consume(input, run);
-    } finally {
+    async function cleanup() {
       consuming = false;
       await drain();
       if (projection) computerAdmissions.delete(projection);
       issued.delete(run);
       await Promise.all(Array.from(tools?.cleanup ?? []).map((fn) => fn()));
     }
+    return withReceiptCleanup(() => consume(input, run), cleanup);
   });
 }
 

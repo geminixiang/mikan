@@ -262,7 +262,10 @@ export class EventScheduler implements EventScheduleSink {
             if (outcome === "accepted") entry.file.retire();
           }
         },
-        () => log.logWarning("Scheduled event queue admission unconfirmed"),
+        () => {
+          if (deleteAfter && this.scheduled.get(key) === entry) this.scheduled.delete(key);
+          log.logWarning("Scheduled event queue admission unconfirmed");
+        },
       )
       .catch(() => log.logWarning("Scheduled event queue outcome handling failed"))
       .finally(() => {

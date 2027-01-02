@@ -30,10 +30,10 @@ Slack adapter 主要處理：
 
 Slack 有明確的 channel 與 thread 模型，因此 session keys 會據此分離：
 
-| Slack 情境                | sessionKey           |
-| ------------------------- | -------------------- |
-| Channel top-level message | `channelId`          |
-| Thread reply              | `channelId:threadTs` |
+| Slack 情境               | sessionKey           |
+| ------------------------ | -------------------- |
+| 頻道或私訊的頂層訊息     | `channelId`          |
+| 頻道或私訊中的討論串回覆 | `channelId:threadTs` |
 
 這讓 channel 對話與 thread 對話保有各自的 session contexts。
 

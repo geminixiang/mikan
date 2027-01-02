@@ -13,7 +13,7 @@ An invited mikan saw only what was posted after the invite: startup backfill the
 ## Decision
 
 - On the bot's own `channel_join`, [the adapter](../../src/adapters/slack/bot.ts) checks the installation, membership and channel before reading history with the join timestamp as the exclusive upper bound. One join read runs per channel at a time. Live message handling waits for it.
-- Join and startup reads request up to three pages of 1,000 top-level messages and read replies for up to 200 threads. They import text, not attachment downloads. [The host](../../src/office/installations.ts) checks the binding before and after fetching and skips timestamps already in the log. A live message logged just before the invite must not hide older history.
+- Join and startup reads request up to three pages of 1,000 top-level messages and read replies for up to 200 threads. They import text, not attachment downloads. [The host](../../src/office/installations.ts) checks the binding before and after fetching and skips timestamps already in the log, except synthetic slash rows marked `slash_command`. A live message logged just before the invite must not hide older history.
 - The `history` tool's `chat` action searches the host log. [ChatHistorySync](../../src/sessions/chat-history-sync.ts) selects eligible messages, respects existing reset markers, deduplicates and excludes the trigger and later queued events. Pi owns compaction. The former 14-day, 200-message bootstrap window is gone; Slack acquisition limits are separate.
 
 ## Options considered

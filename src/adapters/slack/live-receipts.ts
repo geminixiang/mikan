@@ -1,8 +1,9 @@
+import { NoticeRefused } from "../types.js";
 import { cloudMcpService, cloudMcpWarning } from "../../cloud-mcp-consent.js";
 import type { SlackIntakeMessage } from "../../office/types.js";
 import { bindSlackIntake } from "./intake-receipts.js";
 import { actionsBlock, interactiveCard, plainButton } from "./cards.js";
-import { confirmedPost, confirmedThreadPost } from "./confirm-delivery.js";
+import { confirmedPost, confirmedThreadPost, noticeFailure } from "./confirm-delivery.js";
 import { isSlackSharedChannelType } from "./input.js";
 import { isSlackMessageTs } from "./session.js";
 import { slackDiagnosticParts } from "./response-lifecycle.js";
@@ -112,7 +113,10 @@ function slackReply(
   renderReply?: SlackReceiptTransport["renderReply"],
 ): NativeDelivery["reply"] {
   return async (text, confirm, refused) => {
-    if (active?.() === false) throw Error("Slack installation retired");
+    if (active?.() === false) {
+      if (refused) return refused();
+      throw Error("Slack installation retired");
+    }
     const payload = {
       channel,
       thread_ts: thread ?? undefined,
@@ -238,7 +242,11 @@ function slackRecovery(
       };
     },
     async deliverSharedFailure(channel, thread, occurrence, text) {
-      const sent = await web.chat.postMessage({ channel, thread_ts: thread ?? occurrence, text });
+      if (!currentRoute()) throw new NoticeRefused("Slack installation retired");
+      const post = web.postOnce ?? web.chat.postMessage.bind(web.chat);
+      const sent = await post({ channel, thread_ts: thread ?? occurrence, text }).catch(
+        noticeFailure,
+      );
       if (!confirmedPost(sent, channel)) throw new Error("Slack did not confirm the setup notice");
     },
     async locate(channel, thread, occurrence) {
@@ -776,9 +784,11 @@ export async function listenSlackReceipts(transport: SlackReceiptTransport) {
           web,
           channel,
           thread,
-          action ? undefined : () => current?.(installation),
+          () => current?.(installation),
+          action ? transport.renderReply : undefined,
         );
         const ephemeral = async (text: string) => {
+          if (current?.(installation) === false) return;
           await web.chat.postEphemeral?.({
             channel,
             user: peer,

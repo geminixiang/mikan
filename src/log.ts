@@ -86,7 +86,7 @@ function formatTokenCount(count: number): string {
 }
 
 type UsageSummary = Pick<Usage, "input" | "output" | "cacheRead" | "cacheWrite"> & {
-  cost: Pick<Usage["cost"], "input" | "output" | "cacheRead" | "total">;
+  cost: Usage["cost"];
 };
 
 export function logUsageSummary(
@@ -111,10 +111,11 @@ export function logUsageSummary(
   }
   const costParts: string[] = [
     `\$${usage.cost.input.toFixed(4)} in`,
-    `\$${usage.cost.cacheRead.toFixed(4)} cache`,
+    `\$${usage.cost.cacheRead.toFixed(4)} cache read`,
+    ...(usage.cost.cacheWrite ? [`\$${usage.cost.cacheWrite.toFixed(4)} cache write`] : []),
     `\$${usage.cost.output.toFixed(4)} out`,
   ];
-  lines.push(`Cost: ` + costParts.join(" + ") + ` = *\$${usage.cost.total.toFixed(4)}*`);
+  lines.push(`Cost: *\$${usage.cost.total.toFixed(4)}* · Catalog: ${costParts.join(" + ")}`);
 
   logConversationActivity(ctx, "💰 Usage");
   const cached = usage.cacheRead > 0 ? ` (+${usage.cacheRead.toLocaleString()} cached)` : "";

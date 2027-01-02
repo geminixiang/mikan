@@ -11,7 +11,12 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { createWorkspace, settingsStore, slackReceiptJournal } from "./workspace-fixture.js";
+import {
+  closeWorkspacePins,
+  createWorkspace,
+  settingsStore,
+  slackReceiptJournal,
+} from "./workspace-fixture.js";
 
 const evaluateWithJevMock = vi.fn();
 vi.mock("../harness/jev.js", async () => {
@@ -73,8 +78,10 @@ let bots: SlackMessagingBot[];
 let seq: number;
 let claims: ReturnType<typeof replayProbe>;
 
-beforeEach(() => {
+beforeEach(({ onTestFinished }) => {
   dir = mkdtempSync(join(tmpdir(), "mikan-slack-input-"));
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+  onTestFinished(closeWorkspacePins);
   const stateDir = join(dir, "state");
   mkdirSync(stateDir);
   createGlobalSettingsFile(settingsStore(stateDir));
@@ -90,13 +97,13 @@ afterEach(async () => {
   await Promise.all(bots.map((bot) => bot.stop()));
   claims.close();
   vi.restoreAllMocks();
-  rmSync(dir, { recursive: true, force: true });
 });
 
 const office = () => workspace.office(createOfficeAddress("slack", CHANNEL));
 
 function recordPreviousInstallation() {
   const current = office();
+  mkdirSync(join(workspace.stateDir, "office-installations"), { recursive: true, mode: 0o700 });
   writeFileSync(
     join(workspace.stateDir, "office-installations", current.key),
     JSON.stringify({ office: current.address, installation: "T1", kind: "shared" }),
@@ -122,7 +129,7 @@ const within = (ts: string | undefined, oldest?: string, latest?: string, inclus
   (oldest === undefined || Number(ts) > Number(oldest) || (!!inclusive && ts === oldest)) &&
   (latest === undefined || Number(ts) < Number(latest));
 
-function fakeWebApi(): SlackWebApi {
+function fakeWebApi(dmPeer = "U1"): SlackWebApi {
   const ok = vi.fn(async () => ({ ok: true }));
   return {
     auth: { test: vi.fn(async () => ({ ok: true, user_id: BOT, team_id: "T1" })) },
@@ -173,8 +180,6 @@ function fakeWebApi(): SlackWebApi {
     apiCall: ok,
   } as SlackWebApi;
 }
-
-let dmPeer = "U1";
 
 async function boot(
   handler = makeHandler(),
@@ -764,7 +769,7 @@ test("missed mentions produce no work, while subsequent live messages enter the 
   expect(runs(second.handler).map((event) => event.text)).toEqual(["relayed", "typed live"]);
 });
 
-test("a mention answered before an upgrade to receipts is not answered again", async () => {
+test("startup backfills a pre-receipts log without duplicating or acting on old mentions", async () => {
   const answered = mention("answered by the old version", ago(120));
   office().ensure();
   writeFileSync(
@@ -772,11 +777,16 @@ test("a mention answered before an upgrade to receipts is not answered again", a
     `${JSON.stringify({ ts: answered.ts, user: "U1", text: "answered by the old version" })}\n`,
   );
 
+  recordPreviousInstallation();
+  const missed = mention("missed during the upgrade", ago(60));
   const { handler, web } = await boot();
-  expect(web.conversations.history).not.toHaveBeenCalled();
-
+  await vi.waitFor(() =>
+    expect(logged().map((entry) => entry.ts)).toEqual([answered.ts, missed.ts]),
+  );
+  expect(web.conversations.history).toHaveBeenCalledWith(
+    expect.objectContaining({ channel: CHANNEL }),
+  );
   expect(handler.handleEvent).not.toHaveBeenCalled();
-  expect(logged()).toHaveLength(1);
 });
 
 async function leaveUnfinished(): Promise<SlackRawMessage> {
@@ -787,7 +797,7 @@ async function leaveUnfinished(): Promise<SlackRawMessage> {
   await vi.waitFor(() => expect(handler.handleEvent).toHaveBeenCalledTimes(1));
   const queued = mention("queued behind the long job", ago(30));
   await first.deliver(queued).done;
-  void first.bot.stop();
+  await first.bot.stop();
   bots.length = 0;
   return queued;
 }
@@ -853,9 +863,9 @@ test("history read on a join is recorded and never answered", async () => {
 });
 
 describe("verified Slack intake", () => {
-  async function verifiedBoot() {
+  async function verifiedBoot(dmPeer?: string) {
     const probe = receiptProbe(dir);
-    const booted = await boot(makeHandler(), probe.connect);
+    const booted = await boot(makeHandler(), probe.connect, undefined, fakeWebApi(dmPeer));
     return { ...booted, commits: probe.commits };
   }
 
@@ -957,18 +967,15 @@ describe("verified Slack intake", () => {
   );
 
   test("the IM peer's own live DM message is an admitted personal cause", async () => {
-    dmPeer = "U1";
     const { socket, commits } = await verifiedBoot();
     await dm(socket, "hi", ago(0)).done;
     expect(commits).toHaveLength(1);
   });
 
   test("a DM whose platform-reported peer is someone else is not personal", async () => {
-    dmPeer = "U2";
-    const { socket, commits } = await verifiedBoot();
+    const { socket, commits } = await verifiedBoot("U2");
     await dm(socket, "hi", ago(0)).done;
     expect(commits).toHaveLength(0);
-    dmPeer = "U1";
   });
 
   test("a channel mention is admitted but not personal", async () => {

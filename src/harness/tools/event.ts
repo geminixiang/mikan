@@ -129,7 +129,7 @@ async function runEventAction(
   }
   const filename =
     original?.filename ??
-    `${sanitizeFileSegment(params.filenamePrefix || payload.type)}-${Date.now()}.json`;
+    newEventFilename(eventStore.address, params.filenamePrefix || payload.type);
   return writeOfficeEvent(eventStore, action, filename, payload);
 }
 
@@ -237,6 +237,22 @@ function requireFilename(params: EventToolParams): string {
     throw new Error("`filename` is required for read, update, and delete actions");
   }
   return validateEventFilename(params.filename);
+}
+
+let filenameTime: number | undefined;
+const filenameCounts = new Map<string, number>();
+
+function newEventFilename(address: EventStore["address"], value: string): string {
+  const now = Date.now();
+  if (now !== filenameTime) {
+    filenameTime = now;
+    filenameCounts.clear();
+  }
+  const prefix = sanitizeFileSegment(value);
+  const key = JSON.stringify([address.platform, address.conversationId, prefix]);
+  const count = filenameCounts.get(key) ?? 0;
+  filenameCounts.set(key, count + 1);
+  return `${prefix}-${now}${count ? `-${count}` : ""}.json`;
 }
 
 function sanitizeFileSegment(value: string): string {

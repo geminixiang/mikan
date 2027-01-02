@@ -1,3 +1,4 @@
+import { NoticeRefused } from "../types.js";
 import { RateLimitError } from "discord.js";
 import { isEventRunId } from "../../events/index.js";
 import { isJobRunId } from "../../events/jobs.js";
@@ -9,6 +10,15 @@ import { formatDiscordMarkdown } from "./format.js";
 import type { DiscordEvent, DiscordResponseBot, DiscordReceiptOffice } from "./types.js";
 
 export class DiscordLookupFailed extends Error {}
+
+function rejectedWrite(error: unknown) {
+  return error instanceof DiscordLookupFailed || error instanceof RateLimitError;
+}
+
+export function discordNoticeFailure(error: unknown): never {
+  if (rejectedWrite(error)) throw new NoticeRefused("Discord notice not sent");
+  throw error;
+}
 
 function isDiscordMessageReference(id: string | undefined): id is string {
   return typeof id === "string" && id !== "" && !isEventRunId(id) && !isJobRunId(id);
@@ -35,10 +45,9 @@ export function createDiscordResponder(
     return bot.postMessage(channelId, text);
   }
 
-  return createProgressiveRenderer({
+  const { responder } = createProgressiveRenderer({
     label: "Discord",
-    isRejectedWrite: (error) =>
-      error instanceof DiscordLookupFailed || error instanceof RateLimitError,
+    isRejectedWrite: rejectedWrite,
     ...responseParts.discord,
     errorPrefix: "*Error:* ",
     workingIndicator: " ...",
@@ -66,5 +75,9 @@ export function createDiscordResponder(
     react: isDiscordMessageReference(event.ts)
       ? (emoji) => bot.addReaction(destination, event.ts, emoji)
       : undefined,
-  }).responder;
+  });
+  return {
+    ...responder,
+    postNotice: (text) => responder.postNotice!(text).catch(discordNoticeFailure),
+  };
 }

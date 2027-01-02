@@ -353,7 +353,12 @@ class ProgressiveRenderer {
     const { stream } = this.platform;
     const { responseId, streamedSource, working, streamUnavailable } = this.state;
     const delta = this.streamDelta(prepared);
-    const canStart = responseId === null && !streamUnavailable;
+    const canStart =
+      stream &&
+      working &&
+      responseId === null &&
+      !streamUnavailable &&
+      (stream.reserve?.(prepared) ?? true);
     if (stream && working && (canStart || delta !== undefined)) {
       try {
         if (responseId === null) this.state.responseId = await stream.start(prepared);

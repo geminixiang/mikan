@@ -1,6 +1,6 @@
 ---
 title: 快速开始
-description: 使用 Telegram 与 Docker 沙箱，约 15 分钟从零到收到第一条机器人回复。
+description: 使用 Telegram 与 OCI 沙箱，约 15 分钟从零到收到第一条机器人回复。
 ---
 
 import Install from "../../Install.astro";
@@ -24,7 +24,7 @@ import Install from "../../Install.astro";
 
 向导在询问凭据前会将两个目录配对。如果在保存前取消，请保留这两个目录并重新运行相同的 `mikan onboard` 命令。配对信息会保留，设置和凭据不会保存。
 
-1. 先在 Telegram 向 [@BotFather](https://t.me/BotFather) 发送 `/newbot`，取得 bot token。准备一个模型 API key，用运行 mikan 的账号确认 `docker info` 可用。Linux 建议使用 rootless Podman；仅加入 Docker 用户组不代表容器能写入工作区。
+1. 先在 Telegram 向 [@BotFather](https://t.me/BotFather) 发送 `/newbot`，取得 bot token。准备一个模型 API key，用运行 mikan 的账号确认所选容器引擎的 `info` 命令（`podman info`、`docker info` 或 `nerdctl info`）能成功执行。Linux 建议使用 rootless Podman；普通用户搭配 rootful Docker 时，即使已加入 Docker 用户组，工作区写入检查也会失败。
 2. 在终端运行 `mikan onboard`。依次选择 Telegram 并输入 token、选择模型提供商并输入 API key、选择推荐的沙箱镜像，最后确认保存。非交互模式只会创建设置模板。
 3. 启动和重启都使用向导打印的命令。以下是推荐镜像的示例。它会加载保存的密钥，已导出的同名变量优先。
 

@@ -60,6 +60,7 @@ export interface RunnerSessionState extends RunCounters {
   pendingTools: Map<string, { toolName: string; args: unknown; startTime: number }>;
   completedTools: ToolTiming[];
   toolProgress: Map<string, { label: string; status: "running" | "done" | "error" }>;
+  progressQueued: boolean;
   answerStreamStarted: boolean;
   answerText: string;
   notice: string;

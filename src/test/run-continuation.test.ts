@@ -1,3 +1,4 @@
+import { installSlackStartup } from "../runtime/slack-startup.js";
 import { startTurnJournal } from "../runtime/turn-journal.js";
 import { connectOfficeRecords } from "../office/scope.js";
 import { slackFileSource } from "./fixtures/admitted-file-work.js";
@@ -204,6 +205,7 @@ test.each([true, false])(
       const result = await Promise.all([waiting, b.continueInterruptedRun(pb!.pin)]);
       expect(resume).toHaveBeenCalledTimes(replace ? 0 : 1);
       expect(result.map(Boolean)).toEqual([!replace, !replace]);
+      if (replace) await expect(a.whenContinued()).rejects.toBeInstanceOf(ConversationBusy);
     } finally {
       await a.close();
       await b.close();
@@ -252,6 +254,9 @@ test.each([
   "accepted",
   "resumed then aborted",
   "resumed without output",
+  "viewer",
+  "viewer refused",
+  "native action",
   "full",
   "closed",
   "settled",
@@ -263,7 +268,13 @@ test.each([
   const env = setup();
   env.office.ensure();
   const key = "C123:1.000001";
-  await interrupt(env, [key]);
+  const viewer = scenario === "viewer" || scenario === "viewer refused";
+  const submission = viewer
+    ? `slack:C123:viewer:${"a".repeat(64)}:${"b".repeat(32)}`
+    : scenario === "native action"
+      ? "slack:C123:action:trigger:viewer:123"
+      : undefined;
+  await interrupt(env, [key], submission);
   const workspace = createWorkspace({
     root: join(dir, "workspace"),
     stateDir: join(dir, "state"),
@@ -334,9 +345,9 @@ test.each([
           env.office.address.conversationId,
         ]);
         launch.release();
-        expect(replies).toEqual([key + ":Restarted; continuing"]);
+        expect(replies).toEqual(viewer ? [] : [key + ":Restarted; continuing"]);
         if (scenario === "failed before resume") throw new Error("before resume");
-        if (scenario === "refused at resume") {
+        if (scenario === "refused at resume" || scenario === "viewer refused") {
           await responder.respond("not proof of resume");
           return { stopReason: "stop" };
         }
@@ -372,6 +383,8 @@ test.each([
     await commits[0]!();
     if (
       scenario === "accepted" ||
+      scenario === "native action" ||
+      scenario === "viewer" ||
       scenario === "resumed then aborted" ||
       scenario === "resumed without output"
     ) {
@@ -384,9 +397,11 @@ test.each([
       expect(messages[0]).not.toHaveProperty("personal");
       expect(messages[0]).not.toHaveProperty("taskFence");
       expect(replies).toEqual(
-        scenario === "accepted"
-          ? [key + ":Restarted; continuing", key + ":answer"]
-          : [key + ":Restarted; continuing"],
+        scenario === "viewer"
+          ? []
+          : scenario === "accepted" || scenario === "native action"
+            ? [key + ":Restarted; continuing", key + ":answer"]
+            : [key + ":Restarted; continuing"],
       );
       const delivered = messages[0]!;
       await expect(
@@ -417,6 +432,111 @@ test.each([
     await runtime.shutdown();
   }
 });
+test.each(["accepted", "full", "closed", "settled"] as const)(
+  "a second restart during one Slack generation reoffers only the pinned continuation (%s)",
+  async (scenario) => {
+    const env = setup();
+    env.office.ensure();
+    const key = "C123:1.000001";
+    async function interruptGeneration(transcriptPin?: object) {
+      const store = await SessionStore.open(env.office, key);
+      const session = env.wrap(store);
+      let began!: () => void;
+      const started = new Promise<void>((resolve) => (began = resolve));
+      env.faux.setResponses([
+        async (_, options) => {
+          began();
+          await new Promise<void>((resolve) =>
+            options?.signal?.addEventListener("abort", () => resolve()),
+          );
+          return fauxAssistantMessage("", { stopReason: "aborted" });
+        },
+      ]);
+      const run = transcriptPin
+        ? session.continueInterrupted({ transcriptPin })
+        : session.prompt("long work", { requestId: "original" });
+      const stopped = run.catch(() => undefined);
+      await started;
+      await store.close();
+      await stopped;
+    }
+    async function finish(transcriptPin?: object) {
+      const store = await SessionStore.open(env.office, key);
+      try {
+        env.faux.setResponses([fauxAssistantMessage("finished")]);
+        await env.wrap(store).continueInterrupted({ transcriptPin });
+        expect(await store.submissionByRequest("original")).toMatchObject({ status: "done" });
+      } finally {
+        await store.close();
+      }
+    }
+    await interruptGeneration();
+    const replies: string[] = [];
+    const ids: string[] = [];
+    const executions: number[] = [];
+    for (const boot of [1, 2]) {
+      const journal = startTurnJournal(join(dir, "journal.sqlite"), connectOfficeRecords);
+      const commits: (() => Promise<void>)[] = [];
+      let scan!: () => Promise<void>;
+      installSlackStartup(
+        async function* () {
+          for await (const record of startup(env.office.workspace)()) {
+            yield record;
+            yield record;
+          }
+        },
+        {
+          bind: (inspect) => (actual) =>
+            inspect(actual) && {
+              kind: "shared",
+              offer(commit) {
+                commits.push(commit);
+                return boot === 2 && (scenario === "closed" || scenario === "full")
+                  ? scenario
+                  : "accepted";
+              },
+              async reply(text) {
+                replies.push(text);
+              },
+            },
+          install: (ready) => {
+            scan = ready;
+          },
+          admit(id, offer) {
+            ids.push(id);
+            return journal.admitNotice(id, offer);
+          },
+        },
+        async (message) => {
+          executions.push(boot);
+          if (boot === 1) {
+            await interruptGeneration(message.transcriptPin);
+            return undefined;
+          }
+          await finish(message.transcriptPin);
+          return "finished";
+        },
+      );
+      try {
+        await Promise.all([scan(), scan()]);
+        if (boot === 2 && scenario === "settled") await finish();
+        expect(commits).toHaveLength(1);
+        await commits[0]!();
+        await commits[0]!();
+        if (boot === 2 && (scenario === "full" || scenario === "closed")) await finish();
+      } finally {
+        journal.close();
+      }
+    }
+    expect(ids).toHaveLength(2);
+    expect(ids[1]).toBe(ids[0]);
+    expect(executions).toEqual(scenario === "accepted" ? [1, 2] : [1]);
+    expect(replies).toEqual(
+      scenario === "accepted" ? ["Restarted; continuing", "finished"] : ["Restarted; continuing"],
+    );
+  },
+);
+
 test("a run interrupted by a close continues in the same turn after reopening", async () => {
   const env = setup();
   await interrupt(env, ["C123:1.000001"]);
@@ -1106,3 +1226,112 @@ test("a timed out second DM binding signals recovery refusal to the first receip
     vi.useRealTimers();
   }
 });
+
+test("a fresh sibling cannot wake unbound work after pinned recovery times out", async () => {
+  const env = setup();
+  env.office.ensure();
+  const key = "C123:1.000001";
+  await interrupt(env, [key], "pending");
+  const calls = env.faux.state.callCount;
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    await collect(startup(env.office.workspace)());
+    const sibling = await SessionStore.open(env.office, "C123:2.000002");
+    try {
+      env.faux.setResponses([fauxAssistantMessage("fresh")]);
+      const waiting = vi.spyOn(sibling, "whenContinued");
+      const fresh = env
+        .wrap(sibling)
+        .prompt("new", { requestId: "new" })
+        .catch((error: unknown) => error);
+      await vi.waitFor(() => expect(waiting).toHaveBeenCalledOnce());
+      await vi.advanceTimersByTimeAsync(61000);
+      expect(await fresh).toBeInstanceOf(ConversationBusy);
+      expect(await sibling.submissionByRequest("new")).toBeUndefined();
+      expect((await SessionStore.inspectExecution(env.office, key)).open).toBe(true);
+      expect(env.faux.state.callCount).toBe(calls);
+    } finally {
+      await sibling.close();
+    }
+  } finally {
+    vi.useRealTimers();
+  }
+  const other = setup("C234");
+  const unaffected = await SessionStore.open(other.office, "C234");
+  try {
+    other.faux.setResponses([fauxAssistantMessage("answer")]);
+    await other.wrap(unaffected).prompt("new", { requestId: "other" });
+    expect((await unaffected.submissionByRequest("other"))?.status).toBe("done");
+  } finally {
+    await unaffected.close();
+  }
+});
+
+test.each(["fresh", "recovered"])(
+  "a %s writer after a pinned timeout cannot wake a sibling on reopen",
+  async (mode) => {
+    const env = setup("D1");
+    env.office.ensure();
+    const keys = ["D1", "D1:2"];
+    await interrupt(env, keys, (key) => "work-" + key);
+    const workspace = env.office.workspace;
+    const scan = registeredSlackAddresses(
+      workspace,
+      (lookup) => interruptedTranscripts(lookup, (work) => work === "work-D1"),
+      scopes(workspace),
+    );
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await collect(scan());
+      await vi.advanceTimersByTimeAsync(61000);
+    } finally {
+      vi.useRealTimers();
+    }
+    const before = env.faux.state.callCount;
+    const run = async () => {
+      const store = await SessionStore.open(env.office, "D1");
+      try {
+        env.faux.setResponses([fauxAssistantMessage("unexpected")]);
+        const session = env.wrap(store);
+        if (mode === "recovered") await session.continueInterrupted();
+        else await expect(session.prompt("new")).rejects.toBeInstanceOf(ConversationBusy);
+        expect(await store.submissionByRequest("work-D1")).toMatchObject({ status: "placed" });
+        expect((await SessionStore.inspectExecution(env.office, "D1:2")).open).toBe(true);
+        expect(env.faux.state.callCount).toBe(before);
+      } finally {
+        await store.close();
+      }
+    };
+    if (mode === "fresh") await run();
+    else {
+      const handle = {};
+      await installSessionStorage(
+        handle,
+        () => env.office.sessionsPath,
+        () => SessionStore.whileCheckingInterruption(handle, run),
+      );
+    }
+    expect(await SessionStore.continueInterrupted(env.office)).toEqual([]);
+    const [legacy] = await collect(scan());
+    if (!legacy) throw Error("expected the original transcript");
+    const personal = await SessionStore.open(env.office, "D1");
+    const sibling = await SessionStore.open(env.office, legacy.sessionKey);
+    try {
+      env.faux.setResponses([
+        fauxAssistantMessage("first"),
+        fauxAssistantMessage("second"),
+        fauxAssistantMessage("new"),
+      ]);
+      const session = env.wrap(personal);
+      await Promise.all([
+        session.continueInterrupted(),
+        env.wrap(sibling).continueInterrupted({ transcriptPin: legacy.pin }),
+      ]);
+      expect(legacy.resumed()).toBe(true);
+      await session.prompt("new", { requestId: "new" });
+      expect((await personal.submissionByRequest("new"))?.status).toBe("done");
+    } finally {
+      await Promise.all([personal.close(), sibling.close()]);
+    }
+  },
+);

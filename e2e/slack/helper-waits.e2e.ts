@@ -1,5 +1,5 @@
 import { WebClient } from "@slack/web-api";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { loadContextOrSkip } from "./helpers/client.js";
 import { assertBotTokenShape } from "./helpers/env.js";
 import {
@@ -11,6 +11,34 @@ import {
   waitForRecentBotReply,
   waitForThreadBotReply,
 } from "./helpers/slack.js";
+
+describe("Slack negative reply checks", () => {
+  const options = {
+    channel: "C1",
+    rootTs: "100.000001",
+    botUserIds: ["UBOT"],
+    timeoutMs: 100,
+    pollMs: 1,
+  };
+
+  it("does not mistake a failed read for silence", async () => {
+    const client = new WebClient();
+    vi.spyOn(client.conversations, "replies").mockRejectedValue(new Error("read failed"));
+    vi.spyOn(client.conversations, "history").mockResolvedValue({ ok: true, messages: [] });
+    await expect(assertNoBotReplyToRoot({ ...options, client })).rejects.toThrow("read failed");
+  });
+
+  it("detects an extra top-level reply after the first response", async () => {
+    const client = new WebClient();
+    const first = { ts: "100.000002", user: "UBOT" };
+    const extra = { ts: "100.000003", user: "UBOT" };
+    vi.spyOn(client.conversations, "replies").mockResolvedValue({ ok: true, messages: [first] });
+    vi.spyOn(client.conversations, "history").mockResolvedValue({ ok: true, messages: [extra] });
+    await expect(
+      assertNoAdditionalBotReply({ ...options, client, afterTs: first.ts }),
+    ).resolves.toEqual(extra);
+  });
+});
 
 const ctx = loadContextOrSkip();
 

@@ -30,10 +30,10 @@ DMs trigger mikan directly. Shared-channel messages normally require a mention o
 
 Slack has explicit channel and thread models, so session keys are separated accordingly:
 
-| Slack scenario            | sessionKey           |
-| ------------------------- | -------------------- |
-| Channel top-level message | `channelId`          |
-| Thread reply              | `channelId:threadTs` |
+| Slack scenario                  | sessionKey           |
+| ------------------------------- | -------------------- |
+| Channel or DM, top level        | `channelId`          |
+| Thread reply in a channel or DM | `channelId:threadTs` |
 
 This lets channel conversations and thread conversations keep separate session contexts.
 

@@ -128,8 +128,19 @@ describe("log usage summary", () => {
     expect(summary).toContain("Input: 1,200 tokens");
     expect(summary).toContain("Output: 3,400 tokens");
     expect(summary).toContain("CH 40.0%");
-    expect(summary).toContain("= *$0.0350*");
+    expect(summary).toContain("Cost: *$0.0350*");
     expect(summary).not.toContain("Context:");
+  });
+
+  test("cache writes are included and a provider total need not equal the catalog estimate", () => {
+    const summary = log.logUsageSummary(ctx, {
+      ...usage,
+      cacheWrite: 50,
+      cost: { ...usage.cost, cacheWrite: 0.004, total: 0.03, totalFromProvider: true },
+    });
+    expect(summary).toContain("$0.0040 cache write");
+    expect(summary).toContain("Cost: *$0.0300*");
+    expect(summary).not.toContain("= *$0.0300*");
   });
 
   test("console line shows cache hits next to fresh input, and omits them when zero", () => {

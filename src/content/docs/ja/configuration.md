@@ -59,6 +59,8 @@ Office key は生のプラットフォーム id へ逆変換できないため�
 | `llm.provider`      | `anthropic`             | メイン AI provider                                                                                   |
 | `llm.model`         | `claude-sonnet-4-6`     | メイン model 名                                                                                      |
 | `llm.thinkingLevel` | `off`                   | `off`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max` のいずれか                                 |
+| `sandbox.cpus`      | `0.5`                   | mikan が管理するコンテナの CPU 上限                                                                  |
+| `sandbox.memory`    | `1g`                    | mikan が管理するコンテナのメモリ上限                                                                 |
 | `github.*`          | GitHub を選ぶと `repos` | GitHub adapter が応答する場所とトリガーできる人。[GitHub](/ja/platform-adapters/github/#設定) を参照 |
 | `slack.replyMode`   | `top-level`             | Slack 応答モード：`top-level` または `thread`                                                        |
 
@@ -123,15 +125,22 @@ System One protocol を話す proxy 経由で Jev を使うには、Pi の proxy
 | ---------------------------------------------- | ---------------------------------------------------------------------------------- |
 | `mikan onboard`                                | 必須のグローバル設定ファイルを作成                                                 |
 | `mikan [--sandbox=<spec>] [working-directory]` | 設定済みの platform bots を起動。working directory の既定値は `~/.mikan/workspace` |
+| `--env-file <path>`                            | 保存した環境変数を読み込みます。同名の既存の変数が優先されます                     |
+| `--sandbox=oci \| oci:<image>`                 | 既定の `oci` はインストール済みの mikan に対応する公開イメージを使用               |
 | `mikan env`                                    | 環境変数の完全なインベントリと、現在設定されている内容を表示                       |
 | `mikan --version`                              | インストール済み version を表示                                                    |
 | `mikan --help`                                 | CLI の使い方と platform-token のサマリーを表示                                     |
 | `mikan office list`                            | 各 office key とそのプラットフォーム・conversation id を一覧表示                   |
+| `mikan office preflight <workspace>`           | アップグレードや復元前にオフラインで旧パスとスケジュールの復元リスクを確認         |
 | `mikan office storage`                         | 登録済みの会話を履歴ファイルのバイト数が多い順に表示                               |
 | `mikan office sessions [office-key]`           | 指定した会話または全登録会話のセッションと分岐を表示                               |
 | `mikan office schedules [office-key]`          | 定期スケジュールと、運用者が承認する定義ハッシュを表示                             |
 
+**`mikan office storage`**
+
 ローカルの所有者が実行します。ホスト上の `log.jsonl`、`sessions.db` と付随ファイル（`-wal`、`-shm`、`-journal`）の合計を表示します。SQLite やチャット本文は読みません。`-` はファイルなし、`0` はゼロバイト、`?` は確認不能です。確認不能な会話は合計から除外し、終了コードは 1 になります。ファイル長はディスク使用量、バックアップ時点の値、セッション数、データベースの健全性を示すものではありません。ワークスペース、旧ログ、未登録のディレクトリは対象外です。
+
+**`mikan office sessions`**
 
 `mikan office list` の完全なキーを指定します。ローカル所有者に作成日時（UTC）、ID、記録された親と分岐点を表示します。本文や稼働状況は表示しません。データベース全体と WAL を一つずつホストの非公開一時ディレクトリにコピーし、変更を確認して Pi でコピーだけを開きます。最大の DB と WAL、SQLite 作業領域の空き容量が必要です。通常終了時とエラー時はコピーを削除します。強制終了後は `mikan-sessions-*` の残存を確認してください。変更や安全性、互換性の問題があれば `unavailable` と表示し終了コード 1 を返します。原子的なバックアップではありません。
 

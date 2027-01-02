@@ -30,10 +30,10 @@ Slack adapter は主に次を処理します。
 
 Slack には明確な channel と thread モデルがあるため、session key もそれに合わせて分かれます。
 
-| Slack 状況                | sessionKey           |
-| ------------------------- | -------------------- |
-| Channel top-level message | `channelId`          |
-| Thread reply              | `channelId:threadTs` |
+| Slack 状況                           | sessionKey           |
+| ------------------------------------ | -------------------- |
+| チャンネルまたは DM のトップレベル   | `channelId`          |
+| チャンネルまたは DM 内のスレッド返信 | `channelId:threadTs` |
 
 これにより channel の会話と thread の会話は、それぞれ独立した session context を保持できます。
 

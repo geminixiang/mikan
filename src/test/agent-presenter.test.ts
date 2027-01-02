@@ -197,6 +197,31 @@ describe("presenter event routing", () => {
     expect(settled).toBe(true);
   });
 
+  test("deltas awaiting a slow edit render the latest answer once", async () => {
+    const { emit, responder, runQueue } = attachPresenter();
+    let release!: () => void;
+    const edit = new Promise<void>((resolve) => (release = resolve));
+    responder.replaceResponse.mockReturnValueOnce(edit);
+    await emit({ type: "text_delta", delta: "Start" });
+    for (let i = 0; i < 50; i++) await emit({ type: "text_delta", delta: "." });
+    release();
+    await runQueue.wait();
+    expect(responder.replaceResponse.mock.calls).toEqual([
+      ["Start", { final: false }],
+      ["Start" + ".".repeat(50), { final: false }],
+    ]);
+  });
+
+  test("thinking shown as a diagnostic uses the same disclosure rules as tool labels", async () => {
+    const { emit, responder, runQueue } = attachPresenter();
+    const message = fauxAssistantMessage([
+      { type: "thinking", thinking: "Check oct_FIXTURE_ONLY" },
+    ]);
+    await emit({ type: "message_end", message });
+    await runQueue.wait();
+    expect(responder.respondDiagnostic).toHaveBeenCalledWith("_Check [REDACTED]_");
+  });
+
   test("routes the assistant start, delta, and end sequence", async () => {
     const { emit, responder, runQueue, runState } = attachPresenter();
     const partial = fauxAssistantMessage("Hel");

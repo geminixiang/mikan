@@ -9,6 +9,7 @@ import {
   officeKey,
   workspaceFiles,
 } from "./index.js";
+import { SLACK_SLASH_SUBTYPE } from "./types.js";
 import type { Workspace, OfficeAddress, BindInstallation, ConversationKind } from "./types.js";
 import { storedOfficeRecords } from "./scope.js";
 import { bindSchedulePublication, type scheduleDirectory } from "./registered-file.js";
@@ -160,7 +161,8 @@ function officeHistory(workspace: Workspace, registry: string, check: () => void
               const lines = await channel.fetch();
               if (!matches()) throw new Error("Stale history binding");
               const seen = new Set<string>();
-              for (const { ts } of chatRows(file)) if (typeof ts === "string") seen.add(ts);
+              for (const { ts, subtype } of chatRows(file))
+                if (typeof ts === "string" && subtype !== SLACK_SLASH_SUBTYPE) seen.add(ts);
               let count = 0;
               for (const entry of lines) {
                 if (!entry.ts || seen.has(entry.ts)) continue;
@@ -236,6 +238,10 @@ export function officeInstallations(
       storedOfficeRecords(workspace.stateDir, install),
     ),
     installTelegramIntake: nativeIntake("telegram", workspace, admit),
+    isDiscordDirectChannel(installation: string, conversationId: string) {
+      check();
+      return matches(officeKey({ platform: "discord", conversationId }), installation, "direct");
+    },
     installDiscordIntake: nativeIntake("discord", workspace, admit),
     installDiscordOffice: nativeReceiptOffice("discord", workspace, admit),
     installGithubIntake: githubIntake(workspace, (office, installation) => () => {

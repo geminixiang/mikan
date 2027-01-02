@@ -2,7 +2,7 @@ import { Type } from "typebox";
 import { defineGithubTool } from "./github-tool.js";
 import { githubReviewCommentTs } from "../ids.js";
 import { optionalString, choiceParameter } from "../../../harness/tools/host-fn-tool.js";
-import type { GithubPullRequest, GithubReadFn, GithubReadResult } from "../types.js";
+import type { GithubPage, GithubPullRequest, GithubReadFn, GithubReadResult } from "../types.js";
 
 export const GITHUB_READ_TOOL = "github_read";
 
@@ -74,6 +74,12 @@ function formatReviews({
   ].join("\n\n");
 }
 
+function pageNotice(...pages: GithubPage<unknown[]>[]): string {
+  return pages.some((page) => page.partial)
+    ? "Partial results: GitHub has more pages. Only first-page data is shown.\n"
+    : "";
+}
+
 function formatResult(result: GithubReadResult): string {
   switch (result.kind) {
     case "pr":
@@ -83,10 +89,12 @@ function formatResult(result: GithubReadResult): string {
       const lines = result.files.map(
         (file) => `${file.status.padEnd(8)} ${file.filename} +${file.additions} -${file.deletions}`,
       );
-      return [`${result.files.length} changed file(s):`, ...lines].join("\n");
+      return (
+        pageNotice(result.files) + [`${result.files.length} changed file(s):`, ...lines].join("\n")
+      );
     }
     case "pr_reviews":
-      return formatReviews(result);
+      return pageNotice(result.reviews, result.threads) + formatReviews(result);
     case "issue": {
       const issue = result.issue;
       const labels = (issue.labels ?? []).map((label) => label.name).join(", ");
@@ -103,23 +111,25 @@ function formatResult(result: GithubReadResult): string {
     }
     case "comments": {
       return (
-        result.comments
+        pageNotice(result.comments) +
+        (result.comments
           .map(
             (comment) =>
               `@${comment.user.login} (${comment.created_at}): ${truncate(comment.body, MAX_COMMENT_CHARS)}`,
           )
-          .join("\n") || "No comments."
+          .join("\n") || "No comments.")
       );
     }
     case "list": {
       return (
-        result.issues
+        pageNotice(result.issues) +
+        (result.issues
           .map((issue) => {
             const labels = (issue.labels ?? []).map((label) => label.name).join(", ");
             const kind = issue.pull_request ? "PR" : "issue";
             return `#${issue.number} [${issue.state ?? "?"} ${kind}] ${issue.title}${labels ? ` (${labels})` : ""}`;
           })
-          .join("\n") || "No matching issues."
+          .join("\n") || "No matching issues.")
       );
     }
   }

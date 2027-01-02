@@ -302,7 +302,7 @@ test.each([
   { conversation: "D123", thread: undefined },
   { conversation: "D123", thread: "1000.00" },
 ])(
-  "Slack → queued web → Slack preserves history order in $conversation / $thread",
+  "Slack → queued web → Slack preserves history order and isolates owner tools in $conversation / $thread",
   async ({ conversation, thread }) => {
     const { models, faux } = createFauxModels();
     const stateDir = join(workingDir, "state");
@@ -322,12 +322,14 @@ test.each([
     const kind = conversation.startsWith("D") ? "direct" : "shared";
     const prompts: string[][] = [];
     const viewerLogs: string[][] = [];
+    const ownerButtons: boolean[] = [];
     let viewerChat: ConversationMessage["chat"];
     const create = localRunnerFactory(workspace, models);
     const runtime = createConversationRuntime<VerifiedInteraction, Cause>(
       {
         ...runtimeServices(stateDir),
         models,
+        personalTools: admittedWorkTools(journal, personalToolInvocations()),
         runnerFactory: async (options) => {
           const runner = await create(options);
           const run = runner.run.bind(runner);
@@ -351,6 +353,9 @@ test.each([
     try {
       faux.setResponses(
         Array.from({ length: 4 }, () => async (context: Context) => {
+          ownerButtons.push(
+            getCurrentTools(context.messages).some((tool) => tool.name === "owner_button"),
+          );
           prompts.push(
             userTextsOf(context)
               .join("\n")
@@ -386,7 +391,13 @@ test.each([
               kind,
               origin: "own_message",
             },
-            { text, thread: thread ?? null, materialize: async () => [], reply },
+            {
+              text,
+              thread: thread ?? null,
+              materialize: async () => [],
+              reply,
+              replyWithButton: vi.fn(),
+            },
           );
         return (web ? viewer : channel)({
           conversation,
@@ -432,6 +443,7 @@ test.each([
         [...before, "HISTORY-B"],
         [...before, "HISTORY-B", "HISTORY-F", "HISTORY-B", "HISTORY-V"],
       ]);
+      expect(ownerButtons).toEqual([kind === "direct", false, kind === "direct", false]);
       expect(viewerLogs[0]).toEqual([...root, "HISTORY-X", "HISTORY-A", "HISTORY-P"]);
       await expect(viewerChat?.read({ offset: 0, limit: 1 })).rejects.toThrow(/admitted work/);
     } finally {

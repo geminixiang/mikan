@@ -1,5 +1,9 @@
 import { describe, expect, test, vi } from "vitest";
 import { GithubApiError, GithubClient, githubIsRateLimited } from "../adapters/github/client.js";
+import { GithubOps } from "../adapters/github/github-ops.js";
+import { createGithubChecksTool } from "../adapters/github/tools/checks.js";
+import { createGithubReadTool } from "../adapters/github/tools/read.js";
+import { callableTool } from "./tool-api.js";
 
 type FetchInput = Parameters<typeof fetch>[0];
 
@@ -63,6 +67,71 @@ describe("GithubClient auth", () => {
     ]) {
       expect(authOf(fetchImpl, path)).toBe("Bearer github_pat_agent");
     }
+  });
+});
+
+test("an existing PR lookup keeps the requested head owner in the admitted repository", async () => {
+  const fetchImpl = vi.fn(async (url: FetchInput, init?: RequestInit) => {
+    if (init?.method === "POST")
+      return jsonResponse({ message: "A pull request already exists" }, { status: 422 });
+    const target = new URL(String(url));
+    if (target.pathname === "/repos/acme/widgets") return jsonResponse({ default_branch: "main" });
+    return jsonResponse(
+      target.pathname === "/repos/acme/widgets/pulls" &&
+        target.searchParams.get("head") === "alice:pi/fix"
+        ? [{ number: 7, html_url: "https://github.com/acme/widgets/pull/7" }]
+        : [],
+    );
+  });
+  const ops = new GithubOps(makeClient(fetchImpl));
+  const result = await ops.createPullRequest("GH_acme_widgets_5", {
+    branch: "alice:pi/fix",
+    title: "Fix",
+  });
+  expect(result).toMatchObject({ number: 7, updatedExisting: true });
+  expect(fetchImpl).toHaveBeenCalledTimes(3);
+});
+
+describe("GitHub first-page results", () => {
+  const issue = "GH_acme_widgets_5";
+  const next = (path: string) => ({
+    headers: { link: `<https://api.github.com/repos/acme/widgets/${path}?page=2>; rel="next"` },
+  });
+
+  test("github_read identifies a partial file listing without fetching another page", async () => {
+    const files = Array.from({ length: 100 }, (_, id) => ({
+      filename: `foo${id}.ts`,
+      status: "added",
+      additions: 2,
+      deletions: 0,
+    }));
+    const fetchImpl = vi.fn(async () => jsonResponse(files, next("pulls/5/files")));
+    const ops = new GithubOps(makeClient(fetchImpl));
+    const { tool, setGithubReadFunction } = createGithubReadTool();
+    setGithubReadFunction((args) => ops.readGithub(issue, args));
+    const result = await callableTool(tool).execute("t", { action: "pr_files" });
+    expect(result.content[0]).toMatchObject({
+      text: expect.stringMatching(/^Partial results.*\n100 changed file/),
+    });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  test("github_checks does not claim that CI is empty when more runs exist", async () => {
+    const fetchImpl = vi.fn(async (url: FetchInput) => {
+      if (String(url).includes("/status")) return jsonResponse({ sha: "abc", statuses: [] });
+      if (String(url).includes("/jobs")) return jsonResponse({ jobs: [] });
+      const runs = Array.from({ length: 20 }, (_, id) => ({ id: id + 1 }));
+      return jsonResponse({ workflow_runs: runs }, next("actions/runs"));
+    });
+    const ops = new GithubOps(makeClient(fetchImpl));
+    const { tool, setGithubChecksFunction } = createGithubChecksTool();
+    setGithubChecksFunction({
+      getChecks: (branch) => ops.getChecks(issue, branch),
+      getJobLog: vi.fn(),
+    });
+    const result = await callableTool(tool).execute("t", { branch: "main" });
+    expect(result.content[0]).toMatchObject({ text: expect.stringMatching(/^Partial results/) });
+    expect(fetchImpl).toHaveBeenCalledTimes(22);
   });
 });
 

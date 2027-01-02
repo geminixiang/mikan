@@ -11,7 +11,7 @@ One GitHub issue or pull request is one mikan conversation. mikan acts as a regu
 
 For step-by-step setup, see [Make mikan a GitHub teammate](/github-teammate-guide/).
 
-The conversation id is `GH_<owner>_<repo>_<number>` with owner and repo lowercased. It avoids `/` and `:` because ids are used verbatim as one path segment and in docker's `-v source:target` syntax, and it separates on `_` rather than `-` because GitHub owners may contain `-` (which would make the owner/repo boundary ambiguous) but never `_`. Like every platform, the raw id stays at the GitHub API boundary: on disk the conversation lives in an office directory named by office key.
+The conversation ID is `GH_<owner>_<repo>_<number>`, with owner and repo lowercased. The `_` separator distinguishes the owner from the repo because GitHub owners can contain `-` but not `_`. The host names the workspace and state directories with the office key, not the raw ID.
 
 ## Main code
 
@@ -30,7 +30,7 @@ The conversation id is `GH_<owner>_<repo>_<number>` with owner and repo lowercas
 
 ## Requirements
 
-- **An agent account**: a regular GitHub user account for mikan, with access to the repositories it should work in. Its role in each repository is an outer limit: read where it only talks, write where it pushes branches.
+- **An agent account**: a regular GitHub user account for mikan, with access to the repositories it should work in. Its role in each repository is an outer limit: read for comments, write for opening pull requests from existing branches.
 - **A fine-grained personal access token** of that account, with the organization as resource owner and these repository permissions: **Contents**, **Issues**, and **Pull requests** read & write; **Actions** and **Commit statuses** read. If the organization requires approval, an owner approves it.
 - **A webhook** to `<LINK_URL>/github/webhook` with a secret, subscribed to **Issues**, **Issue comments**, **Pull requests**, and **Pull request review comments**. An organization webhook is the simplest; a GitHub App webhook also works, and mikan uses no App credentials.
 - **The link server** (`LINK_PORT` and a public `LINK_URL`), which receives the webhook.

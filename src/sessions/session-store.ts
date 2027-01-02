@@ -64,7 +64,7 @@ import {
 } from "./transcript.js";
 import type { McpServerConfig, McpServerSummary, McpToolsResult } from "../harness/types.js";
 import * as log from "../log.js";
-import { isThreadSessionKey } from "./session-key.js";
+import { conversationIdOf, isThreadSessionKey } from "./session-key.js";
 import { continuedRunId } from "../harness/continued-run.js";
 import {
   interruptedSubmissionTask,
@@ -208,6 +208,7 @@ type StorageMode = "read" | "run" | "recover";
 
 class OfficeStorage {
   private static readonly pool = new Map<string, Promise<OfficeStorage>>();
+  private static readonly refusedRecoveries = new Set<string>();
   private readonly registry = createRegistry();
   private opened: Harness | undefined;
   private refs = 0;
@@ -221,6 +222,10 @@ class OfficeStorage {
   private readonly ownedProviderSessions = new Map<string, ConversationId>();
 
   private constructor(readonly path: string | null) {}
+
+  private get recoveryRefused(): boolean {
+    return this.path !== null && OfficeStorage.refusedRecoveries.has(this.path);
+  }
 
   get harness(): Harness {
     if (!this.opened) throw new Error("Office session storage is not open");
@@ -240,7 +245,9 @@ class OfficeStorage {
       if (mode === "read") storage.readers += 1;
       else {
         storage.startup ??=
-          mode === "recover" ? Promise.resolve() : storage.abortUnfinishedWork(() => true);
+          mode === "recover" || storage.recoveryRefused
+            ? Promise.resolve()
+            : storage.abortUnfinishedWork(() => true);
       }
       await storage.startup;
       return storage;
@@ -267,6 +274,7 @@ class OfficeStorage {
     continues: (id: ConversationId) => boolean,
     pins?: readonly TranscriptPin[],
   ): Promise<ConversationId[]> {
+    if (!pins && this.recoveryRefused) return [];
     const unfinished = await this.unfinishedWork();
     const sessions = new Set(unfinished.map((task) => task.conversationId).filter(continues));
     const kept = new Set(sessions);
@@ -325,7 +333,7 @@ class OfficeStorage {
   async continueConversation(id: ConversationId, pin?: TranscriptPin): Promise<boolean> {
     const planned = this.continuation;
     if (!planned) {
-      if (pin) return false;
+      if (pin || this.recoveryRefused) return false;
       this.harness.resume();
       return true;
     }
@@ -337,8 +345,9 @@ class OfficeStorage {
     return planned.started;
   }
   async whenContinued(id: ConversationId): Promise<void> {
-    if (this.continuation?.unbound.has(id)) throw new ConversationBusy(id);
-    await this.continuation?.started;
+    const planned = this.continuation;
+    if (planned?.unbound.has(id) || (await planned?.started) === false || this.recoveryRefused)
+      throw new ConversationBusy(id);
   }
   private async startContinuation(): Promise<void> {
     const planned = this.continuation;
@@ -366,6 +375,15 @@ class OfficeStorage {
         resumed = true;
       }
     } finally {
+      if (planned.pins?.[0] && this.path !== null) {
+        if (resumed) OfficeStorage.refusedRecoveries.delete(this.path);
+        else {
+          OfficeStorage.refusedRecoveries.add(this.path);
+          log.logWarning(
+            `[${conversationIdOf(planned.pins[0].sessionKey)}] Interrupted work could not resume. This office is paused. Restart mikan to retry recovery.`,
+          );
+        }
+      }
       this.continuation = undefined;
       planned.start(resumed);
       await this.release("recover");
@@ -804,6 +822,7 @@ function sessionDatabase(
 
 interface TranscriptPin {
   storage: OfficeStorage;
+  viewerOnly: boolean;
   sessionKey: string;
   instance: string;
   conversation: ConversationId;
@@ -847,15 +866,17 @@ export function interruptedTranscripts(
           const conversation = conversationOf(record),
             task = await pinnedTask(tx, conversation);
           if (!task) continue;
-          if (ownsPrivateWork) {
-            const { run } = await tx.doc(LiveDoc, conversation);
-            for (const input of run?.inputs ?? []) {
-              const request = (await tx.submission(input))?.requestId;
-              if (request && ownsPrivateWork(request)) privateRuns.add(conversation);
-            }
+          const { run } = await tx.doc(LiveDoc, conversation);
+          let viewerOnly = false;
+          for (const input of run?.inputs ?? []) {
+            const request = (await tx.submission(input))?.requestId;
+            if (request && ownsPrivateWork?.(request)) privateRuns.add(conversation);
+            if (request?.startsWith(`slack:${office.address.conversationId}:viewer:`))
+              viewerOnly = true;
           }
           snapshot.push({
             storage,
+            viewerOnly,
             sessionKey,
             instance: instanceOf(record),
             conversation,
@@ -876,6 +897,7 @@ export function interruptedTranscripts(
           address: Object.freeze({ ...office.address }),
           sessionKey,
           id: continuedRunId(sessionKey),
+          viewerOnly: facts.viewerOnly,
           requestId: JSON.stringify([
             "slack-startup",
             office.key,

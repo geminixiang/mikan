@@ -14,7 +14,7 @@ import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-work
 import type { MutableModels } from "@earendil-works/pi-ai";
 import { OfficeEventStore } from "../events/index.js";
 import * as log from "../log.js";
-import { reportUserFacingError } from "../observability/index.js";
+import { recordGauge, reportUserFacingError } from "../observability/index.js";
 import { EventScheduler } from "../events/scheduler.js";
 import { MikanModels } from "../harness/models.js";
 import { runHistory } from "../harness/tools/history.js";
@@ -55,6 +55,7 @@ import { createWorkspace, settingsStore } from "./workspace-fixture.js";
 vi.mock("../observability/index.js", async (original) => ({
   ...(await original<typeof import("../observability/index.js")>()),
   reportUserFacingError: vi.fn(),
+  recordGauge: vi.fn(),
 }));
 
 const address = { platform: "slack", conversationId: "C123" } as const;
@@ -475,6 +476,7 @@ test("a periodic run that fails without a stop is still reported as failed", asy
 });
 
 test("a top-level stop still waits for a recovered legacy run and a person when one fails", async () => {
+  vi.mocked(recordGauge).mockClear();
   const { run, runner } = failsWhenStopped();
   const { office, faux, runtime, ports, connect } = installation(runner);
   let started = false;
@@ -515,6 +517,12 @@ test("a top-level stop still waits for a recovered legacy run and a person when 
   release();
   expect(await stop).toBe("stopped");
   await main;
+  expect(
+    vi
+      .mocked(recordGauge)
+      .mock.calls.filter(([name]) => name === "agent.sessions.active")
+      .map(([, value]) => value),
+  ).toEqual([1, 2, 1, 0]);
   expect(transport.updateMessage).toHaveBeenCalledWith(
     "C123",
     "TS",

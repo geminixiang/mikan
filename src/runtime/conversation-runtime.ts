@@ -375,7 +375,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
         if (error !== undefined && !stoppedByRequest) throw error;
       };
       try {
-        const run = this.sessions.settle(state, async () => {
+        const run = this.settle(state, async () => {
           let live = true;
           try {
             if (current && !(await current())) return;
@@ -521,7 +521,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
         };
         lease.state.retireActiveWork = actual.retire;
         lease.state.detachOnShutdown = true;
-        await this.sessions.settle(lease.state, async () => {
+        await this.settle(lease.state, async () => {
           response = await this.runReceiptReply(lease.state, message, actual, bindings);
           if (refused) response = recoveryRefused;
         });
@@ -783,14 +783,21 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     state.detachOnShutdown = options.context.platform.continuesInterruptedRuns === true;
     log.logInfo(`[${conversationId}] Starting run: ${event.text.substring(0, 50)}`);
     state.runTrigger = event.ts;
-    const runPromise = this.sessions
-      .settle(state, () => this.executeRun(options, sessionKey, state))
-      .finally(() => {
-        state.runTrigger = undefined;
-      });
+    const runPromise = this.settle(state, () =>
+      this.executeRun(options, sessionKey, state),
+    ).finally(() => {
+      state.runTrigger = undefined;
+    });
     lease.release();
-    recordGauge("agent.sessions.active", this.sessions.settlementCount());
     await runPromise;
+  }
+
+  private settle(state: ConversationState, work: () => Promise<void>) {
+    const run = this.sessions.settle(state, work);
+    const recordActive = () =>
+      recordGauge("agent.sessions.active", this.sessions.settlementCount());
+    recordActive();
+    return run.finally(recordActive);
   }
 
   private async acquireRunLease(
@@ -857,56 +864,52 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     state: ConversationState,
   ): Promise<void> {
     const conversationId = event.address.conversationId;
-    try {
-      const result = await this.runWithInstrumentation(
-        context,
-        { conversationId, sessionKey, startedAt: state.startedAt },
-        async () => {
-          await context.responder.setTyping(true);
-          await context.responder.setWorking(true);
-          try {
-            const input = context.message;
-            const admission = publicAdmission(input);
-            const message: ConversationMessage = {
-              id: input.id,
-              address: { ...state.address },
-              sessionKey: state.sessionKey,
-              conversationKind: input.conversationKind,
-              userId: input.userId,
-              userName: input.userName,
-              text: input.text,
-              threadTs: input.threadTs,
-              requestId: input.requestId,
-              attachments: input.attachments?.map(({ name, workspaceFile }) => ({
-                name,
-                workspaceFile,
-              })),
-              chat: admittedSessionHistory(input, state.address, state.sessionKey)?.chat,
-              projection: admission?.projection,
-              turnEntry: {
-                type: RUN_CAUSE_CUSTOM_TYPE,
-                data: { messageId: context.message.id, userId: context.message.userId },
-              },
-            };
-            return await this.executeRunner(state, message, context.responder, context.platform, {
-              admittedTools: admission?.tools,
-              platformScope: admission?.platformScope,
-              viewLink: await this.admittedSessionLink(input, state.address, state.sessionKey),
-              attachBytes: publicFileReceipt(this, input)
-                ? this.options.attachBytes?.bind(undefined, input)
-                : undefined,
-            });
-          } finally {
-            await context.responder.setWorking(false);
-          }
-        },
-      );
+    const result = await this.runWithInstrumentation(
+      context,
+      { conversationId, sessionKey, startedAt: state.startedAt },
+      async () => {
+        await context.responder.setTyping(true);
+        await context.responder.setWorking(true);
+        try {
+          const input = context.message;
+          const admission = publicAdmission(input);
+          const message: ConversationMessage = {
+            id: input.id,
+            address: { ...state.address },
+            sessionKey: state.sessionKey,
+            conversationKind: input.conversationKind,
+            userId: input.userId,
+            userName: input.userName,
+            text: input.text,
+            threadTs: input.threadTs,
+            requestId: input.requestId,
+            attachments: input.attachments?.map(({ name, workspaceFile }) => ({
+              name,
+              workspaceFile,
+            })),
+            chat: admittedSessionHistory(input, state.address, state.sessionKey)?.chat,
+            projection: admission?.projection,
+            turnEntry: {
+              type: RUN_CAUSE_CUSTOM_TYPE,
+              data: { messageId: context.message.id, userId: context.message.userId },
+            },
+          };
+          return await this.executeRunner(state, message, context.responder, context.platform, {
+            admittedTools: admission?.tools,
+            platformScope: admission?.platformScope,
+            viewLink: await this.admittedSessionLink(input, state.address, state.sessionKey),
+            attachBytes: publicFileReceipt(this, input)
+              ? this.options.attachBytes?.bind(undefined, input)
+              : undefined,
+          });
+        } finally {
+          await context.responder.setWorking(false);
+        }
+      },
+    );
 
-      if (result?.stopReason === "aborted") {
-        await postAbortNotice(state, bot, conversationId, context.platform.name);
-      }
-    } finally {
-      recordGauge("agent.sessions.active", this.sessions.settlementCount() - 1);
+    if (result?.stopReason === "aborted") {
+      await postAbortNotice(state, bot, conversationId, context.platform.name);
     }
   }
 
